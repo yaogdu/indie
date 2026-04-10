@@ -1,0 +1,55 @@
+mode: strict
+fail_strategy: fail_closed
+protocol: openai_compatible
+policy_file: ./policy.default.yaml
+
+audit:
+  sqlite_path: ./audit.db
+  retention_days: 30
+  max_size_gb: 5
+  buffer: 2048
+
+console:
+  listen: 127.0.0.1:17800
+  access_token: ""
+  auto_generate_token: true
+
+sessions:
+  window_seconds: 300
+  max_sessions: 10000
+  session_ttl_min: 30
+  max_events_window: 4096
+
+pricing:
+  file: ./pricing.json
+  max_stale_days: 7
+  remote_url: ""
+  refresh_seconds: 3600
+  request_timeout_seconds: 3
+  signature_header: X-Price-Signature
+  signature_hmac_key: ""
+
+approval:
+  timeout_seconds: 60
+
+cost:
+  enabled: true
+  task_budget_usd: 1.0
+  terminate_on_exceed: false
+  default_input_per_1k_usd: 0.0015
+  default_output_per_1k_usd: 0.0060
+
+semantic:
+  enabled: true
+  queue_size: 2048
+  workers: 2
+  window_seconds: 300
+  risk_threshold: 10
+  risky_burst: 4
+  llm_enabled: false
+  llm_endpoint: http://127.0.0.1:11434/v1/chat/completions
+  llm_model: qwen2.5:3b-instruct
+  llm_api_key: ""
+  llm_timeout_ms: 800
+  llm_min_heuristic_score: 2
+  llm_score_weight: 1

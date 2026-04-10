@@ -1,0 +1,26 @@
+version: 1
+rules:
+  - id: SEC-001
+    action: DENY
+    match:
+      field: payload
+      regex: "(?i)\\brm\\s+-rf\\b"
+
+  - id: SEC-002
+    action: DENY
+    match:
+      field: payload
+      regex: "(?i)\\bdrop\\s+table\\b"
+
+  - id: SEC-003
+    action: DENY
+    match:
+      field: payload
+      regex: "(?i)\\bchmod\\s+777\\b"
+
+  - id: SEC-004
+    action: APPROVE
+    match:
+      field: tool_name
+      regex: "(?i)(shell|terminal|exec|command)"
+

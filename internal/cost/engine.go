@@ -1,0 +1,352 @@
+package cost
+
+import (
+	"encoding/json"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"indie/internal/model"
+	"indie/internal/pricing"
+)
+
+type Config struct {
+	Enabled            bool
+	TaskBudgetUSD      float64
+	TerminateOnExceed  bool
+	DefaultInputPer1K  float64
+	DefaultOutputPer1K float64
+}
+
+type Options struct {
+	Config      Config
+	SessionTTL  time.Duration
+	MaxSessions int
+	Rates       pricing.Rates
+}
+
+type Result struct {
+	SessionID  string  `json:"session_id"`
+	Model      string  `json:"model"`
+	Input      int64   `json:"input_tokens"`
+	Output     int64   `json:"output_tokens"`
+	Estimated  bool    `json:"estimated"`
+	DeltaUSD   float64 `json:"delta_usd"`
+	TotalUSD   float64 `json:"total_usd"`
+	BudgetUSD  float64 `json:"budget_usd"`
+	OverBudget bool    `json:"over_budget"`
+}
+
+type Snapshot struct {
+	Enabled            bool    `json:"enabled"`
+	BudgetUSD          float64 `json:"budget_usd"`
+	ActiveSessions     int     `json:"active_sessions"`
+	BlockedSessions    int     `json:"blocked_sessions"`
+	TotalUSD           float64 `json:"total_usd"`
+	DefaultInputPer1K  float64 `json:"default_input_per_1k_usd"`
+	DefaultOutputPer1K float64 `json:"default_output_per_1k_usd"`
+}
+
+type Engine struct {
+	mu          sync.RWMutex
+	cfg         Config
+	rates       pricing.Rates
+	sessionTTL  time.Duration
+	maxSessions int
+	sessions    map[string]*entry
+
+	stopCh chan struct{}
+	wg     sync.WaitGroup
+}
+
+type entry struct {
+	lastSeen time.Time
+	totalUSD float64
+	blocked  bool
+}
+
+func NewEngine(opts Options) *Engine {
+	e := &Engine{
+		cfg:         opts.Config,
+		rates:       opts.Rates,
+		sessionTTL:  opts.SessionTTL,
+		maxSessions: opts.MaxSessions,
+		sessions:    make(map[string]*entry, 512),
+		stopCh:      make(chan struct{}),
+	}
+	e.wg.Add(1)
+	go e.janitor()
+	return e
+}
+
+func (e *Engine) Close() {
+	close(e.stopCh)
+	e.wg.Wait()
+}
+
+func (e *Engine) UpdateConfig(cfg Config) {
+	e.mu.Lock()
+	e.cfg = cfg
+	e.mu.Unlock()
+}
+
+func (e *Engine) UpdateRates(r pricing.Rates) {
+	e.mu.Lock()
+	e.rates = r
+	e.mu.Unlock()
+}
+
+func (e *Engine) Observe(call *model.ToolCall) Result {
+	if call == nil {
+		return Result{}
+	}
+	now := time.Now()
+	sessionID := strings.TrimSpace(call.SessionID)
+	if sessionID == "" {
+		sessionID = "default"
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	res := Result{
+		SessionID: sessionID,
+		BudgetUSD: e.cfg.TaskBudgetUSD,
+	}
+	if !e.cfg.Enabled {
+		return res
+	}
+
+	item, ok := e.sessions[sessionID]
+	if !ok {
+		item = &entry{}
+		e.sessions[sessionID] = item
+	}
+	item.lastSeen = now
+	if item.blocked {
+		res.TotalUSD = item.totalUSD
+		res.OverBudget = true
+		return res
+	}
+
+	input, output, modelName, estimated := extractUsage(call.Params, call.Arguments)
+	rate := e.rates.RateForModel(modelName)
+	delta := float64(input)/1000.0*rate.InputPer1KUSD + float64(output)/1000.0*rate.OutputPer1KUSD
+
+	item.totalUSD += delta
+	if e.cfg.TaskBudgetUSD > 0 && item.totalUSD > e.cfg.TaskBudgetUSD {
+		item.blocked = true
+	}
+
+	e.enforceCapLocked()
+
+	return Result{
+		SessionID:  sessionID,
+		Model:      modelName,
+		Input:      input,
+		Output:     output,
+		Estimated:  estimated,
+		DeltaUSD:   delta,
+		TotalUSD:   item.totalUSD,
+		BudgetUSD:  e.cfg.TaskBudgetUSD,
+		OverBudget: item.blocked,
+	}
+}
+
+func (e *Engine) IsBlocked(sessionID string) (bool, float64) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		sessionID = "default"
+	}
+
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	item, ok := e.sessions[sessionID]
+	if !ok {
+		return false, 0
+	}
+	return item.blocked, item.totalUSD
+}
+
+func (e *Engine) Snapshot() Snapshot {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	var total float64
+	blocked := 0
+	for _, item := range e.sessions {
+		total += item.totalUSD
+		if item.blocked {
+			blocked++
+		}
+	}
+	return Snapshot{
+		Enabled:            e.cfg.Enabled,
+		BudgetUSD:          e.cfg.TaskBudgetUSD,
+		ActiveSessions:     len(e.sessions),
+		BlockedSessions:    blocked,
+		TotalUSD:           total,
+		DefaultInputPer1K:  e.rates.Default.InputPer1KUSD,
+		DefaultOutputPer1K: e.rates.Default.OutputPer1KUSD,
+	}
+}
+
+func (e *Engine) janitor() {
+	defer e.wg.Done()
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.stopCh:
+			return
+		case now := <-ticker.C:
+			e.cleanup(now)
+		}
+	}
+}
+
+func (e *Engine) cleanup(now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.sessionTTL > 0 {
+		for sessionID, item := range e.sessions {
+			if now.Sub(item.lastSeen) > e.sessionTTL {
+				delete(e.sessions, sessionID)
+			}
+		}
+	}
+	e.enforceCapLocked()
+}
+
+func (e *Engine) enforceCapLocked() {
+	if e.maxSessions <= 0 || len(e.sessions) <= e.maxSessions {
+		return
+	}
+	type pair struct {
+		id       string
+		lastSeen time.Time
+	}
+	items := make([]pair, 0, len(e.sessions))
+	for id, item := range e.sessions {
+		items = append(items, pair{id: id, lastSeen: item.lastSeen})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].lastSeen.Before(items[j].lastSeen)
+	})
+
+	overflow := len(items) - e.maxSessions
+	for i := 0; i < overflow; i++ {
+		delete(e.sessions, items[i].id)
+	}
+}
+
+func extractUsage(paramsRaw, argsRaw json.RawMessage) (int64, int64, string, bool) {
+	input, output, modelName := collectUsageRaw(paramsRaw)
+	if input == 0 && output == 0 {
+		in2, out2, model2 := collectUsageRaw(argsRaw)
+		input += in2
+		output += out2
+		if modelName == "" {
+			modelName = model2
+		}
+	}
+
+	estimated := false
+	if input == 0 && output == 0 {
+		estimated = true
+		base := strings.TrimSpace(string(argsRaw))
+		if base == "" {
+			base = strings.TrimSpace(string(paramsRaw))
+		}
+		// Fast approximation: ~1 token / 4 chars.
+		estimatedInput := int64(len([]rune(base)) / 4)
+		if estimatedInput <= 0 && base != "" {
+			estimatedInput = 1
+		}
+		input = estimatedInput
+	}
+	return input, output, modelName, estimated
+}
+
+func collectUsageRaw(raw json.RawMessage) (int64, int64, string) {
+	if len(raw) == 0 {
+		return 0, 0, ""
+	}
+	var root any
+	if err := json.Unmarshal(raw, &root); err != nil {
+		return 0, 0, ""
+	}
+	return collectUsageAny(root)
+}
+
+func collectUsageAny(v any) (int64, int64, string) {
+	switch x := v.(type) {
+	case map[string]any:
+		var input int64
+		var output int64
+		modelName := ""
+		for k, val := range x {
+			lk := strings.ToLower(k)
+			switch lk {
+			case "input_tokens", "prompt_tokens":
+				if n, ok := parseInt64(val); ok {
+					input += n
+				}
+				continue
+			case "output_tokens", "completion_tokens":
+				if n, ok := parseInt64(val); ok {
+					output += n
+				}
+				continue
+			case "model":
+				if s, ok := val.(string); ok && modelName == "" {
+					modelName = strings.ToLower(strings.TrimSpace(s))
+				}
+			}
+			in2, out2, model2 := collectUsageAny(val)
+			input += in2
+			output += out2
+			if modelName == "" {
+				modelName = model2
+			}
+		}
+		return input, output, modelName
+	case []any:
+		var input int64
+		var output int64
+		modelName := ""
+		for _, it := range x {
+			in2, out2, model2 := collectUsageAny(it)
+			input += in2
+			output += out2
+			if modelName == "" {
+				modelName = model2
+			}
+		}
+		return input, output, modelName
+	default:
+		return 0, 0, ""
+	}
+}
+
+func parseInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return i, err == nil
+	case string:
+		i, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		return i, err == nil
+	default:
+		return 0, false
+	}
+}

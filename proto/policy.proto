@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package indie.policy.v1;
+
+option go_package = "indie/proto/policy/v1;policyv1";
+
+enum Decision {
+  DECISION_UNSPECIFIED = 0;
+  ALLOW = 1;
+  DENY = 2;
+  APPROVE = 3;
+}
+
+message PolicyRule {
+  string id = 1;
+  Subject subject = 2;
+  Resource resource = 3;
+  Action action = 4;
+  Context context = 5;
+  Decision effect = 6;
+}
+
+message Subject {
+  string agent_id = 1;
+  string user_role = 2;
+}
+
+message Resource {
+  string server = 1;
+  string tool_name = 2;
+  string path_prefix = 3;
+}
+
+message Action {
+  enum Type {
+    TYPE_UNSPECIFIED = 0;
+    READ = 1;
+    WRITE = 2;
+    EXECUTE = 3;
+    DELETE = 4;
+  }
+  Type type = 1;
+}
+
+message Context {
+  double max_task_budget_usd = 1;
+  int32 max_call_depth = 2;
+  string environment = 3;
+}
+

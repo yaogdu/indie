@@ -1,0 +1,13 @@
+{
+  "last_updated": "2026-04-10T00:00:00Z",
+  "default": {
+    "input_per_1k_usd": 0.0015,
+    "output_per_1k_usd": 0.006
+  },
+  "models": {
+    "gpt-4.1": {
+      "input_per_1k_usd": 0.002,
+      "output_per_1k_usd": 0.008
+    }
+  }
+}
