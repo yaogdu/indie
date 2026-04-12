@@ -42,6 +42,7 @@ type SessionContext struct {
 
 type AuditEvent struct {
 	Timestamp time.Time `json:"timestamp"`
+	RecordID  int64     `json:"record_id,omitempty"`
 	RequestID string    `json:"request_id"`
 	SessionID string    `json:"session_id"`
 	Method    string    `json:"method"`
@@ -49,6 +50,8 @@ type AuditEvent struct {
 	Decision  Decision  `json:"decision"`
 	Reason    string    `json:"reason"`
 	LatencyMs int64     `json:"latency_ms"`
+	PrevHash  string    `json:"prev_hash,omitempty"`
+	EventHash string    `json:"event_hash,omitempty"`
 }
 
 type RPCError struct {

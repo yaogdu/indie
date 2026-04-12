@@ -202,8 +202,8 @@ func (c Config) Validate() error {
 	if c.Sessions.MaxEventsWindow <= 0 {
 		return errors.New("sessions.max_events_window must be > 0")
 	}
-	if c.Approval.TimeoutSeconds <= 0 {
-		return errors.New("approval.timeout_seconds must be > 0")
+	if c.Approval.TimeoutSeconds < 0 {
+		return errors.New("approval.timeout_seconds must be >= 0")
 	}
 	if c.Cost.TaskBudgetUSD < 0 {
 		return errors.New("cost.task_budget_usd must be >= 0")

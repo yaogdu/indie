@@ -1,4 +1,4 @@
-.PHONY: build test integration-test smoke-m2 smoke-m3 smoke-claude smoke-slm smoke-all fault-inject load-baseline check check-full
+.PHONY: build test integration-test smoke-m2 smoke-m3 smoke-claude smoke-slm smoke-all fault-inject load-baseline check check-full docker-build docker-up docker-down walkthrough-p0
 
 build:
 	go build ./...
@@ -33,3 +33,15 @@ load-baseline:
 check: test smoke-all
 
 check-full: test integration-test fault-inject smoke-all
+
+docker-build:
+	docker compose build
+
+docker-up:
+	docker compose up -d
+
+docker-down:
+	docker compose down
+
+walkthrough-p0:
+	bash ./scripts/walkthrough_p0.sh

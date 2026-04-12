@@ -3,6 +3,7 @@
 ## 1. 环境要求
 
 - Go `1.23.x`
+- 生产化部署参考：`docs/OPERATIONS.md`
 
 ## 2. 一键验收（推荐）
 
@@ -18,6 +19,12 @@ make check-full
 - `smoke_m2`
 - `smoke_m3`
 - `smoke_claude`
+
+也可以跑一键“真机走查”：
+
+```bash
+make walkthrough-p0
+```
 
 ## 3. 可选：本地 SLM 验收
 
@@ -43,20 +50,68 @@ make smoke-slm
 go run ./cmd/indie exec --config ./indie.yaml -- cat
 ```
 
-启动后若 `console.auto_generate_token=true`，stderr 会打印 dashboard token。
+启动后若 `console.auto_generate_token=true`：
+
+- 日志仅输出 token 指纹（不再明文输出 token）
+- 实际 token 会写入配置同目录下的 `.indie_dashboard_token`（权限 `0600`）
 
 ## 5. 打开 Dashboard
 
-- 浏览器：
-
-```text
-http://127.0.0.1:17800/?token=MCDVeCUzyl_7-KveBYy-5KT9E1QohUFvK9azTya0acQ
-```
-
-- API 示例：
+先读取 token（如启用了自动生成）：
 
 ```bash
-curl "http://127.0.0.1:17800/api/metrics?token=<ACCESS_TOKEN>"
+cat ./.indie_dashboard_token
+```
+
+- 浏览器首次访问（用于写入鉴权 Cookie）：
+
+```text
+http://127.0.0.1:17800/?token=<ACCESS_TOKEN>
+```
+
+- 之后可直接访问：
+
+```text
+http://127.0.0.1:17800/
+```
+
+- API 示例（推荐 Header 鉴权）：
+
+```bash
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  "http://127.0.0.1:17800/api/overview"
+```
+
+可扩展 UI schema：
+
+```bash
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  "http://127.0.0.1:17800/api/ui/schema"
+```
+
+说明：
+
+- `Pending Approvals` 只显示“当前待审批”请求（已处理/超时会消失）
+- 在 dashboard 里审批入口就是 `Pending Approvals` 表格 `Action` 列的 `ALLOW/DENY`
+- `Approval History` 支持状态筛选（`APPROVED/DENIED/EXPIRED`）与时间窗口筛选（`1h/24h/7d/all`）
+- 可导出审批历史（NDJSON）：`GET /api/approvals/history/export`
+- `Processed (24h)` 表示最近 24 小时累计处理量
+- 审批超时可配置：`approval.timeout_seconds`（当前默认示例为 `300` 秒，`0` 表示不超时，直到手工审批）
+- 审批状态会持久化到本地 SQLite；重启后 `Pending Approvals` 与 `Approval History` 会恢复
+
+审批历史 API 示例：
+
+```bash
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  "http://127.0.0.1:17800/api/approvals/history?status=DENIED&window=24h&limit=200"
+```
+
+导出审批历史示例：
+
+```bash
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  "http://127.0.0.1:17800/api/approvals/history/export?status=DENIED&window=7d&limit=50000" \
+  -o approvals-history.ndjson
 ```
 
 ## 6. 手工拦截验收（OpenAI-compatible）

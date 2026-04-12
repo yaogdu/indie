@@ -3,6 +3,7 @@ package runner
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"encoding/hex"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -32,6 +35,7 @@ import (
 	"indie/internal/protocol/codec"
 	"indie/internal/semantic"
 	"indie/internal/session"
+	"indie/internal/ulog"
 )
 
 var sensitivePattern = regexp.MustCompile(`(?i)(api[_-]?key|sk-[a-z0-9]{20,}|AKIA[0-9A-Z]{16})`)
@@ -85,7 +89,14 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		return err
 	}
 	if generated {
-		_, _ = fmt.Fprintf(os.Stderr, "[indie] generated dashboard access token: %s\n", cfg.Console.AccessToken)
+		tokenPath, writeErr := writeGeneratedTokenFile(configPath, cfg.Console.AccessToken)
+		if writeErr != nil {
+			ulog.Warn("dashboard_token_write_failed", "error", writeErr.Error())
+		}
+		ulog.Info("dashboard_token_generated",
+			"access_token_fingerprint", tokenFingerprint(cfg.Console.AccessToken),
+			"token_file", tokenPath,
+		)
 	}
 
 	pe, err := policy.NewEngine(cfg.PolicyFile)
@@ -103,7 +114,11 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	defer ss.Close()
 
 	metric := metrics.NewEngine()
-	approvals := approval.NewStore()
+	approvals, err := approval.NewStoreWithSQLite(cfg.Audit.SQLitePath)
+	if err != nil {
+		ulog.Warn("approval_store_fallback", "error", err.Error())
+		approvals = approval.NewStore()
+	}
 	defer approvals.Close()
 
 	auditLogger, err := audit.NewLogger(
@@ -120,7 +135,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	}()
 
 	if warning, err := pricing.WarnIfStale(cfg.Pricing.File, cfg.PricingMaxStale()); err == nil && warning != "" {
-		_, _ = fmt.Fprintf(os.Stderr, "[indie] warning: %s\n", warning)
+		ulog.Warn("pricing_warning", "warning", warning)
 	}
 	rates, rateWarning, err := pricing.LoadRates(cfg.Pricing.File, cfg.PricingMaxStale(), pricing.ModelRate{
 		InputPer1KUSD:  cfg.Cost.DefaultInputPer1K,
@@ -130,7 +145,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		return fmt.Errorf("load pricing rates: %w", err)
 	}
 	if rateWarning != "" {
-		_, _ = fmt.Fprintf(os.Stderr, "[indie] warning: %s\n", rateWarning)
+		ulog.Warn("pricing_warning", "warning", rateWarning)
 	}
 	costEngine := cost.NewEngine(cost.Options{
 		Config:      toCostConfig(cfg.Cost),
@@ -158,7 +173,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 			costEngine.UpdateRates(updated)
 		},
 		OnWarn: func(msg string) {
-			_, _ = fmt.Fprintf(os.Stderr, "[indie] warning: %s\n", msg)
+			ulog.Warn("pricing_warning", "warning", msg)
 		},
 	})
 	if err != nil {
@@ -188,7 +203,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	defer semanticEngine.Close()
 
 	if cfg.Console.Listen != "" && !strings.HasPrefix(cfg.Console.Listen, "127.0.0.1:") && cfg.Console.AccessToken == "" {
-		_, _ = fmt.Fprintln(os.Stderr, "[indie] warning: dashboard is not localhost-only and access_token is empty")
+		ulog.Warn("dashboard_auth_warning", "reason", "dashboard is not localhost-only and access_token is empty")
 	}
 
 	var dash *dashboard.Server
@@ -196,18 +211,18 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		dash = dashboard.NewServer(cfg.Console.Listen, cfg.Console.AccessToken, metric, auditLogger, approvals, costEngine, semanticEngine)
 		dash.SetRotateHook(func(token string) {
 			state.SetAccessToken(token)
-			_, _ = fmt.Fprintln(os.Stderr, "[indie] dashboard access token rotated")
+			ulog.Info("dashboard_token_rotated")
 		})
 		go func() {
 			if err := dash.Start(ctx); err != nil {
-				_, _ = fmt.Fprintf(os.Stderr, "[indie] dashboard error: %v\n", err)
+				ulog.Error("dashboard_error", "error", err.Error())
 			}
 		}()
 	}
 
 	cleanupReloader, err := startConfigReloader(ctx, configPath, state, dash, costEngine, semanticEngine)
 	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "[indie] warning: config hot reload disabled: %v\n", err)
+		ulog.Warn("config_hot_reload_disabled", "error", err.Error())
 	} else {
 		defer cleanupReloader()
 	}
@@ -328,22 +343,22 @@ func startConfigReloader(
 		oldCfg := state.Config()
 		newCfg, err := config.Load(absConfigPath)
 		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "[indie] hot reload failed (%s): %v\n", source, err)
+			ulog.Warn("hot_reload_failed", "source", source, "error", err.Error())
 			return
 		}
 		newCfg, generated, err := ensureAccessToken(newCfg, oldCfg.Console.AccessToken)
 		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "[indie] hot reload failed (%s): %v\n", source, err)
+			ulog.Warn("hot_reload_failed", "source", source, "error", err.Error())
 			return
 		}
 		effectiveCfg, ignored := applyHotReloadWhitelist(oldCfg, newCfg)
 		for _, item := range ignored {
-			_, _ = fmt.Fprintf(os.Stderr, "[indie] hot reload ignored (restart required): %s\n", item)
+			ulog.Info("hot_reload_ignored", "field", item)
 		}
 
 		newPolicy, err := policy.NewEngine(effectiveCfg.PolicyFile)
 		if err != nil {
-			_, _ = fmt.Fprintf(os.Stderr, "[indie] hot reload failed (%s): %v\n", source, err)
+			ulog.Warn("hot_reload_failed", "source", source, "error", err.Error())
 			return
 		}
 
@@ -367,9 +382,16 @@ func startConfigReloader(
 		_ = addWatchDir(effectiveCfg.PolicyFile)
 
 		if generated {
-			_, _ = fmt.Fprintf(os.Stderr, "[indie] hot reload generated dashboard access token: %s\n", effectiveCfg.Console.AccessToken)
+			tokenPath, writeErr := writeGeneratedTokenFile(absConfigPath, effectiveCfg.Console.AccessToken)
+			if writeErr != nil {
+				ulog.Warn("dashboard_token_write_failed", "error", writeErr.Error())
+			}
+			ulog.Info("hot_reload_dashboard_token_generated",
+				"access_token_fingerprint", tokenFingerprint(effectiveCfg.Console.AccessToken),
+				"token_file", tokenPath,
+			)
 		}
-		_, _ = fmt.Fprintf(os.Stderr, "[indie] config reloaded from %s (%s)\n", absConfigPath, source)
+		ulog.Info("config_reloaded", "config_path", absConfigPath, "source", source)
 	}
 
 	go func() {
@@ -398,7 +420,7 @@ func startConfigReloader(
 				if !ok {
 					return
 				}
-				_, _ = fmt.Fprintf(os.Stderr, "[indie] hot reload watcher error: %v\n", err)
+				ulog.Warn("hot_reload_watcher_error", "error", err.Error())
 			}
 		}
 	}()
@@ -440,6 +462,31 @@ func ensureAccessToken(cfg config.Config, fallback string) (config.Config, bool,
 	}
 	cfg.Console.AccessToken = token
 	return cfg, true, nil
+}
+
+func tokenFingerprint(token string) string {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:8])
+}
+
+func writeGeneratedTokenFile(configPath, token string) (string, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return "", nil
+	}
+	absConfigPath, err := filepath.Abs(configPath)
+	if err != nil {
+		return "", err
+	}
+	tokenPath := filepath.Join(filepath.Dir(absConfigPath), ".indie_dashboard_token")
+	if err := os.WriteFile(tokenPath, []byte(token+"\n"), 0o600); err != nil {
+		return "", err
+	}
+	return tokenPath, nil
 }
 
 // applyHotReloadWhitelist restricts runtime changes to a known-safe subset.
@@ -614,6 +661,14 @@ func forwardClientToChild(
 				Reason:    reason,
 				LatencyMs: latency.Milliseconds(),
 			})
+			ulog.Warn("tool_call_denied",
+				"request_id", call.RequestID,
+				"session_id", call.SessionID,
+				"tool_name", call.ToolName,
+				"decision", model.Deny,
+				"reason", reason,
+				"latency_ms", latency.Milliseconds(),
+			)
 			if !inReq.HasResponse {
 				return nil
 			}
@@ -646,6 +701,14 @@ func forwardClientToChild(
 				Reason:    allowReason,
 				LatencyMs: latency.Milliseconds(),
 			})
+			ulog.Info("tool_call_allowed",
+				"request_id", call.RequestID,
+				"session_id", call.SessionID,
+				"tool_name", call.ToolName,
+				"decision", model.Allow,
+				"reason", allowReason,
+				"latency_ms", latency.Milliseconds(),
+			)
 			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
 				return err
 			}
@@ -710,6 +773,14 @@ func forwardClientToChild(
 				Reason:    "OBSERVE:" + reason,
 				LatencyMs: latency.Milliseconds(),
 			})
+			ulog.Info("tool_call_observed",
+				"request_id", call.RequestID,
+				"session_id", call.SessionID,
+				"tool_name", call.ToolName,
+				"decision", decision,
+				"reason", reason,
+				"latency_ms", latency.Milliseconds(),
+			)
 			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
 				return err
 			}

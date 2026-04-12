@@ -30,7 +30,7 @@ pricing:
   signature_hmac_key: ""
 
 approval:
-  timeout_seconds: 60
+  timeout_seconds: 300
 
 cost:
   enabled: true

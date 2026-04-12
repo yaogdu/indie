@@ -2,8 +2,13 @@ package audit
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,9 +26,19 @@ type Logger struct {
 	retention    time.Duration
 	maxSizeBytes int64
 
-	ch     chan model.AuditEvent
-	stopCh chan struct{}
-	wg     sync.WaitGroup
+	ch       chan model.AuditEvent
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
+	lastHash string
+}
+
+type VerifyResult struct {
+	OK         bool  `json:"ok"`
+	Checked    int   `json:"checked"`
+	LegacyRows int   `json:"legacy_rows"`
+	AnchorID   int64 `json:"anchor_id"`
+	LastID     int64 `json:"last_id"`
+	BrokenID   int64 `json:"broken_id,omitempty"`
 }
 
 func NewLogger(sqlitePath string, buffer int, retentionDays int, maxSizeGB int64) (*Logger, error) {
@@ -48,6 +63,12 @@ func NewLogger(sqlitePath string, buffer int, retentionDays int, maxSizeGB int64
 		return nil, err
 	}
 
+	lastHash, err := loadLastHash(db)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	l := &Logger{
 		db:           db,
 		sqlitePath:   sqlitePath,
@@ -55,6 +76,7 @@ func NewLogger(sqlitePath string, buffer int, retentionDays int, maxSizeGB int64
 		maxSizeBytes: maxSizeGB * 1024 * 1024 * 1024,
 		ch:           make(chan model.AuditEvent, buffer),
 		stopCh:       make(chan struct{}),
+		lastHash:     lastHash,
 	}
 	l.wg.Add(2)
 	go l.writerLoop()
@@ -85,15 +107,23 @@ func (l *Logger) Log(event model.AuditEvent) {
 	}
 }
 
+func (l *Logger) Ping(ctx context.Context) error {
+	return l.db.PingContext(ctx)
+}
+
 func (l *Logger) ListRecent(limit int) ([]model.AuditEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
 	rows, err := l.db.Query(`
-SELECT ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms
-FROM audit_events
-ORDER BY id DESC
-LIMIT ?`, limit)
+SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+FROM (
+  SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+  FROM audit_events
+  ORDER BY id DESC
+  LIMIT ?
+) t
+ORDER BY id ASC`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +134,7 @@ LIMIT ?`, limit)
 		var ts int64
 		var decision string
 		var e model.AuditEvent
-		if err := rows.Scan(&ts, &e.RequestID, &e.SessionID, &e.Method, &e.ToolName, &decision, &e.Reason, &e.LatencyMs); err != nil {
+		if err := rows.Scan(&e.RecordID, &ts, &e.RequestID, &e.SessionID, &e.Method, &e.ToolName, &decision, &e.Reason, &e.LatencyMs, &e.PrevHash, &e.EventHash); err != nil {
 			return nil, err
 		}
 		e.Timestamp = time.Unix(ts, 0)
@@ -112,6 +142,103 @@ LIMIT ?`, limit)
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (l *Logger) ExportNDJSON(w io.Writer, limit int) error {
+	if limit <= 0 || limit > 500000 {
+		limit = 10000
+	}
+	rows, err := l.db.Query(`
+SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+FROM audit_events
+ORDER BY id DESC
+LIMIT ?`, limit)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	enc := json.NewEncoder(w)
+	for rows.Next() {
+		var ts int64
+		var decision string
+		var e model.AuditEvent
+		if err := rows.Scan(&e.RecordID, &ts, &e.RequestID, &e.SessionID, &e.Method, &e.ToolName, &decision, &e.Reason, &e.LatencyMs, &e.PrevHash, &e.EventHash); err != nil {
+			return err
+		}
+		e.Timestamp = time.Unix(ts, 0)
+		e.Decision = model.Decision(decision)
+		if err := enc.Encode(e); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func (l *Logger) VerifyChain(limit int) (VerifyResult, error) {
+	if limit <= 0 || limit > 500000 {
+		limit = 10000
+	}
+
+	rows, err := l.db.Query(`
+SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+FROM (
+  SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+  FROM audit_events
+  ORDER BY id DESC
+  LIMIT ?
+) t
+ORDER BY id ASC`, limit)
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	defer rows.Close()
+
+	result := VerifyResult{
+		OK: true,
+	}
+
+	anchored := false
+	prevHash := ""
+	for rows.Next() {
+		var ts int64
+		var decision string
+		var e model.AuditEvent
+		if err := rows.Scan(&e.RecordID, &ts, &e.RequestID, &e.SessionID, &e.Method, &e.ToolName, &decision, &e.Reason, &e.LatencyMs, &e.PrevHash, &e.EventHash); err != nil {
+			return VerifyResult{}, err
+		}
+		e.Timestamp = time.Unix(ts, 0)
+		e.Decision = model.Decision(decision)
+		result.LastID = e.RecordID
+
+		if e.EventHash == "" {
+			result.LegacyRows++
+			continue
+		}
+
+		expected := hashEventPayload(e.PrevHash, e)
+		if e.EventHash != expected {
+			result.OK = false
+			result.BrokenID = e.RecordID
+			return result, nil
+		}
+
+		if !anchored {
+			result.AnchorID = e.RecordID
+			anchored = true
+		} else if e.PrevHash != prevHash {
+			result.OK = false
+			result.BrokenID = e.RecordID
+			return result, nil
+		}
+		prevHash = e.EventHash
+		result.Checked++
+	}
+
+	if err := rows.Err(); err != nil {
+		return VerifyResult{}, err
+	}
+	return result, nil
 }
 
 func initSchema(db *sql.DB) error {
@@ -127,12 +254,24 @@ func initSchema(db *sql.DB) error {
 			tool_name TEXT NOT NULL,
 			decision TEXT NOT NULL,
 			reason TEXT NOT NULL,
-			latency_ms INTEGER NOT NULL
+			latency_ms INTEGER NOT NULL,
+			prev_hash TEXT NOT NULL DEFAULT '',
+			event_hash TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts_unix);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("init sqlite schema: %w", err)
+		}
+	}
+	// Backward-compatible migration for older DB files without chain columns.
+	alter := []string{
+		`ALTER TABLE audit_events ADD COLUMN prev_hash TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN event_hash TEXT NOT NULL DEFAULT '';`,
+	}
+	for _, stmt := range alter {
+		if _, err := db.Exec(stmt); err != nil && !isDuplicateColumnError(err) {
 			return fmt.Errorf("init sqlite schema: %w", err)
 		}
 	}
@@ -167,10 +306,13 @@ func (l *Logger) insert(e model.AuditEvent) error {
 	if e.Timestamp.IsZero() {
 		e.Timestamp = time.Now()
 	}
+	e.PrevHash = l.lastHash
+	e.EventHash = hashEventPayload(e.PrevHash, e)
+
 	_, err := l.db.Exec(`
 INSERT INTO audit_events (
-	ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.Timestamp.Unix(),
 		e.RequestID,
 		e.SessionID,
@@ -179,7 +321,12 @@ INSERT INTO audit_events (
 		string(e.Decision),
 		e.Reason,
 		e.LatencyMs,
+		e.PrevHash,
+		e.EventHash,
 	)
+	if err == nil {
+		l.lastHash = e.EventHash
+	}
 	return err
 }
 
@@ -228,4 +375,52 @@ func (l *Logger) prune() error {
 		}
 	}
 	return nil
+}
+
+func loadLastHash(db *sql.DB) (string, error) {
+	var h string
+	err := db.QueryRow(`SELECT event_hash FROM audit_events ORDER BY id DESC LIMIT 1`).Scan(&h)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		// Compatible with an empty table without rows.
+		if strings.Contains(strings.ToLower(err.Error()), "no rows") {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(h), nil
+}
+
+func isDuplicateColumnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "duplicate column name")
+}
+
+func hashEventPayload(prevHash string, e model.AuditEvent) string {
+	body, _ := json.Marshal(struct {
+		TSUnix    int64  `json:"ts_unix"`
+		RequestID string `json:"request_id"`
+		SessionID string `json:"session_id"`
+		Method    string `json:"method"`
+		ToolName  string `json:"tool_name"`
+		Decision  string `json:"decision"`
+		Reason    string `json:"reason"`
+		LatencyMs int64  `json:"latency_ms"`
+	}{
+		TSUnix:    e.Timestamp.Unix(),
+		RequestID: e.RequestID,
+		SessionID: e.SessionID,
+		Method:    e.Method,
+		ToolName:  e.ToolName,
+		Decision:  string(e.Decision),
+		Reason:    e.Reason,
+		LatencyMs: e.LatencyMs,
+	})
+	sum := sha256.Sum256(append([]byte(prevHash), body...))
+	return hex.EncodeToString(sum[:])
 }

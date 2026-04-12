@@ -15,16 +15,18 @@ const (
 )
 
 type Snapshot struct {
-	Timestamp time.Time `json:"timestamp"`
-	QPS       float64   `json:"qps"`
-	DenyRate  float64   `json:"deny_rate"`
-	Pending   int64     `json:"pending"`
-	MTTA      float64   `json:"mtta_seconds"`
+	Timestamp    time.Time `json:"timestamp"`
+	QPS          float64   `json:"qps"`
+	DenyRate     float64   `json:"deny_rate"`
+	Pending      int64     `json:"pending"`
+	MTTA         float64   `json:"mtta_seconds"`
+	Processed24h int64     `json:"processed_24h"`
 }
 
 type Engine struct {
 	qps10      *slidingCounter
 	total60    *slidingCounter
+	total24h   *slidingCounter
 	denied60   *slidingCounter
 	approveCnt *slidingCounter
 	approveMs  *slidingCounter
@@ -35,6 +37,7 @@ func NewEngine() *Engine {
 	return &Engine{
 		qps10:      newSlidingCounter(10),
 		total60:    newSlidingCounter(60),
+		total24h:   newSlidingCounter(24 * 60 * 60),
 		denied60:   newSlidingCounter(60),
 		approveCnt: newSlidingCounter(900), // 15m
 		approveMs:  newSlidingCounter(900),
@@ -47,6 +50,7 @@ func (e *Engine) Observe(event EventType) {
 	case EventToolCall:
 		e.qps10.Add(now, 1)
 		e.total60.Add(now, 1)
+		e.total24h.Add(now, 1)
 	case EventDenied:
 		e.denied60.Add(now, 1)
 	case EventPendingInc:
@@ -70,6 +74,7 @@ func (e *Engine) Snapshot() Snapshot {
 	now := time.Now()
 	total10 := e.qps10.Sum(now)
 	total60 := e.total60.Sum(now)
+	total24h := e.total24h.Sum(now)
 	deny60 := e.denied60.Sum(now)
 	apCnt := e.approveCnt.Sum(now)
 	apMs := e.approveMs.Sum(now)
@@ -85,11 +90,12 @@ func (e *Engine) Snapshot() Snapshot {
 	}
 
 	return Snapshot{
-		Timestamp: now,
-		QPS:       float64(total10) / 10.0,
-		DenyRate:  denyRate,
-		Pending:   e.pending.Load(),
-		MTTA:      mtta,
+		Timestamp:    now,
+		QPS:          float64(total10) / 10.0,
+		DenyRate:     denyRate,
+		Pending:      e.pending.Load(),
+		MTTA:         mtta,
+		Processed24h: total24h,
 	}
 }
 

@@ -1,0 +1,26 @@
+version: "3.9"
+
+services:
+  indie:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: indie:local
+    container_name: indie-sidecar
+    command:
+      - exec
+      - --config
+      - /etc/indie/indie.yaml
+      - --
+      - /usr/local/bin/demo-mcp
+    ports:
+      - "17800:17800"
+    volumes:
+      - ./deploy/indie.docker.yaml:/etc/indie/indie.yaml:ro
+      - ./policy.default.yaml:/etc/indie/policy.default.yaml:ro
+      - ./pricing.json:/etc/indie/pricing.json:ro
+      - indie_data:/var/lib/indie
+    restart: unless-stopped
+
+volumes:
+  indie_data:

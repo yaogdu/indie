@@ -1,0 +1,10 @@
+.git
+.gitignore
+bin
+audit.db
+audit.db-shm
+audit.db-wal
+audit.db.bak.*
+*.log
+tmp
+dist

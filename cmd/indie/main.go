@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"indie/internal/runner"
 )
 
-const version = "0.3.0-m3"
+const version = "0.4.0-p0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -79,7 +80,14 @@ func runExec(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return runner.RunExec(ctx, *configPath, cfg, childCmd)
+	if err := runner.RunExec(ctx, *configPath, cfg, childCmd); err != nil {
+		// User-triggered Ctrl+C/SIGTERM should exit quietly.
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 func runToken(args []string) error {
