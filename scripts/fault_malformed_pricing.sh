@@ -2,10 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CFG_PATH="$(mktemp /tmp/indie-fault-pricing-XXXX.yaml)"
-DB_PATH="$(mktemp /tmp/indie-fault-pricing-audit-XXXX.db)"
-PRICING_PATH="$(mktemp /tmp/indie-fault-pricing-json-XXXX.json)"
-trap 'rm -f "$CFG_PATH" "$DB_PATH" "$PRICING_PATH"' EXIT
+TMP_DIR="$(mktemp -d /tmp/indie-fault-pricing-XXXXXX)"
+CFG_PATH="${TMP_DIR}/indie.yaml"
+DB_PATH="${TMP_DIR}/audit.db"
+PRICING_PATH="${TMP_DIR}/pricing.json"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 cat >"$PRICING_PATH" <<'JSON'
 {"last_updated": "not-rfc3339", "default": 

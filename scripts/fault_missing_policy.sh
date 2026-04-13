@@ -2,8 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CFG_PATH="$(mktemp /tmp/indie-fault-missing-policy-XXXX.yaml)"
-trap 'rm -f "$CFG_PATH"' EXIT
+TMP_DIR="$(mktemp -d /tmp/indie-fault-missing-policy-XXXXXX)"
+CFG_PATH="${TMP_DIR}/indie.yaml"
+DB_PATH="${TMP_DIR}/audit.db"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 cat >"$CFG_PATH" <<YAML
 mode: strict
@@ -11,7 +13,7 @@ fail_strategy: fail_closed
 policy_file: /tmp/definitely-not-exist-policy.yaml
 
 audit:
-  sqlite_path: /tmp/indie-fault-missing-policy.db
+  sqlite_path: ${DB_PATH}
   retention_days: 1
   max_size_gb: 1
   buffer: 128

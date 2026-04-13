@@ -123,3 +123,65 @@ curl -s -H "Authorization: Bearer <ACCESS_TOKEN>" \
 2. 设置固定 `console.access_token`，禁用自动打印敏感 token。
 3. 将 `audit.sqlite_path` 指向持久化磁盘。
 4. 接入 `/metrics` 并设置告警（deny_rate、pending_queue、blocked_sessions）。
+
+## 8. 分阶段发布
+
+M1 -> M2 -> M3 的灰度与回滚开关清单见：
+
+- `docs/ROLLOUT_M1_M2_M3.md`
+
+## 9. Enterprise Runbook（V4）
+
+### 9.1 启用前检查
+
+1. `enterprise.enabled=true`
+2. `enterprise.control_plane.url` 使用 `ws://` 或 `wss://`
+3. `enterprise.tokens.refresh_token_path` 文件权限为 `0600`
+4. `enterprise.policy.public_keys_path` 存在且为可信 key 集
+5. 若启用 BYO-CA：`enterprise.byoca.enabled=true`
+   - `enterprise.byoca.trust_chain_path` 可被解析
+   - `enterprise.byoca.private_key_mode` 为 `kms|hsm|ephemeral`
+   - `enterprise.byoca.allow_local_private_keys=false`
+   - 禁止配置本地可恢复私钥路径
+
+### 9.2 运行期观测点
+
+- `GET /api/system`:
+  - `enterprise.control_link.*`
+  - `enterprise.policy.*`
+  - `enterprise.outbox.*`
+  - `enterprise.intercept.*`
+  - `enterprise.preflight.*`
+- `GET /metrics` 新增：
+  - `indie_enterprise_outbox_depth`
+  - `indie_enterprise_outbox_pending_bytes`
+  - `indie_enterprise_outbox_retries_total`
+  - `indie_enterprise_outbox_overflow_total`
+  - `indie_preflight_timeout_streak`
+  - `indie_preflight_fail_closed_active`
+
+### 9.3 回滚路径（Rollback）
+
+1. 将 `enterprise.enabled` 置为 `false`
+2. 保留本地 `audit.sqlite_path` 不变，确保审计链连续
+3. 重启 `indie` 进程，回到单机本地策略模式
+4. 观察 `/readyz`、`/api/system` 与 `/metrics` 是否恢复稳定
+
+### 9.4 故障注入脚本
+
+- Token 刷新失败：`bash ./scripts/fault_token_refresh_failure.sh`
+- 时钟偏差（策略包）：`bash ./scripts/fault_clock_skew.sh`
+- Outbox 溢出淘汰：`bash ./scripts/fault_outbox_overflow.sh`
+- 控制面断连：`bash ./scripts/fault_control_disconnect.sh`
+
+## 10. DoD 验收清单（V4 Enterprise）
+
+- [ ] 控制链路：WebSocket+TLS 能连接并断线重连
+- [ ] 鉴权：access token 可轮换，refresh 失败降级为本地模式并审计
+- [ ] 策略包：签名、反重放（jti/version/clock-skew）有效
+- [ ] 身份：`subject=user+device` 稳定且写入审计
+- [ ] Outbox：ACK 后删除；超限先淘汰 `ALLOW`
+- [ ] 资产同步：控制面版本优先，TTL 过期标记 degraded
+- [ ] INTERCEPT_ONLY：预算触发、手动 clear、自动恢复生效
+- [ ] BYO-CA：拒绝本地可恢复私钥，支持 KMS/HSM 或 ephemeral
+- [ ] 预检熔断：`5/10m` 超时触发 `300s fail-closed`，恢复可观测

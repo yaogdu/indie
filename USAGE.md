@@ -63,17 +63,15 @@ go run ./cmd/indie exec --config ./indie.yaml -- cat
 cat ./.indie_dashboard_token
 ```
 
-- 浏览器首次访问（用于写入鉴权 Cookie）：
-
-```text
-http://127.0.0.1:17800/?token=<ACCESS_TOKEN>
-```
-
-- 之后可直接访问：
+- 浏览器访问：
 
 ```text
 http://127.0.0.1:17800/
 ```
+
+- 页面会先显示登录框，输入 token 后进入 dashboard（cookie 鉴权）。
+- 兼容旧方式：仍支持 `?token=<ACCESS_TOKEN>` 一次性引导。
+- Dashboard 现在是左侧菜单多面板：`Overview / Operations / Pending Approvals / Audit Timeline / Semantic Alerts / Approval History / Settings`
 
 - API 示例（推荐 Header 鉴权）：
 
@@ -98,6 +96,49 @@ curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
 - `Processed (24h)` 表示最近 24 小时累计处理量
 - 审批超时可配置：`approval.timeout_seconds`（当前默认示例为 `300` 秒，`0` 表示不超时，直到手工审批）
 - 审批状态会持久化到本地 SQLite；重启后 `Pending Approvals` 与 `Approval History` 会恢复
+
+### 5.1 Settings 页面热更新（可写）
+
+`Settings` 页不再是 JSON 只读快照，而是可编辑表单。点击 `Save Settings` 后会发生：
+
+1. 将变更字段回写到 `indie.yaml`（原子写入）
+2. 在进程内立即触发一次配置重载
+3. 返回字段级结果：
+   - `Applied live`：已热生效（无需重启）
+   - `Need restart`：已写入配置，但当前进程不会立即生效
+
+页面上每个配置项右上角都有标记：
+
+- `live`：支持热更新
+- `restart`：需要重启 sidecar
+
+示例（API 直调）：
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Content-Type: application/json" \
+  "http://127.0.0.1:17800/api/settings" \
+  -d '{
+    "changes": {
+      "approval.timeout_seconds": 600,
+      "semantic.risk_threshold": 12,
+      "channels.c_https.mitm_enabled": true
+    }
+  }'
+```
+
+返回里会明确哪些字段 `applied_runtime_fields`，哪些 `restart_required_fields`。
+
+### 5.2 Operations 面板（运维态势）
+
+`Operations` 面板用于可视化之前仅在日志里出现的系统状态，包含：
+
+- `Pricing Sync`：费率来源、是否 stale、最近同步时间、warning 计数。
+- `Egress Trust Store`：静态/持久/临时 allowlist 数量与临时放行 TTL。
+- `Symbol Maps`：SQLite `symbol_maps` 行数与内存混淆映射占用。
+- `Process & Reload`：子进程 PID/退出状态、配置重载次数与最近重载事件。
+- `SSE Analyzer`：队列深度、已处理总量、alert/deny/timeout/drop 计数与最近结果。
 
 审批历史 API 示例：
 
@@ -192,6 +233,29 @@ make smoke-slm
    - `startup_timeout_sec = 30`（或更高）
 2. 确认 `command` 指向已编译的二进制，而不是 `go run`
 3. 重启 xcodex 后再试
+
+## 11. 启用 C-HTTPS MITM body 解密（可选）
+
+在 `indie.yaml` 中开启：
+
+```yaml
+channels:
+  c_https:
+    enabled: true
+    listen: 127.0.0.1:17781
+    mitm_enabled: true
+    upstream_insecure_skip_verify: false # 本地自签 upstream 测试可临时设 true
+    allowlist:
+      - api.openai.com
+    ca_cert_path: ./certs/indie_ca.crt
+    ca_key_path: ./certs/indie_ca.key
+```
+
+说明：
+
+- `mitm_enabled=true` 时，CONNECT 将进入 TLS 终止与 HTTP body 检查链路。
+- request 会先做策略评估，再转发上游。
+- 命中敏感 token（如 `sk-...`）时会进行上游前脱敏、下游回包再还原。
 
 ## 10. xcodex + MCP 实战示例（无需外部依赖）
 

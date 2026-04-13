@@ -6,12 +6,14 @@ PORT="${PORT:-17810}"
 TOKEN="${TOKEN:-indie-p0-acceptance-token}"
 KEEP_TMP="${KEEP_TMP:-0}"
 
-BIN_DIR="$(mktemp -d /tmp/indie-p0-bin-XXXX)"
-CFG_PATH="$(mktemp /tmp/indie-p0-XXXX.yaml)"
-DB_PATH="$(mktemp /tmp/indie-p0-audit-XXXX.db)"
-PIPE_PATH="$(mktemp -u /tmp/indie-p0-pipe-XXXX)"
-STDOUT_LOG="$(mktemp /tmp/indie-p0-stdout-XXXX.log)"
-STDERR_LOG="$(mktemp /tmp/indie-p0-stderr-XXXX.log)"
+TMP_DIR="$(mktemp -d /tmp/indie-p0-XXXXXX)"
+BIN_DIR="${TMP_DIR}/bin"
+CFG_PATH="${TMP_DIR}/indie.yaml"
+DB_PATH="${TMP_DIR}/audit.db"
+PIPE_PATH="${TMP_DIR}/sidecar.pipe"
+STDOUT_LOG="${TMP_DIR}/stdout.log"
+STDERR_LOG="${TMP_DIR}/stderr.log"
+mkdir -p "${BIN_DIR}"
 
 cleanup() {
   set +e
@@ -23,8 +25,7 @@ cleanup() {
     wait "${SIDECAR_PID}" >/dev/null 2>&1 || true
   fi
   if [[ "${KEEP_TMP}" != "1" ]]; then
-    rm -f "${CFG_PATH}" "${DB_PATH}" "${PIPE_PATH}" "${STDOUT_LOG}" "${STDERR_LOG}"
-    rm -rf "${BIN_DIR}"
+    rm -rf "${TMP_DIR}"
   fi
 }
 trap cleanup EXIT
@@ -114,6 +115,7 @@ if ! curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${PORT}/rea
   echo "stdout: ${STDOUT_LOG}"
   echo "stderr: ${STDERR_LOG}"
   echo "bin: ${BIN_DIR}"
+  echo "tmp: ${TMP_DIR}"
   exit 1
 fi
 
@@ -145,9 +147,9 @@ VERIFY_JSON="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:$
 PROM_TEXT="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${PORT}/metrics")"
 
 echo "[6/7] Verifying acceptance signals..."
-if ! grep -q 'SEC-001' <<<"${AUDITS_JSON}"; then
+if ! grep -q '"request_id":"w3"' <<<"${AUDITS_JSON}" || ! grep -q '"decision":"DENY"' <<<"${AUDITS_JSON}"; then
   KEEP_TMP=1
-  echo "FAIL: expected deny audit SEC-001 not found"
+  echo "FAIL: expected deny audit for request w3 not found"
   echo "${AUDITS_JSON}"
   exit 1
 fi

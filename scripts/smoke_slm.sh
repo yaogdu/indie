@@ -8,10 +8,11 @@ SLM_MODEL="${SLM_MODEL:-qwen2.5:3b-instruct}"
 SLM_API_KEY="${SLM_API_KEY:-}"
 SLM_TIMEOUT_SECONDS="${SLM_TIMEOUT_SECONDS:-3}"
 
-CFG_PATH="$(mktemp /tmp/indie-slm-XXXX.yaml)"
-DB_PATH="$(mktemp /tmp/indie-slm-audit-XXXX.db)"
-HEALTH_PATH="$(mktemp /tmp/indie-slm-health-XXXX.json)"
-trap 'rm -f "$CFG_PATH" "$DB_PATH" "$HEALTH_PATH"' EXIT
+TMP_DIR="$(mktemp -d /tmp/indie-slm-XXXXXX)"
+CFG_PATH="${TMP_DIR}/indie.yaml"
+DB_PATH="${TMP_DIR}/audit.db"
+HEALTH_PATH="${TMP_DIR}/health.json"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
 HEALTH_PAYLOAD="$(cat <<JSON
 {"model":"${SLM_MODEL}","messages":[{"role":"user","content":"health check"}],"temperature":0,"max_tokens":8}

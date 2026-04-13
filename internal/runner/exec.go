@@ -2,16 +2,21 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,36 +25,251 @@ import (
 	"encoding/hex"
 
 	"github.com/fsnotify/fsnotify"
+	"gopkg.in/yaml.v3"
 
 	"indie/internal/approval"
 	"indie/internal/audit"
 	"indie/internal/auth"
+	"indie/internal/channel"
 	"indie/internal/config"
 	"indie/internal/cost"
 	"indie/internal/dashboard"
+	"indie/internal/egress"
+	"indie/internal/enterprise"
 	"indie/internal/metrics"
 	"indie/internal/model"
+	"indie/internal/obfuscator"
 	"indie/internal/policy"
 	"indie/internal/pricing"
 	"indie/internal/process"
 	"indie/internal/protocol/codec"
+	"indie/internal/risk"
 	"indie/internal/semantic"
 	"indie/internal/session"
+	"indie/internal/sse"
 	"indie/internal/ulog"
 )
 
 var sensitivePattern = regexp.MustCompile(`(?i)(api[_-]?key|sk-[a-z0-9]{20,}|AKIA[0-9A-Z]{16})`)
 
 type runtimeState struct {
-	mu     sync.RWMutex
-	cfg    config.Config
-	policy *policy.Engine
+	mu                    sync.RWMutex
+	cfg                   config.Config
+	policy                *policy.Engine
+	subject               string
+	identity              map[string]string
+	interceptEnabled      bool
+	interceptReason       string
+	interceptEnteredAt    time.Time
+	interceptAutoRecover  time.Time
+	interceptAutoDuration time.Duration
+	interceptHook         func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time)
+	preflight             *preflightCircuit
+}
+
+type pricingWarning struct {
+	At      time.Time `json:"at"`
+	Message string    `json:"message"`
+}
+
+type pricingTracker struct {
+	mu sync.RWMutex
+
+	remoteURL      string
+	pricingFile    string
+	lastRates      pricing.Rates
+	lastSyncAt     time.Time
+	warningCount   int
+	lastWarning    string
+	warningsRecent []pricingWarning
+}
+
+func newPricingTracker(remoteURL, pricingFile string, rates pricing.Rates) *pricingTracker {
+	return &pricingTracker{
+		remoteURL:      strings.TrimSpace(remoteURL),
+		pricingFile:    strings.TrimSpace(pricingFile),
+		lastRates:      rates,
+		warningsRecent: make([]pricingWarning, 0, 24),
+	}
+}
+
+func (p *pricingTracker) RecordWarning(msg string) {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return
+	}
+	now := time.Now().UTC()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.warningCount++
+	p.lastWarning = msg
+	p.warningsRecent = append(p.warningsRecent, pricingWarning{
+		At:      now,
+		Message: msg,
+	})
+	if len(p.warningsRecent) > 20 {
+		p.warningsRecent = append([]pricingWarning(nil), p.warningsRecent[len(p.warningsRecent)-20:]...)
+	}
+}
+
+func (p *pricingTracker) RecordRates(r ratesWithTime) {
+	p.mu.Lock()
+	p.lastRates = r.Rates
+	p.lastSyncAt = r.SyncAt.UTC()
+	p.mu.Unlock()
+}
+
+func (p *pricingTracker) Snapshot() map[string]any {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	warnings := make([]pricingWarning, len(p.warningsRecent))
+	copy(warnings, p.warningsRecent)
+
+	lastUpdated := ""
+	if !p.lastRates.LastUpdated.IsZero() {
+		lastUpdated = p.lastRates.LastUpdated.UTC().Format(time.RFC3339)
+	}
+	lastSync := ""
+	if !p.lastSyncAt.IsZero() {
+		lastSync = p.lastSyncAt.Format(time.RFC3339)
+	}
+	return map[string]any{
+		"remote_enabled": p.remoteURL != "",
+		"remote_url":     p.remoteURL,
+		"pricing_file":   p.pricingFile,
+		"source":         p.lastRates.Source,
+		"stale":          p.lastRates.Stale,
+		"last_updated":   lastUpdated,
+		"last_sync_at":   lastSync,
+		"model_count":    len(p.lastRates.Models),
+		"warning_count":  p.warningCount,
+		"last_warning":   p.lastWarning,
+		"warnings":       warnings,
+	}
+}
+
+type ratesWithTime struct {
+	Rates  pricing.Rates
+	SyncAt time.Time
+}
+
+type reloadEvent struct {
+	Timestamp       time.Time `json:"timestamp"`
+	Source          string    `json:"source"`
+	Success         bool      `json:"success"`
+	Error           string    `json:"error,omitempty"`
+	IgnoredCount    int       `json:"ignored_count"`
+	GeneratedToken  bool      `json:"generated_token"`
+	EffectivePolicy string    `json:"effective_policy,omitempty"`
+}
+
+type lifecycleTracker struct {
+	mu sync.RWMutex
+
+	startedAt    time.Time
+	childPID     int
+	childStarted time.Time
+	childExited  bool
+	childExitAt  time.Time
+	childExitErr string
+
+	reloadCount int
+	lastReload  time.Time
+	reloads     []reloadEvent
+}
+
+func newLifecycleTracker(now time.Time) *lifecycleTracker {
+	return &lifecycleTracker{
+		startedAt: now.UTC(),
+		reloads:   make([]reloadEvent, 0, 32),
+	}
+}
+
+func (l *lifecycleTracker) SetChildStart(pid int, now time.Time) {
+	l.mu.Lock()
+	l.childPID = pid
+	l.childStarted = now.UTC()
+	l.childExited = false
+	l.childExitAt = time.Time{}
+	l.childExitErr = ""
+	l.mu.Unlock()
+}
+
+func (l *lifecycleTracker) SetChildExit(err error, now time.Time) {
+	l.mu.Lock()
+	l.childExited = true
+	l.childExitAt = now.UTC()
+	if err != nil && !errors.Is(err, io.EOF) {
+		l.childExitErr = err.Error()
+	} else {
+		l.childExitErr = ""
+	}
+	l.mu.Unlock()
+}
+
+func (l *lifecycleTracker) RecordReload(source string, outcome *runtimeReloadOutcome, err error, now time.Time) {
+	ev := reloadEvent{
+		Timestamp: now.UTC(),
+		Source:    strings.TrimSpace(source),
+		Success:   err == nil,
+	}
+	if err != nil {
+		ev.Error = err.Error()
+	} else if outcome != nil {
+		ev.IgnoredCount = len(outcome.Ignored)
+		ev.GeneratedToken = outcome.Generated
+		ev.EffectivePolicy = outcome.Effective.PolicyFile
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reloadCount++
+	l.lastReload = ev.Timestamp
+	l.reloads = append(l.reloads, ev)
+	if len(l.reloads) > 20 {
+		l.reloads = append([]reloadEvent(nil), l.reloads[len(l.reloads)-20:]...)
+	}
+}
+
+func (l *lifecycleTracker) Snapshot() map[string]any {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	events := make([]reloadEvent, len(l.reloads))
+	copy(events, l.reloads)
+	lastReload := ""
+	if !l.lastReload.IsZero() {
+		lastReload = l.lastReload.Format(time.RFC3339)
+	}
+	started := ""
+	if !l.startedAt.IsZero() {
+		started = l.startedAt.Format(time.RFC3339)
+	}
+	childStarted := ""
+	if !l.childStarted.IsZero() {
+		childStarted = l.childStarted.Format(time.RFC3339)
+	}
+	childExit := ""
+	if !l.childExitAt.IsZero() {
+		childExit = l.childExitAt.Format(time.RFC3339)
+	}
+	return map[string]any{
+		"started_at":       started,
+		"child_pid":        l.childPID,
+		"child_started_at": childStarted,
+		"child_exited":     l.childExited,
+		"child_exited_at":  childExit,
+		"child_exit_error": l.childExitErr,
+		"reload_count":     l.reloadCount,
+		"last_reload_at":   lastReload,
+		"reload_events":    events,
+	}
 }
 
 func newRuntimeState(cfg config.Config, pe *policy.Engine) *runtimeState {
 	return &runtimeState{
-		cfg:    cfg,
-		policy: pe,
+		cfg:      cfg,
+		policy:   pe,
+		identity: make(map[string]string, 8),
 	}
 }
 
@@ -72,10 +292,207 @@ func (s *runtimeState) Update(cfg config.Config, pe *policy.Engine) {
 	s.mu.Unlock()
 }
 
+func (s *runtimeState) SetEnterpriseIdentity(subject string, identity map[string]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.subject = strings.TrimSpace(subject)
+	s.identity = make(map[string]string, len(identity))
+	for k, v := range identity {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		s.identity[k] = strings.TrimSpace(v)
+	}
+}
+
+func (s *runtimeState) EnterpriseIdentity() (string, map[string]string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	copyIdentity := make(map[string]string, len(s.identity))
+	for k, v := range s.identity {
+		copyIdentity[k] = v
+	}
+	return s.subject, copyIdentity
+}
+
+func (s *runtimeState) ConfigureIntercept(defaultAutoRecover time.Duration, hook func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time)) {
+	s.mu.Lock()
+	s.interceptAutoDuration = defaultAutoRecover
+	s.interceptHook = hook
+	s.mu.Unlock()
+}
+
+func (s *runtimeState) SetInterceptMode(enabled bool, reason string, now time.Time, autoRecoverAt time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	reason = strings.TrimSpace(reason)
+	var hook func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time)
+	s.mu.Lock()
+	if enabled && autoRecoverAt.IsZero() && s.interceptAutoDuration > 0 {
+		autoRecoverAt = now.Add(s.interceptAutoDuration)
+	}
+	s.interceptEnabled = enabled
+	s.interceptReason = reason
+	if enabled {
+		s.interceptEnteredAt = now.UTC()
+	} else {
+		s.interceptEnteredAt = time.Time{}
+	}
+	s.interceptAutoRecover = autoRecoverAt.UTC()
+	hook = s.interceptHook
+	s.mu.Unlock()
+	if hook != nil {
+		hook(enabled, reason, now.UTC(), autoRecoverAt.UTC())
+	}
+}
+
+func (s *runtimeState) InterceptMode(now time.Time) (enabled bool, reason string, autoRecoverAt time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var hook func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time)
+	s.mu.Lock()
+	if s.interceptEnabled && !s.interceptAutoRecover.IsZero() && now.After(s.interceptAutoRecover) {
+		s.interceptEnabled = false
+		s.interceptReason = "AUTO_RECOVERY"
+		s.interceptEnteredAt = time.Time{}
+		s.interceptAutoRecover = time.Time{}
+		hook = s.interceptHook
+	}
+	enabled = s.interceptEnabled
+	reason = s.interceptReason
+	autoRecoverAt = s.interceptAutoRecover
+	s.mu.Unlock()
+	if hook != nil {
+		hook(false, "AUTO_RECOVERY", now.UTC(), time.Time{})
+	}
+	return enabled, reason, autoRecoverAt
+}
+
+func (s *runtimeState) SetPreflightCircuit(c *preflightCircuit) {
+	s.mu.Lock()
+	s.preflight = c
+	s.mu.Unlock()
+}
+
+func (s *runtimeState) PreflightCircuit() *preflightCircuit {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.preflight
+}
+
 func (s *runtimeState) SetAccessToken(token string) {
 	s.mu.Lock()
 	s.cfg.Console.AccessToken = token
 	s.mu.Unlock()
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func newPolicyEngine(cfg config.Config) (*policy.Engine, error) {
+	return policy.NewEngineWithOptions(cfg.PolicyFile, policy.Options{
+		AssociationWindow:      120 * time.Second,
+		UnknownEgressAllowlist: append([]string(nil), cfg.Channels.CHTTPS.Allowlist...),
+		LocalhostBypass:        true,
+	})
+}
+
+func runStartupPreflight(cfg config.Config) error {
+	if cfg.EnterpriseEnabled() {
+		cpURL := strings.TrimSpace(cfg.Enterprise.ControlPlane.URL)
+		if cpURL == "" {
+			return errors.New("enterprise.control_plane.url is required when enterprise.enabled=true")
+		}
+		if cfg.Enterprise.Policy.PublicKeysPath == "" {
+			return errors.New("enterprise.policy.public_keys_path is required when enterprise.enabled=true")
+		}
+		if _, err := os.Stat(cfg.Enterprise.Policy.PublicKeysPath); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("enterprise policy key path check failed: %w", err)
+			}
+			// Key file may be provisioned later by control plane bootstrap path.
+		}
+		if cfg.Enterprise.Tokens.RefreshTokenPath == "" {
+			return errors.New("enterprise.tokens.refresh_token_path is required when enterprise.enabled=true")
+		}
+		if cfg.Enterprise.BYOCA.Enabled {
+			if err := enterprise.ValidateBYOCAConfig(enterprise.BYOCAConfig{
+				Enabled:               cfg.Enterprise.BYOCA.Enabled,
+				TrustChainPath:        cfg.Enterprise.BYOCA.TrustChainPath,
+				PrivateKeyMode:        cfg.Enterprise.BYOCA.PrivateKeyMode,
+				KMSSignEndpoint:       cfg.Enterprise.BYOCA.KMSSignEndpoint,
+				LocalPrivateKeyPath:   cfg.Enterprise.BYOCA.LocalPrivateKeyPath,
+				AllowLocalPrivateKeys: cfg.Enterprise.BYOCA.AllowLocalPrivateKeys,
+			}); err != nil {
+				return fmt.Errorf("enterprise byoca preflight failed: %w", err)
+			}
+			if strings.TrimSpace(cfg.Channels.CHTTPS.CAKeyPath) != "" {
+				return errors.New("enterprise byoca key-boundary violation: channels.c_https.ca_key_path must be empty when byoca is enabled")
+			}
+		}
+	}
+	if cfg.ChannelEnabled(model.ChannelLHTTP) && cfg.Channels.LHTTP.MaxBodyBytes <= 0 {
+		return errors.New("channels.l_http.max_body_bytes must be > 0")
+	}
+	if cfg.ChannelEnabled(model.ChannelCHTTPS) {
+		if cfg.Channels.CHTTPS.MaxBodyBytes <= 0 {
+			return errors.New("channels.c_https.max_body_bytes must be > 0")
+		}
+		if len(cfg.Channels.CHTTPS.Allowlist) == 0 && strings.TrimSpace(cfg.Channels.CHTTPS.AllowlistYAML) == "" {
+			return errors.New("channels.c_https requires allowlist or allowlist_yaml")
+		}
+		for _, host := range cfg.Channels.CHTTPS.Allowlist {
+			if !isValidInterceptionTarget(host) {
+				return fmt.Errorf("invalid channels.c_https.allowlist target %q", host)
+			}
+		}
+		manager, err := obfuscator.NewCAManager(
+			cfg.Channels.CHTTPS.CACertPath,
+			cfg.Channels.CHTTPS.CAKeyPath,
+			time.Duration(cfg.Channels.CHTTPS.LeafTTLSeconds)*time.Second,
+		)
+		if err != nil {
+			return fmt.Errorf("channels.c_https.ca preflight failed: %w", err)
+		}
+		probeHost := "api.openai.com"
+		for _, host := range cfg.Channels.CHTTPS.Allowlist {
+			h := strings.TrimSpace(strings.ToLower(host))
+			h = strings.TrimPrefix(h, "*.")
+			if isValidInterceptionTarget(h) {
+				probeHost = h
+				break
+			}
+		}
+		if _, err := manager.LeafForHost(probeHost); err != nil {
+			return fmt.Errorf("channels.c_https.ca leaf preflight failed: %w", err)
+		}
+	}
+	return nil
+}
+
+func isValidInterceptionTarget(host string) bool {
+	host = strings.TrimSpace(strings.ToLower(host))
+	host = strings.TrimPrefix(host, "*.")
+	host = strings.Trim(host, ".")
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	if strings.ContainsAny(host, " /\\:") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return true
+	}
+	return strings.Contains(host, ".")
 }
 
 func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd []string) error {
@@ -98,12 +515,25 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 			"token_file", tokenPath,
 		)
 	}
+	if err := runStartupPreflight(cfg); err != nil {
+		return fmt.Errorf("startup preflight failed: %w", err)
+	}
 
-	pe, err := policy.NewEngine(cfg.PolicyFile)
+	pe, err := newPolicyEngine(cfg)
 	if err != nil {
 		return fmt.Errorf("init policy engine: %w", err)
 	}
 	state := newRuntimeState(cfg, pe)
+	repoRoot, _ := os.Getwd()
+	lifecycle := newLifecycleTracker(time.Now())
+	enterpriseStatus := newEnterpriseStatusTracker(cfg.EnterpriseEnabled())
+	preflightGuard := newPreflightCircuit()
+	state.SetPreflightCircuit(preflightGuard)
+	if cfg.EnterpriseEnabled() {
+		enterpriseStatus.SetOutbox(0, 0, 0, 0, time.Time{})
+		enterpriseStatus.SetIntercept(false, "", time.Time{}, time.Time{})
+		enterpriseStatus.SetPreflight(0, false, time.Time{}, "", time.Now())
+	}
 
 	ss := session.NewStore(session.Options{
 		Window:          cfg.SessionWindow(),
@@ -120,6 +550,10 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		approvals = approval.NewStore()
 	}
 	defer approvals.Close()
+	approvalCache := approval.NewCache(approval.CacheOptions{
+		TTL:        5 * time.Minute,
+		MaxEntries: maxInt(2048, cfg.Sessions.MaxSessions*8),
+	})
 
 	auditLogger, err := audit.NewLogger(
 		cfg.Audit.SQLitePath,
@@ -134,7 +568,77 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		_ = auditLogger.Close(context.Background())
 	}()
 
+	defaultAutoRecover := time.Duration(cfg.Enterprise.Intercept.AutoRecoverMinutes) * time.Minute
+	state.ConfigureIntercept(defaultAutoRecover, func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time) {
+		enterpriseStatus.SetIntercept(enabled, reason, now, autoRecoverAt)
+		if auditLogger != nil {
+			action := model.Allow
+			eventReason := "INTERCEPT_ONLY_DISABLED"
+			if enabled {
+				action = model.Deny
+				eventReason = "INTERCEPT_ONLY_ENABLED"
+			}
+			if strings.TrimSpace(reason) != "" {
+				eventReason += ":" + strings.TrimSpace(reason)
+			}
+			auditLogger.Log(model.AuditEvent{
+				Timestamp: now,
+				Method:    "enterprise/intercept",
+				ToolName:  "cost_guard",
+				Decision:  action,
+				Reason:    eventReason,
+			})
+		}
+	})
+	if cfg.EnterpriseEnabled() {
+		go func() {
+			ticker := time.NewTicker(1 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ticker.C:
+					state.InterceptMode(now)
+				}
+			}
+		}()
+		go func() {
+			ticker := time.NewTicker(1 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ticker.C:
+					state := preflightGuard.OnTick(now)
+					enterpriseStatus.SetPreflight(state.TimeoutStreak, state.Escalated, state.EscalatedUntil, "", now)
+					if state.Recovered && auditLogger != nil {
+						auditLogger.Log(model.AuditEvent{
+							Timestamp: now,
+							Method:    "enterprise/preflight",
+							ToolName:  "preflight_scanner",
+							Decision:  model.Allow,
+							Reason:    "PREFLIGHT_CIRCUIT_RECOVERED",
+						})
+					}
+				}
+			}
+		}()
+	}
+
+	stopEnterpriseRuntime := func() {}
+	if cfg.EnterpriseEnabled() {
+		stopEnterpriseRuntime, err = startEnterpriseRuntime(ctx, cfg, state, enterpriseStatus, auditLogger, repoRoot, childCmd)
+		if err != nil {
+			return fmt.Errorf("init enterprise runtime: %w", err)
+		}
+	}
+	defer stopEnterpriseRuntime()
+
+	pricingStaleWarning := ""
 	if warning, err := pricing.WarnIfStale(cfg.Pricing.File, cfg.PricingMaxStale()); err == nil && warning != "" {
+		pricingStaleWarning = warning
 		ulog.Warn("pricing_warning", "warning", warning)
 	}
 	rates, rateWarning, err := pricing.LoadRates(cfg.Pricing.File, cfg.PricingMaxStale(), pricing.ModelRate{
@@ -146,6 +650,17 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	}
 	if rateWarning != "" {
 		ulog.Warn("pricing_warning", "warning", rateWarning)
+	}
+	pricingState := newPricingTracker(cfg.Pricing.RemoteURL, cfg.Pricing.File, rates)
+	pricingState.RecordRates(ratesWithTime{
+		Rates:  rates,
+		SyncAt: time.Now(),
+	})
+	if pricingStaleWarning != "" {
+		pricingState.RecordWarning(pricingStaleWarning)
+	}
+	if rateWarning != "" {
+		pricingState.RecordWarning(rateWarning)
 	}
 	costEngine := cost.NewEngine(cost.Options{
 		Config:      toCostConfig(cfg.Cost),
@@ -171,9 +686,14 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		},
 		OnUpdate: func(updated pricing.Rates) {
 			costEngine.UpdateRates(updated)
+			pricingState.RecordRates(ratesWithTime{
+				Rates:  updated,
+				SyncAt: time.Now(),
+			})
 		},
 		OnWarn: func(msg string) {
 			ulog.Warn("pricing_warning", "warning", msg)
+			pricingState.RecordWarning(msg)
 		},
 	})
 	if err != nil {
@@ -202,16 +722,157 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	})
 	defer semanticEngine.Close()
 
+	sseEngine, err := sse.NewEngine(toSSEConfig(cfg.SSE), defaultSSERules(), func(result sse.Result) {
+		decision := model.Allow
+		reason := "SSE_" + result.Reason
+		if result.Action == sse.ActionDeny {
+			decision = model.Deny
+			if semanticEngine != nil {
+				semanticEngine.BlockSession(result.SessionID, reason, "", "sse_stream", 100)
+			}
+		} else if result.Action == sse.ActionAlert {
+			reason = "SSE_ALERT:" + result.Reason
+		}
+		if auditLogger != nil {
+			auditLogger.Log(model.AuditEvent{
+				Timestamp: result.Timestamp,
+				RequestID: "",
+				SessionID: result.SessionID,
+				Method:    "sse/analyzer",
+				ToolName:  "sse_stream",
+				Decision:  decision,
+				Reason:    reason,
+				LatencyMs: 0,
+			})
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("init sse analyzer: %w", err)
+	}
+	defer sseEngine.Close()
+
 	if cfg.Console.Listen != "" && !strings.HasPrefix(cfg.Console.Listen, "127.0.0.1:") && cfg.Console.AccessToken == "" {
 		ulog.Warn("dashboard_auth_warning", "reason", "dashboard is not localhost-only and access_token is empty")
 	}
 
+	var caManager *obfuscator.CAManager
+	var egressStore *egress.Store
+	var obfuscationEngine *obfuscator.Engine
+	restartReqCh := make(chan string, 1)
+	var restartMu sync.Mutex
+	restartRequested := false
+	isRestartRequested := func() bool {
+		restartMu.Lock()
+		defer restartMu.Unlock()
+		return restartRequested
+	}
+	scheduleRestart := func(reason string) error {
+		reason = strings.TrimSpace(reason)
+		if reason == "" {
+			reason = "dashboard_manual_restart"
+		}
+		restartMu.Lock()
+		if restartRequested {
+			restartMu.Unlock()
+			return errors.New("restart already scheduled")
+		}
+		restartRequested = true
+		restartMu.Unlock()
+		go func() {
+			// Let dashboard handler flush response before process replacement.
+			time.Sleep(150 * time.Millisecond)
+			restartReqCh <- reason
+		}()
+		return nil
+	}
+
 	var dash *dashboard.Server
+	var settingsWriteMu sync.Mutex
 	if cfg.Console.Listen != "" {
 		dash = dashboard.NewServer(cfg.Console.Listen, cfg.Console.AccessToken, metric, auditLogger, approvals, costEngine, semanticEngine)
 		dash.SetRotateHook(func(token string) {
 			state.SetAccessToken(token)
 			ulog.Info("dashboard_token_rotated")
+		})
+		dash.SetSettingsProvider(func() map[string]any {
+			return buildDashboardSettingsSnapshot(state.Config())
+		})
+		dash.SetSystemProvider(func() map[string]any {
+			system := map[string]any{
+				"pricing":    pricingState.Snapshot(),
+				"process":    lifecycle.Snapshot(),
+				"enterprise": enterpriseStatus.Snapshot(),
+			}
+			if sseEngine != nil {
+				system["sse"] = sseEngine.Snapshot()
+			} else {
+				system["sse"] = map[string]any{"enabled": false}
+			}
+			if egressStore != nil {
+				system["egress"] = map[string]any{
+					"enabled":  true,
+					"snapshot": egressStore.Snapshot(10),
+				}
+			} else {
+				system["egress"] = map[string]any{"enabled": false}
+			}
+			if obfuscationEngine != nil {
+				system["symbol_maps_memory"] = map[string]any{
+					"enabled":  true,
+					"snapshot": obfuscationEngine.Snapshot(),
+				}
+			} else {
+				system["symbol_maps_memory"] = map[string]any{"enabled": false}
+			}
+			if auditLogger != nil {
+				stats, err := auditLogger.GetSymbolMapStats()
+				if err != nil {
+					system["symbol_maps_sqlite"] = map[string]any{
+						"error": err.Error(),
+					}
+				} else {
+					system["symbol_maps_sqlite"] = stats
+				}
+			}
+			return system
+		})
+		dash.SetRestartHook(scheduleRestart)
+		dash.SetSettingsUpdater(func(changes map[string]any) (map[string]any, error) {
+			settingsWriteMu.Lock()
+			defer settingsWriteMu.Unlock()
+			result, err := updateConfigFromDashboard(configPath, changes)
+			if err != nil {
+				return nil, err
+			}
+			if len(result.ChangedFields) == 0 {
+				return map[string]any{
+					"ok":                      true,
+					"config_path":             result.ConfigPath,
+					"changed_fields":          []string{},
+					"applied_runtime_fields":  []string{},
+					"restart_required_fields": []string{},
+					"unchanged_fields":        []string{},
+					"ignored_fields":          []string{},
+					"settings":                buildDashboardSettingsSnapshot(state.Config()),
+				}, nil
+			}
+			outcome, err := reloadRuntimeConfigFromPath("dashboard_settings_api", result.ConfigPath, state, dash, costEngine, semanticEngine, sseEngine)
+			if err != nil {
+				lifecycle.RecordReload("dashboard_settings_api", nil, err, time.Now())
+				return nil, err
+			}
+			lifecycle.RecordReload("dashboard_settings_api", &outcome, nil, time.Now())
+			applied, restart, unchanged := classifyDashboardSettingsChanges(result.ChangedFields, outcome)
+			return map[string]any{
+				"ok":                      true,
+				"config_path":             result.ConfigPath,
+				"changed_fields":          result.ChangedFields,
+				"applied_runtime_fields":  applied,
+				"restart_required_fields": restart,
+				"unchanged_fields":        unchanged,
+				"ignored_fields":          append([]string(nil), outcome.Ignored...),
+				"settings":                buildDashboardSettingsSnapshot(outcome.Effective),
+			}, nil
 		})
 		go func() {
 			if err := dash.Start(ctx); err != nil {
@@ -220,7 +881,18 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		}()
 	}
 
-	cleanupReloader, err := startConfigReloader(ctx, configPath, state, dash, costEngine, semanticEngine)
+	cleanupReloader, err := startConfigReloader(
+		ctx,
+		configPath,
+		state,
+		dash,
+		costEngine,
+		semanticEngine,
+		sseEngine,
+		func(source string, outcome *runtimeReloadOutcome, reloadErr error) {
+			lifecycle.RecordReload(source, outcome, reloadErr, time.Now())
+		},
+	)
 	if err != nil {
 		ulog.Warn("config_hot_reload_disabled", "error", err.Error())
 	} else {
@@ -231,10 +903,37 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	if err != nil {
 		return fmt.Errorf("start child process: %w", err)
 	}
+	if child.Cmd != nil && child.Cmd.Process != nil {
+		lifecycle.SetChildStart(child.Cmd.Process.Pid, time.Now())
+	}
 
 	wireCodec, err := codec.New(cfg.Protocol)
 	if err != nil {
 		return err
+	}
+	adapterRegistry := channel.NewRegistry()
+	if cfg.ChannelEnabled(model.ChannelCHTTPS) {
+		caManager, err = obfuscator.NewCAManager(
+			cfg.Channels.CHTTPS.CACertPath,
+			cfg.Channels.CHTTPS.CAKeyPath,
+			time.Duration(cfg.Channels.CHTTPS.LeafTTLSeconds)*time.Second,
+		)
+		if err != nil {
+			return fmt.Errorf("init c_https ca manager: %w", err)
+		}
+		egressStore, err = egress.NewStore(egress.Config{
+			Allowlist:     cfg.Channels.CHTTPS.Allowlist,
+			AllowlistYAML: cfg.Channels.CHTTPS.AllowlistYAML,
+			DefaultTTL:    60 * time.Minute,
+		})
+		if err != nil {
+			return fmt.Errorf("init egress store: %w", err)
+		}
+		defer egressStore.Close()
+		obfuscationEngine = obfuscator.NewEngine(obfuscator.EngineOptions{
+			Retention:  time.Duration(cfg.Audit.RetentionDays) * 24 * time.Hour,
+			MaxEntries: maxInt(20000, cfg.Sessions.MaxSessions*16),
+		})
 	}
 
 	outWriter := newFrameWriter(os.Stdout, wireCodec)
@@ -242,16 +941,38 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		_ = process.Terminate(child, 3*time.Second)
 		return struct{}{}
 	})
+	channelCleanup, err := startChannelIngressServers(
+		ctx,
+		state,
+		ss,
+		metric,
+		auditLogger,
+		approvals,
+		costEngine,
+		semanticEngine,
+		adapterRegistry,
+		approvalCache,
+		repoRoot,
+		caManager,
+		obfuscationEngine,
+		egressStore,
+		func() { _ = terminateChild() },
+	)
+	if err != nil {
+		return err
+	}
+	defer channelCleanup()
 
 	proxyErrCh := make(chan error, 2)
 	waitErrCh := make(chan error, 1)
+	requestSessionMap := &sync.Map{}
 	go func() {
-		proxyErrCh <- forwardClientToChild(ctx, state, ss, metric, auditLogger, approvals, costEngine, semanticEngine, func() {
+		proxyErrCh <- forwardClientToChild(ctx, state, ss, metric, auditLogger, approvals, costEngine, semanticEngine, adapterRegistry, func() {
 			_ = terminateChild()
-		}, wireCodec, outWriter, child.Stdin, os.Stdin)
+		}, approvalCache, repoRoot, requestSessionMap, wireCodec, outWriter, child.Stdin, os.Stdin)
 	}()
 	go func() {
-		proxyErrCh <- forwardChildToClient(wireCodec, outWriter, child.Stdout)
+		proxyErrCh <- forwardChildToClient(wireCodec, outWriter, child.Stdout, requestSessionMap, sseEngine)
 	}()
 	go func() {
 		waitErrCh <- process.Wait(child)
@@ -262,26 +983,67 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		select {
 		case <-ctx.Done():
 			_ = process.Terminate(child, 3*time.Second)
+			lifecycle.SetChildExit(ctx.Err(), time.Now())
 			return ctx.Err()
+		case reason := <-restartReqCh:
+			now := time.Now()
+			if auditLogger != nil {
+				auditLogger.Log(model.AuditEvent{
+					Timestamp: now,
+					Method:    "system/restart",
+					ToolName:  "dashboard",
+					Decision:  model.Allow,
+					Reason:    "DASHBOARD_RESTART:" + strings.TrimSpace(reason),
+					LatencyMs: 0,
+				})
+			}
+			ulog.Warn("service_restart_requested", "source", "dashboard", "reason", reason)
+			_ = process.Terminate(child, 3*time.Second)
+			select {
+			case werr := <-waitErrCh:
+				lifecycle.SetChildExit(werr, time.Now())
+			case <-time.After(2 * time.Second):
+				lifecycle.SetChildExit(nil, time.Now())
+			}
+			execPath, pathErr := os.Executable()
+			if pathErr != nil {
+				return fmt.Errorf("restart failed (resolve executable): %w", pathErr)
+			}
+			args := append([]string{execPath}, os.Args[1:]...)
+			if execErr := syscall.Exec(execPath, args, os.Environ()); execErr != nil {
+				return fmt.Errorf("restart failed (exec): %w", execErr)
+			}
+			return nil
 		case err := <-proxyErrCh:
 			completedProxy++
+			if isRestartRequested() {
+				continue
+			}
 			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
 				_ = process.Terminate(child, 3*time.Second)
+				lifecycle.SetChildExit(err, time.Now())
 				return err
 			}
 			if completedProxy == 2 {
 				select {
 				case werr := <-waitErrCh:
+					lifecycle.SetChildExit(werr, time.Now())
 					return werr
 				case <-time.After(2 * time.Second):
 					_ = process.Terminate(child, 3*time.Second)
+					lifecycle.SetChildExit(nil, time.Now())
 					return nil
 				}
 			}
 		case err := <-waitErrCh:
+			if isRestartRequested() {
+				continue
+			}
 			if err == nil || errors.Is(err, io.EOF) {
+				lifecycle.SetChildExit(nil, time.Now())
 				return nil
 			}
+			lifecycle.SetChildExit(err, time.Now())
 			return err
 		}
 	}
@@ -294,6 +1056,8 @@ func startConfigReloader(
 	dash *dashboard.Server,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
+	sseEngine *sse.Engine,
+	onReload func(source string, outcome *runtimeReloadOutcome, reloadErr error),
 ) (func(), error) {
 	if configPath == "" {
 		return func() {}, nil
@@ -340,54 +1104,28 @@ func startConfigReloader(
 	signal.Notify(sigCh, syscall.SIGUSR1)
 
 	triggerReload := func(source string) {
-		oldCfg := state.Config()
-		newCfg, err := config.Load(absConfigPath)
+		outcome, err := reloadRuntimeConfigFromPath(source, absConfigPath, state, dash, costEngine, semanticEngine, sseEngine)
 		if err != nil {
+			if onReload != nil {
+				onReload(source, nil, err)
+			}
 			ulog.Warn("hot_reload_failed", "source", source, "error", err.Error())
 			return
 		}
-		newCfg, generated, err := ensureAccessToken(newCfg, oldCfg.Console.AccessToken)
-		if err != nil {
-			ulog.Warn("hot_reload_failed", "source", source, "error", err.Error())
-			return
+		if onReload != nil {
+			onReload(source, &outcome, nil)
 		}
-		effectiveCfg, ignored := applyHotReloadWhitelist(oldCfg, newCfg)
-		for _, item := range ignored {
+		for _, item := range outcome.Ignored {
 			ulog.Info("hot_reload_ignored", "field", item)
 		}
-
-		newPolicy, err := policy.NewEngine(effectiveCfg.PolicyFile)
-		if err != nil {
-			ulog.Warn("hot_reload_failed", "source", source, "error", err.Error())
-			return
-		}
-
-		state.Update(effectiveCfg, newPolicy)
-		if costEngine != nil {
-			costEngine.UpdateConfig(toCostConfig(effectiveCfg.Cost))
-			rates, _, rateErr := pricing.LoadRates(effectiveCfg.Pricing.File, effectiveCfg.PricingMaxStale(), pricing.ModelRate{
-				InputPer1KUSD:  effectiveCfg.Cost.DefaultInputPer1K,
-				OutputPer1KUSD: effectiveCfg.Cost.DefaultOutputPer1K,
-			})
-			if rateErr == nil {
-				costEngine.UpdateRates(rates)
-			}
-		}
-		if semanticEngine != nil {
-			semanticEngine.UpdateConfig(toSemanticConfig(effectiveCfg.Semantic))
-		}
-		if dash != nil {
-			dash.SetAccessToken(effectiveCfg.Console.AccessToken)
-		}
-		_ = addWatchDir(effectiveCfg.PolicyFile)
-
-		if generated {
-			tokenPath, writeErr := writeGeneratedTokenFile(absConfigPath, effectiveCfg.Console.AccessToken)
+		_ = addWatchDir(outcome.Effective.PolicyFile)
+		if outcome.Generated {
+			tokenPath, writeErr := writeGeneratedTokenFile(absConfigPath, outcome.Effective.Console.AccessToken)
 			if writeErr != nil {
 				ulog.Warn("dashboard_token_write_failed", "error", writeErr.Error())
 			}
 			ulog.Info("hot_reload_dashboard_token_generated",
-				"access_token_fingerprint", tokenFingerprint(effectiveCfg.Console.AccessToken),
+				"access_token_fingerprint", tokenFingerprint(outcome.Effective.Console.AccessToken),
 				"token_file", tokenPath,
 			)
 		}
@@ -489,6 +1227,1035 @@ func writeGeneratedTokenFile(configPath, token string) (string, error) {
 	return tokenPath, nil
 }
 
+type dashboardSettingField struct {
+	Key         string   `json:"key"`
+	Group       string   `json:"group"`
+	Label       string   `json:"label"`
+	Type        string   `json:"type"`
+	Help        string   `json:"help"`
+	Reload      string   `json:"reload"`
+	Options     []string `json:"options,omitempty"`
+	Placeholder string   `json:"placeholder,omitempty"`
+}
+
+type dashboardConfigWriteResult struct {
+	ConfigPath    string
+	ChangedFields []string
+}
+
+type runtimeReloadOutcome struct {
+	Old       config.Config
+	New       config.Config
+	Effective config.Config
+	Ignored   []string
+	Generated bool
+}
+
+var (
+	runtimeMutableSettings = []string{
+		"mode",
+		"fail_strategy",
+		"policy_file",
+		"approval.timeout_seconds",
+		"cost.*",
+		"semantic.*",
+		"sse.*",
+		"console.access_token",
+		"console.auto_generate_token",
+	}
+	restartRequiredSettings = []string{
+		"protocol",
+		"channels.*",
+		"audit.*",
+		"sessions.*",
+		"pricing.*",
+		"console.listen",
+	}
+)
+
+func dashboardSettingsFields() []dashboardSettingField {
+	return []dashboardSettingField{
+		{Key: "mode", Group: "Runtime Guard", Label: "Mode", Type: "select", Help: "strict blocks by policy, observation only audits, manual_approval prefers HITL.", Reload: "hot", Options: []string{"strict", "observation", "manual_approval"}},
+		{Key: "fail_strategy", Group: "Runtime Guard", Label: "Fail Strategy", Type: "select", Help: "fail_closed is safer; fail_open prioritizes availability.", Reload: "hot", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
+		{Key: "approval.timeout_seconds", Group: "Runtime Guard", Label: "Approval Timeout (s)", Type: "int", Help: "How long HITL requests can wait before timeout.", Reload: "hot"},
+		{Key: "policy_file", Group: "Runtime Guard", Label: "Policy File", Type: "string", Help: "Policy YAML path loaded by the policy engine.", Reload: "hot", Placeholder: "./policy.default.yaml"},
+		{Key: "cost.enabled", Group: "Cost Guard", Label: "Enable Cost Breaker", Type: "bool", Help: "Enable per-task cost breaker.", Reload: "hot"},
+		{Key: "cost.task_budget_usd", Group: "Cost Guard", Label: "Task Budget (USD)", Type: "float", Help: "Budget limit per task/session chain.", Reload: "hot"},
+		{Key: "cost.terminate_on_exceed", Group: "Cost Guard", Label: "Terminate Child On Exceed", Type: "bool", Help: "Terminate downstream process when over budget.", Reload: "hot"},
+		{Key: "cost.default_input_per_1k_usd", Group: "Cost Guard", Label: "Input Cost / 1K", Type: "float", Help: "Fallback input token rate if pricing feed fails.", Reload: "hot"},
+		{Key: "cost.default_output_per_1k_usd", Group: "Cost Guard", Label: "Output Cost / 1K", Type: "float", Help: "Fallback output token rate if pricing feed fails.", Reload: "hot"},
+		{Key: "semantic.enabled", Group: "Semantic Engine", Label: "Enable Semantic Drift", Type: "bool", Help: "Enable async semantic drift detection.", Reload: "hot"},
+		{Key: "semantic.window_seconds", Group: "Semantic Engine", Label: "Risk Window (s)", Type: "int", Help: "Sliding window for semantic risk accumulation.", Reload: "hot"},
+		{Key: "semantic.risk_threshold", Group: "Semantic Engine", Label: "Risk Threshold", Type: "int", Help: "Block session when cumulative semantic score exceeds threshold.", Reload: "hot"},
+		{Key: "semantic.risky_burst", Group: "Semantic Engine", Label: "Risky Burst", Type: "int", Help: "Burst count threshold for quick escalation.", Reload: "hot"},
+		{Key: "semantic.llm_enabled", Group: "Semantic Engine", Label: "Enable Local SLM/LLM Assist", Type: "bool", Help: "Use local model endpoint to enrich semantic judgement.", Reload: "hot"},
+		{Key: "semantic.llm_endpoint", Group: "Semantic Engine", Label: "SLM Endpoint", Type: "string", Help: "Endpoint for semantic LLM scoring.", Reload: "hot", Placeholder: "http://127.0.0.1:11434/v1/chat/completions"},
+		{Key: "semantic.llm_model", Group: "Semantic Engine", Label: "SLM Model", Type: "string", Help: "Model name passed to local LLM endpoint.", Reload: "hot", Placeholder: "qwen2.5:3b-instruct"},
+		{Key: "semantic.llm_timeout_ms", Group: "Semantic Engine", Label: "SLM Timeout (ms)", Type: "int", Help: "Timeout for semantic model request.", Reload: "hot"},
+		{Key: "semantic.llm_min_heuristic_score", Group: "Semantic Engine", Label: "LLM Trigger Min Score", Type: "int", Help: "Only call LLM when heuristic score reaches this value.", Reload: "hot"},
+		{Key: "semantic.llm_score_weight", Group: "Semantic Engine", Label: "LLM Score Weight", Type: "int", Help: "Weight multiplier for model-provided score.", Reload: "hot"},
+		{Key: "sse.enabled", Group: "Streaming Analyzer", Label: "Enable SSE Analyzer", Type: "bool", Help: "Analyze streaming responses for risky patterns.", Reload: "hot"},
+		{Key: "sse.threshold_bytes", Group: "Streaming Analyzer", Label: "SSE Threshold Bytes", Type: "int", Help: "Chunk threshold before analyzer triggers.", Reload: "hot"},
+		{Key: "sse.max_buffer_bytes", Group: "Streaming Analyzer", Label: "SSE Max Buffer Bytes", Type: "int", Help: "Upper buffer cap for analyzer.", Reload: "hot"},
+		{Key: "sse.analyzer_timeout_ms", Group: "Streaming Analyzer", Label: "SSE Analyzer Timeout (ms)", Type: "int", Help: "Timeout for SSE analyzer loop.", Reload: "hot"},
+		{Key: "sse.fail_strategy", Group: "Streaming Analyzer", Label: "SSE Fail Strategy", Type: "select", Help: "Behavior when analyzer fails.", Reload: "hot", Options: []string{string(model.FailOpen), string(model.FailClosed)}},
+		{Key: "protocol", Group: "Protocol & Gateway", Label: "Wire Protocol", Type: "select", Help: "Protocol codec for sidecar stdio bridge.", Reload: "restart", Options: []string{"openai_compatible", "claude_code"}},
+		{Key: "channels.l_ipc.enabled", Group: "Protocol & Gateway", Label: "Enable L-IPC (MCP stdio)", Type: "bool", Help: "Enable local stdio MCP interception path.", Reload: "restart"},
+		{Key: "channels.l_ipc.fail_strategy", Group: "Protocol & Gateway", Label: "L-IPC Fail Strategy", Type: "select", Help: "Fail behavior for MCP stdio decode/eval failures.", Reload: "restart", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
+		{Key: "channels.l_http.enabled", Group: "Protocol & Gateway", Label: "Enable L-HTTP", Type: "bool", Help: "Expose HTTP ingress for intercepted tool calls.", Reload: "restart"},
+		{Key: "channels.l_http.listen", Group: "Protocol & Gateway", Label: "L-HTTP Listen", Type: "string", Help: "Bind address for L-HTTP ingress.", Reload: "restart", Placeholder: "127.0.0.1:17780"},
+		{Key: "channels.l_http.max_body_bytes", Group: "Protocol & Gateway", Label: "L-HTTP Max Body", Type: "int64", Help: "Maximum HTTP body bytes for ingress parser.", Reload: "restart"},
+		{Key: "channels.c_https.enabled", Group: "Protocol & Gateway", Label: "Enable C-HTTPS", Type: "bool", Help: "Expose CONNECT interception gateway.", Reload: "restart"},
+		{Key: "channels.c_https.listen", Group: "Protocol & Gateway", Label: "C-HTTPS Listen", Type: "string", Help: "Bind address for C-HTTPS ingress.", Reload: "restart", Placeholder: "127.0.0.1:17781"},
+		{Key: "channels.c_https.mitm_enabled", Group: "Protocol & Gateway", Label: "Enable MITM Body Inspection", Type: "bool", Help: "Decrypt HTTPS body for policy/DLP evaluation.", Reload: "restart"},
+		{Key: "channels.c_https.upstream_insecure_skip_verify", Group: "Protocol & Gateway", Label: "Skip Upstream TLS Verify", Type: "bool", Help: "Development-only; bypass upstream cert verification.", Reload: "restart"},
+		{Key: "channels.c_https.max_body_bytes", Group: "Protocol & Gateway", Label: "C-HTTPS Max Body", Type: "int64", Help: "Maximum decrypted HTTP body bytes inspected by MITM.", Reload: "restart"},
+		{Key: "channels.c_https.allowlist", Group: "Protocol & Gateway", Label: "C-HTTPS Allowlist", Type: "string_list", Help: "Allowed destination hosts for outbound CONNECT.", Reload: "restart"},
+		{Key: "channels.c_https.allowlist_yaml", Group: "Protocol & Gateway", Label: "C-HTTPS Allowlist YAML", Type: "string", Help: "Optional external allowlist file path.", Reload: "restart", Placeholder: "./allowlist.yaml"},
+		{Key: "channels.c_https.ca_cert_path", Group: "Protocol & Gateway", Label: "MITM CA Cert Path", Type: "string", Help: "Root certificate path used for CONNECT MITM.", Reload: "restart", Placeholder: "./certs/indie_ca.crt"},
+		{Key: "channels.c_https.ca_key_path", Group: "Protocol & Gateway", Label: "MITM CA Key Path", Type: "string", Help: "Private key path used for CONNECT MITM leaf certs.", Reload: "restart", Placeholder: "./certs/indie_ca.key"},
+		{Key: "channels.c_https.leaf_ttl_seconds", Group: "Protocol & Gateway", Label: "MITM Leaf TTL (s)", Type: "int", Help: "Generated leaf certificate TTL.", Reload: "restart"},
+		{Key: "audit.sqlite_path", Group: "Storage & Console", Label: "Audit SQLite Path", Type: "string", Help: "Local SQLite path for audit ledger.", Reload: "restart", Placeholder: "./audit.db"},
+		{Key: "audit.retention_days", Group: "Storage & Console", Label: "Audit Retention (days)", Type: "int", Help: "Retention window for audit data.", Reload: "restart"},
+		{Key: "audit.max_size_gb", Group: "Storage & Console", Label: "Audit Max Size (GB)", Type: "int64", Help: "Storage cap before pruning.", Reload: "restart"},
+		{Key: "audit.buffer", Group: "Storage & Console", Label: "Audit Async Buffer", Type: "int", Help: "Buffered channel size for async audit writer.", Reload: "restart"},
+		{Key: "console.listen", Group: "Storage & Console", Label: "Dashboard Listen", Type: "string", Help: "Dashboard bind address.", Reload: "restart", Placeholder: "127.0.0.1:17800"},
+		{Key: "console.access_token", Group: "Storage & Console", Label: "Dashboard Token", Type: "password", Help: "Access token for dashboard login (stored in config).", Reload: "hot"},
+		{Key: "console.auto_generate_token", Group: "Storage & Console", Label: "Auto Generate Token", Type: "bool", Help: "Generate token automatically when empty.", Reload: "hot"},
+		{Key: "pricing.file", Group: "Pricing Feed", Label: "Pricing File", Type: "string", Help: "Fallback pricing table path.", Reload: "restart", Placeholder: "./pricing.json"},
+		{Key: "pricing.max_stale_days", Group: "Pricing Feed", Label: "Pricing Max Stale (days)", Type: "int", Help: "Max age before pricing feed is considered stale.", Reload: "restart"},
+		{Key: "pricing.remote_url", Group: "Pricing Feed", Label: "Pricing Remote URL", Type: "string", Help: "Remote pricing source URL.", Reload: "restart"},
+		{Key: "pricing.refresh_seconds", Group: "Pricing Feed", Label: "Pricing Refresh (s)", Type: "int", Help: "Remote pricing refresh interval.", Reload: "restart"},
+		{Key: "pricing.request_timeout_seconds", Group: "Pricing Feed", Label: "Pricing Request Timeout (s)", Type: "int", Help: "HTTP timeout for pricing requests.", Reload: "restart"},
+		{Key: "pricing.signature_header", Group: "Pricing Feed", Label: "Pricing Signature Header", Type: "string", Help: "Header name carrying pricing signature.", Reload: "restart"},
+		{Key: "pricing.signature_hmac_key", Group: "Pricing Feed", Label: "Pricing Signature Key", Type: "password", Help: "HMAC key for pricing signature verification.", Reload: "restart"},
+	}
+}
+
+func buildDashboardSettingsSnapshot(cfg config.Config) map[string]any {
+	values := map[string]any{}
+	for _, field := range dashboardSettingsFields() {
+		if value, ok := dashboardSettingValue(cfg, field.Key); ok {
+			values[field.Key] = value
+		}
+	}
+	return map[string]any{
+		"values":           values,
+		"fields":           dashboardSettingsFields(),
+		"runtime_mutable":  append([]string(nil), runtimeMutableSettings...),
+		"restart_required": append([]string(nil), restartRequiredSettings...),
+		"updated_at":       time.Now().UTC().Format(time.RFC3339),
+		"settings_version": 1,
+		"provider":         "runner_runtime_snapshot",
+	}
+}
+
+func updateConfigFromDashboard(configPath string, changes map[string]any) (dashboardConfigWriteResult, error) {
+	if strings.TrimSpace(configPath) == "" {
+		return dashboardConfigWriteResult{}, fmt.Errorf("%w: config path is empty", dashboard.ErrBadSettingsRequest)
+	}
+	absPath, err := filepath.Abs(configPath)
+	if err != nil {
+		return dashboardConfigWriteResult{}, err
+	}
+	cfg, err := loadConfigForWrite(absPath)
+	if err != nil {
+		return dashboardConfigWriteResult{}, err
+	}
+	flat := flattenDashboardChanges(changes)
+	if len(flat) == 0 {
+		return dashboardConfigWriteResult{}, fmt.Errorf("%w: empty settings patch", dashboard.ErrBadSettingsRequest)
+	}
+	changed, err := applyDashboardSettingsPatch(&cfg, flat)
+	if err != nil {
+		return dashboardConfigWriteResult{}, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
+	}
+	if len(changed) == 0 {
+		return dashboardConfigWriteResult{
+			ConfigPath:    absPath,
+			ChangedFields: []string{},
+		}, nil
+	}
+	if err := cfg.Validate(); err != nil {
+		return dashboardConfigWriteResult{}, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
+	}
+	if err := writeConfigAtomic(absPath, cfg); err != nil {
+		return dashboardConfigWriteResult{}, err
+	}
+	return dashboardConfigWriteResult{
+		ConfigPath:    absPath,
+		ChangedFields: changed,
+	}, nil
+}
+
+func flattenDashboardChanges(input map[string]any) map[string]any {
+	out := make(map[string]any, len(input))
+	var walk func(prefix string, current map[string]any)
+	walk = func(prefix string, current map[string]any) {
+		for key, value := range current {
+			k := strings.TrimSpace(key)
+			if k == "" {
+				continue
+			}
+			full := k
+			if prefix != "" {
+				full = prefix + "." + k
+			}
+			if nested, ok := value.(map[string]any); ok {
+				walk(full, nested)
+				continue
+			}
+			out[full] = value
+		}
+	}
+	walk("", input)
+	return out
+}
+
+func loadConfigForWrite(path string) (config.Config, error) {
+	cfg := config.Default()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return cfg, fmt.Errorf("read config: %w", err)
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse config: %w", err)
+	}
+	return cfg, nil
+}
+
+func writeConfigAtomic(path string, cfg config.Config) error {
+	raw, err := yaml.Marshal(&cfg)
+	if err != nil {
+		return fmt.Errorf("marshal config yaml: %w", err)
+	}
+	if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+		raw = append(raw, '\n')
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return fmt.Errorf("write temp config: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("replace config: %w", err)
+	}
+	return nil
+}
+
+func applyDashboardSettingsPatch(cfg *config.Config, changes map[string]any) ([]string, error) {
+	normalized := make(map[string]any, len(changes))
+	keys := make([]string, 0, len(changes))
+	for key, value := range changes {
+		trimmed := strings.TrimSpace(key)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := normalized[trimmed]; !exists {
+			keys = append(keys, trimmed)
+		}
+		normalized[trimmed] = value
+	}
+	sort.Strings(keys)
+
+	changed := make([]string, 0, len(keys))
+	for _, key := range keys {
+		value := normalized[key]
+		oldValue, _ := dashboardSettingValue(*cfg, key)
+		if err := setDashboardSettingValue(cfg, key, value); err != nil {
+			return nil, err
+		}
+		newValue, _ := dashboardSettingValue(*cfg, key)
+		if !reflect.DeepEqual(oldValue, newValue) {
+			changed = append(changed, key)
+		}
+	}
+	return changed, nil
+}
+
+func setDashboardSettingValue(cfg *config.Config, key string, value any) error {
+	switch key {
+	case "mode":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Mode = strings.TrimSpace(v)
+	case "fail_strategy":
+		v, err := castFailStrategy(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.FailStrategy = v
+	case "protocol":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Protocol = strings.TrimSpace(v)
+	case "policy_file":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.PolicyFile = strings.TrimSpace(v)
+	case "approval.timeout_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Approval.TimeoutSeconds = v
+	case "console.listen":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Console.Listen = strings.TrimSpace(v)
+	case "console.access_token":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Console.AccessToken = strings.TrimSpace(v)
+	case "console.auto_generate_token":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Console.AutoGenerateToken = v
+	case "audit.sqlite_path":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Audit.SQLitePath = strings.TrimSpace(v)
+	case "audit.retention_days":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Audit.RetentionDays = v
+	case "audit.max_size_gb":
+		v, err := castInt64(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Audit.MaxSizeGB = v
+	case "audit.buffer":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Audit.Buffer = v
+	case "sessions.window_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Sessions.WindowSeconds = v
+	case "sessions.max_sessions":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Sessions.MaxSessions = v
+	case "sessions.session_ttl_min":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Sessions.SessionTTLMin = v
+	case "sessions.max_events_window":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Sessions.MaxEventsWindow = v
+	case "pricing.file":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Pricing.File = strings.TrimSpace(v)
+	case "pricing.max_stale_days":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Pricing.MaxStaleDays = v
+	case "pricing.remote_url":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Pricing.RemoteURL = strings.TrimSpace(v)
+	case "pricing.refresh_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Pricing.RefreshSeconds = v
+	case "pricing.request_timeout_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Pricing.RequestTimeoutSeconds = v
+	case "pricing.signature_header":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Pricing.SignatureHeader = strings.TrimSpace(v)
+	case "pricing.signature_hmac_key":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Pricing.SignatureHMACKey = strings.TrimSpace(v)
+	case "cost.enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Cost.Enabled = v
+	case "cost.task_budget_usd":
+		v, err := castFloat(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Cost.TaskBudgetUSD = v
+	case "cost.terminate_on_exceed":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Cost.TerminateOnExceed = v
+	case "cost.default_input_per_1k_usd":
+		v, err := castFloat(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Cost.DefaultInputPer1K = v
+	case "cost.default_output_per_1k_usd":
+		v, err := castFloat(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Cost.DefaultOutputPer1K = v
+	case "semantic.enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.Enabled = v
+	case "semantic.queue_size":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.QueueSize = v
+	case "semantic.workers":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.Workers = v
+	case "semantic.window_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.WindowSeconds = v
+	case "semantic.risk_threshold":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.RiskThreshold = v
+	case "semantic.risky_burst":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.RiskyBurst = v
+	case "semantic.llm_enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.LLMEnabled = v
+	case "semantic.llm_endpoint":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.LLMEndpoint = strings.TrimSpace(v)
+	case "semantic.llm_model":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.LLMModel = strings.TrimSpace(v)
+	case "semantic.llm_api_key":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.LLMAPIKey = strings.TrimSpace(v)
+	case "semantic.llm_timeout_ms":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.LLMTimeoutMS = v
+	case "semantic.llm_min_heuristic_score":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.LLMMinHeuristicScore = v
+	case "semantic.llm_score_weight":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Semantic.LLMScoreWeight = v
+	case "sse.enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.SSE.Enabled = v
+	case "sse.threshold_bytes":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.SSE.ThresholdBytes = v
+	case "sse.max_buffer_bytes":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.SSE.MaxBufferBytes = v
+	case "sse.queue_size":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.SSE.QueueSize = v
+	case "sse.workers":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.SSE.Workers = v
+	case "sse.analyzer_timeout_ms":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.SSE.AnalyzerTimeoutMS = v
+	case "sse.fail_strategy":
+		v, err := castFailStrategy(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.SSE.FailStrategy = v
+	case "channels.l_ipc.enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.LIPC.Enabled = v
+	case "channels.l_ipc.fail_strategy":
+		v, err := castFailStrategy(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.LIPC.FailStrategy = v
+	case "channels.l_http.enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.LHTTP.Enabled = v
+	case "channels.l_http.listen":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.LHTTP.Listen = strings.TrimSpace(v)
+	case "channels.l_http.fail_strategy":
+		v, err := castFailStrategy(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.LHTTP.FailStrategy = v
+	case "channels.l_http.max_body_bytes":
+		v, err := castInt64(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.LHTTP.MaxBodyBytes = v
+	case "channels.c_https.enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.Enabled = v
+	case "channels.c_https.listen":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.Listen = strings.TrimSpace(v)
+	case "channels.c_https.fail_strategy":
+		v, err := castFailStrategy(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.FailStrategy = v
+	case "channels.c_https.max_body_bytes":
+		v, err := castInt64(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.MaxBodyBytes = v
+	case "channels.c_https.mitm_enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.MITMEnabled = v
+	case "channels.c_https.upstream_insecure_skip_verify":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.UpstreamInsecureSkipVerify = v
+	case "channels.c_https.allowlist":
+		v, err := castStringSlice(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.Allowlist = v
+	case "channels.c_https.allowlist_yaml":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.AllowlistYAML = strings.TrimSpace(v)
+	case "channels.c_https.ca_cert_path":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.CACertPath = strings.TrimSpace(v)
+	case "channels.c_https.ca_key_path":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.CAKeyPath = strings.TrimSpace(v)
+	case "channels.c_https.leaf_ttl_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.CHTTPS.LeafTTLSeconds = v
+	default:
+		return fmt.Errorf("unsupported settings key %q", key)
+	}
+	return nil
+}
+
+func castString(value any) (string, error) {
+	switch v := value.(type) {
+	case string:
+		return v, nil
+	default:
+		return "", errors.New("must be string")
+	}
+}
+
+func castBool(value any) (bool, error) {
+	switch v := value.(type) {
+	case bool:
+		return v, nil
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes", "on":
+			return true, nil
+		case "false", "0", "no", "off":
+			return false, nil
+		}
+	}
+	return false, errors.New("must be bool")
+}
+
+func castInt(value any) (int, error) {
+	switch v := value.(type) {
+	case float64:
+		if v != float64(int(v)) {
+			return 0, errors.New("must be integer")
+		}
+		return int(v), nil
+	case float32:
+		if v != float32(int(v)) {
+			return 0, errors.New("must be integer")
+		}
+		return int(v), nil
+	case int:
+		return v, nil
+	case int64:
+		return int(v), nil
+	case json.Number:
+		n, err := v.Int64()
+		return int(n), err
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, errors.New("must be integer")
+		}
+		return n, nil
+	default:
+		return 0, errors.New("must be integer")
+	}
+}
+
+func castInt64(value any) (int64, error) {
+	switch v := value.(type) {
+	case float64:
+		if v != float64(int64(v)) {
+			return 0, errors.New("must be int64")
+		}
+		return int64(v), nil
+	case float32:
+		if v != float32(int64(v)) {
+			return 0, errors.New("must be int64")
+		}
+		return int64(v), nil
+	case int:
+		return int64(v), nil
+	case int64:
+		return v, nil
+	case json.Number:
+		n, err := v.Int64()
+		return n, err
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil {
+			return 0, errors.New("must be int64")
+		}
+		return n, nil
+	default:
+		return 0, errors.New("must be int64")
+	}
+}
+
+func castFloat(value any) (float64, error) {
+	switch v := value.(type) {
+	case float64:
+		return v, nil
+	case float32:
+		return float64(v), nil
+	case int:
+		return float64(v), nil
+	case int64:
+		return float64(v), nil
+	case json.Number:
+		n, err := v.Float64()
+		return n, err
+	case string:
+		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return 0, errors.New("must be number")
+		}
+		return n, nil
+	default:
+		return 0, errors.New("must be number")
+	}
+}
+
+func castFailStrategy(value any) (model.FailStrategy, error) {
+	s, err := castString(value)
+	if err != nil {
+		return "", err
+	}
+	switch model.FailStrategy(strings.ToLower(strings.TrimSpace(s))) {
+	case model.FailClosed:
+		return model.FailClosed, nil
+	case model.FailOpen:
+		return model.FailOpen, nil
+	default:
+		return "", errors.New("must be fail_closed or fail_open")
+	}
+}
+
+func castStringSlice(value any) ([]string, error) {
+	switch v := value.(type) {
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			item = strings.TrimSpace(item)
+			if item != "" {
+				out = append(out, item)
+			}
+		}
+		return out, nil
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, errors.New("must be string array")
+			}
+			s = strings.TrimSpace(s)
+			if s != "" {
+				out = append(out, s)
+			}
+		}
+		return out, nil
+	case string:
+		tokens := strings.FieldsFunc(v, func(r rune) bool {
+			return r == ',' || r == '\n' || r == ';'
+		})
+		out := make([]string, 0, len(tokens))
+		for _, token := range tokens {
+			token = strings.TrimSpace(token)
+			if token != "" {
+				out = append(out, token)
+			}
+		}
+		return out, nil
+	default:
+		return nil, errors.New("must be string list")
+	}
+}
+
+func dashboardSettingValue(cfg config.Config, key string) (any, bool) {
+	switch key {
+	case "mode":
+		return cfg.Mode, true
+	case "fail_strategy":
+		return cfg.FailStrategy, true
+	case "protocol":
+		return cfg.Protocol, true
+	case "policy_file":
+		return cfg.PolicyFile, true
+	case "approval.timeout_seconds":
+		return cfg.Approval.TimeoutSeconds, true
+	case "console.listen":
+		return cfg.Console.Listen, true
+	case "console.access_token":
+		return cfg.Console.AccessToken, true
+	case "console.auto_generate_token":
+		return cfg.Console.AutoGenerateToken, true
+	case "audit.sqlite_path":
+		return cfg.Audit.SQLitePath, true
+	case "audit.retention_days":
+		return cfg.Audit.RetentionDays, true
+	case "audit.max_size_gb":
+		return cfg.Audit.MaxSizeGB, true
+	case "audit.buffer":
+		return cfg.Audit.Buffer, true
+	case "sessions.window_seconds":
+		return cfg.Sessions.WindowSeconds, true
+	case "sessions.max_sessions":
+		return cfg.Sessions.MaxSessions, true
+	case "sessions.session_ttl_min":
+		return cfg.Sessions.SessionTTLMin, true
+	case "sessions.max_events_window":
+		return cfg.Sessions.MaxEventsWindow, true
+	case "pricing.file":
+		return cfg.Pricing.File, true
+	case "pricing.max_stale_days":
+		return cfg.Pricing.MaxStaleDays, true
+	case "pricing.remote_url":
+		return cfg.Pricing.RemoteURL, true
+	case "pricing.refresh_seconds":
+		return cfg.Pricing.RefreshSeconds, true
+	case "pricing.request_timeout_seconds":
+		return cfg.Pricing.RequestTimeoutSeconds, true
+	case "pricing.signature_header":
+		return cfg.Pricing.SignatureHeader, true
+	case "pricing.signature_hmac_key":
+		return cfg.Pricing.SignatureHMACKey, true
+	case "cost.enabled":
+		return cfg.Cost.Enabled, true
+	case "cost.task_budget_usd":
+		return cfg.Cost.TaskBudgetUSD, true
+	case "cost.terminate_on_exceed":
+		return cfg.Cost.TerminateOnExceed, true
+	case "cost.default_input_per_1k_usd":
+		return cfg.Cost.DefaultInputPer1K, true
+	case "cost.default_output_per_1k_usd":
+		return cfg.Cost.DefaultOutputPer1K, true
+	case "semantic.enabled":
+		return cfg.Semantic.Enabled, true
+	case "semantic.queue_size":
+		return cfg.Semantic.QueueSize, true
+	case "semantic.workers":
+		return cfg.Semantic.Workers, true
+	case "semantic.window_seconds":
+		return cfg.Semantic.WindowSeconds, true
+	case "semantic.risk_threshold":
+		return cfg.Semantic.RiskThreshold, true
+	case "semantic.risky_burst":
+		return cfg.Semantic.RiskyBurst, true
+	case "semantic.llm_enabled":
+		return cfg.Semantic.LLMEnabled, true
+	case "semantic.llm_endpoint":
+		return cfg.Semantic.LLMEndpoint, true
+	case "semantic.llm_model":
+		return cfg.Semantic.LLMModel, true
+	case "semantic.llm_api_key":
+		return cfg.Semantic.LLMAPIKey, true
+	case "semantic.llm_timeout_ms":
+		return cfg.Semantic.LLMTimeoutMS, true
+	case "semantic.llm_min_heuristic_score":
+		return cfg.Semantic.LLMMinHeuristicScore, true
+	case "semantic.llm_score_weight":
+		return cfg.Semantic.LLMScoreWeight, true
+	case "sse.enabled":
+		return cfg.SSE.Enabled, true
+	case "sse.threshold_bytes":
+		return cfg.SSE.ThresholdBytes, true
+	case "sse.max_buffer_bytes":
+		return cfg.SSE.MaxBufferBytes, true
+	case "sse.queue_size":
+		return cfg.SSE.QueueSize, true
+	case "sse.workers":
+		return cfg.SSE.Workers, true
+	case "sse.analyzer_timeout_ms":
+		return cfg.SSE.AnalyzerTimeoutMS, true
+	case "sse.fail_strategy":
+		return cfg.SSE.FailStrategy, true
+	case "channels.l_ipc.enabled":
+		return cfg.Channels.LIPC.Enabled, true
+	case "channels.l_ipc.fail_strategy":
+		return cfg.Channels.LIPC.FailStrategy, true
+	case "channels.l_http.enabled":
+		return cfg.Channels.LHTTP.Enabled, true
+	case "channels.l_http.listen":
+		return cfg.Channels.LHTTP.Listen, true
+	case "channels.l_http.fail_strategy":
+		return cfg.Channels.LHTTP.FailStrategy, true
+	case "channels.l_http.max_body_bytes":
+		return cfg.Channels.LHTTP.MaxBodyBytes, true
+	case "channels.c_https.enabled":
+		return cfg.Channels.CHTTPS.Enabled, true
+	case "channels.c_https.listen":
+		return cfg.Channels.CHTTPS.Listen, true
+	case "channels.c_https.fail_strategy":
+		return cfg.Channels.CHTTPS.FailStrategy, true
+	case "channels.c_https.max_body_bytes":
+		return cfg.Channels.CHTTPS.MaxBodyBytes, true
+	case "channels.c_https.mitm_enabled":
+		return cfg.Channels.CHTTPS.MITMEnabled, true
+	case "channels.c_https.upstream_insecure_skip_verify":
+		return cfg.Channels.CHTTPS.UpstreamInsecureSkipVerify, true
+	case "channels.c_https.allowlist":
+		return append([]string(nil), cfg.Channels.CHTTPS.Allowlist...), true
+	case "channels.c_https.allowlist_yaml":
+		return cfg.Channels.CHTTPS.AllowlistYAML, true
+	case "channels.c_https.ca_cert_path":
+		return cfg.Channels.CHTTPS.CACertPath, true
+	case "channels.c_https.ca_key_path":
+		return cfg.Channels.CHTTPS.CAKeyPath, true
+	case "channels.c_https.leaf_ttl_seconds":
+		return cfg.Channels.CHTTPS.LeafTTLSeconds, true
+	default:
+		return nil, false
+	}
+}
+
+func classifyDashboardSettingsChanges(changed []string, outcome runtimeReloadOutcome) (applied, restart, unchanged []string) {
+	for _, key := range changed {
+		oldValue, okOld := dashboardSettingValue(outcome.Old, key)
+		newValue, okNew := dashboardSettingValue(outcome.New, key)
+		effectiveValue, okEffective := dashboardSettingValue(outcome.Effective, key)
+		if !okOld || !okNew || !okEffective {
+			unchanged = append(unchanged, key)
+			continue
+		}
+		if !reflect.DeepEqual(oldValue, effectiveValue) {
+			applied = append(applied, key)
+			continue
+		}
+		if !reflect.DeepEqual(oldValue, newValue) {
+			restart = append(restart, key)
+			continue
+		}
+		unchanged = append(unchanged, key)
+	}
+	sort.Strings(applied)
+	sort.Strings(restart)
+	sort.Strings(unchanged)
+	return applied, restart, unchanged
+}
+
+func reloadRuntimeConfigFromPath(
+	source string,
+	absConfigPath string,
+	state *runtimeState,
+	dash *dashboard.Server,
+	costEngine *cost.Engine,
+	semanticEngine *semantic.Engine,
+	sseEngine *sse.Engine,
+) (runtimeReloadOutcome, error) {
+	oldCfg := state.Config()
+	newCfg, err := config.Load(absConfigPath)
+	if err != nil {
+		return runtimeReloadOutcome{}, err
+	}
+	newCfg, generated, err := ensureAccessToken(newCfg, oldCfg.Console.AccessToken)
+	if err != nil {
+		return runtimeReloadOutcome{}, err
+	}
+	effectiveCfg, ignored := applyHotReloadWhitelist(oldCfg, newCfg)
+
+	newPolicy, err := newPolicyEngine(effectiveCfg)
+	if err != nil {
+		return runtimeReloadOutcome{}, err
+	}
+	state.Update(effectiveCfg, newPolicy)
+	if costEngine != nil {
+		costEngine.UpdateConfig(toCostConfig(effectiveCfg.Cost))
+		rates, _, rateErr := pricing.LoadRates(effectiveCfg.Pricing.File, effectiveCfg.PricingMaxStale(), pricing.ModelRate{
+			InputPer1KUSD:  effectiveCfg.Cost.DefaultInputPer1K,
+			OutputPer1KUSD: effectiveCfg.Cost.DefaultOutputPer1K,
+		})
+		if rateErr == nil {
+			costEngine.UpdateRates(rates)
+		}
+	}
+	if semanticEngine != nil {
+		semanticEngine.UpdateConfig(toSemanticConfig(effectiveCfg.Semantic))
+	}
+	if sseEngine != nil {
+		sseEngine.UpdateConfig(toSSEConfig(effectiveCfg.SSE))
+	}
+	if dash != nil {
+		dash.SetAccessToken(effectiveCfg.Console.AccessToken)
+	}
+
+	ulog.Info("config_reloaded_runtime",
+		"source", source,
+		"policy_file", effectiveCfg.PolicyFile,
+		"ignored_count", len(ignored),
+	)
+	return runtimeReloadOutcome{
+		Old:       oldCfg,
+		New:       newCfg,
+		Effective: effectiveCfg,
+		Ignored:   ignored,
+		Generated: generated,
+	}, nil
+}
+
 // applyHotReloadWhitelist restricts runtime changes to a known-safe subset.
 // Dynamic fields:
 // - mode / fail_strategy
@@ -497,7 +2264,8 @@ func writeGeneratedTokenFile(configPath, token string) (string, error) {
 // - console.access_token / console.auto_generate_token
 // - cost.enabled / task_budget_usd / terminate_on_exceed / default rates
 // - semantic.enabled / semantic window + thresholds / llm scoring parameters
-// Static-only (restart required): protocol, pricing remote sync parameters.
+// - sse.* analyzer config
+// Static-only (restart required): protocol, pricing remote sync parameters, channels.
 func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []string) {
 	merged := oldCfg
 	ignored := make([]string, 0, 8)
@@ -520,6 +2288,7 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	merged.Semantic.LLMTimeoutMS = newCfg.Semantic.LLMTimeoutMS
 	merged.Semantic.LLMMinHeuristicScore = newCfg.Semantic.LLMMinHeuristicScore
 	merged.Semantic.LLMScoreWeight = newCfg.Semantic.LLMScoreWeight
+	merged.SSE = newCfg.SSE
 
 	if oldCfg.Console.Listen != newCfg.Console.Listen {
 		ignored = append(ignored, "console.listen")
@@ -572,6 +2341,15 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	if oldCfg.Protocol != newCfg.Protocol {
 		ignored = append(ignored, "protocol")
 	}
+	if !channelConfigEqual(oldCfg.Channels.LIPC, newCfg.Channels.LIPC) {
+		ignored = append(ignored, "channels.l_ipc")
+	}
+	if !channelConfigEqual(oldCfg.Channels.LHTTP, newCfg.Channels.LHTTP) {
+		ignored = append(ignored, "channels.l_http")
+	}
+	if !channelConfigEqual(oldCfg.Channels.CHTTPS, newCfg.Channels.CHTTPS) {
+		ignored = append(ignored, "channels.c_https")
+	}
 	if oldCfg.Semantic.QueueSize != newCfg.Semantic.QueueSize {
 		ignored = append(ignored, "semantic.queue_size")
 	}
@@ -579,6 +2357,30 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 		ignored = append(ignored, "semantic.workers")
 	}
 	return merged, ignored
+}
+
+func channelConfigEqual(a, b config.ChannelConfig) bool {
+	if a.Enabled != b.Enabled ||
+		a.Listen != b.Listen ||
+		a.FailStrategy != b.FailStrategy ||
+		a.MaxBodyBytes != b.MaxBodyBytes ||
+		a.MITMEnabled != b.MITMEnabled ||
+		a.UpstreamInsecureSkipVerify != b.UpstreamInsecureSkipVerify ||
+		a.AllowlistYAML != b.AllowlistYAML ||
+		a.CACertPath != b.CACertPath ||
+		a.CAKeyPath != b.CAKeyPath ||
+		a.LeafTTLSeconds != b.LeafTTLSeconds {
+		return false
+	}
+	if len(a.Allowlist) != len(b.Allowlist) {
+		return false
+	}
+	for i := range a.Allowlist {
+		if a.Allowlist[i] != b.Allowlist[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func forwardClientToChild(
@@ -590,7 +2392,11 @@ func forwardClientToChild(
 	approvals *approval.Store,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
+	adapterRegistry *channel.Registry,
 	terminateChild func(),
+	approvalCache *approval.Cache,
+	repoRoot string,
+	requestSessionMap *sync.Map,
 	wireCodec codec.Codec,
 	clientWriter *frameWriter,
 	childIn io.WriteCloser,
@@ -619,9 +2425,19 @@ func forwardClientToChild(
 		}
 
 		cfg, pe := state.Snapshot()
+		if !cfg.ChannelEnabled(model.ChannelLIPC) {
+			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
+				return err
+			}
+			if err := childWriter.Flush(); err != nil {
+				return err
+			}
+			continue
+		}
+
 		inReq, err := parseInboundRequest(cfg.Protocol, payload)
 		if err != nil {
-			if cfg.FailStrategy == model.FailClosed {
+			if cfg.ChannelFailStrategy(model.ChannelLIPC) == model.FailClosed {
 				return fmt.Errorf("decode request payload: %w", err)
 			}
 			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
@@ -643,20 +2459,59 @@ func forwardClientToChild(
 		}
 
 		call := inReq.Call
+		if call.Channel == "" {
+			call.Channel = model.ChannelLIPC
+		}
+		if call.Direction == "" {
+			call.Direction = model.DirectionRequest
+		}
+		if subject, identity := state.EnterpriseIdentity(); subject != "" || len(identity) > 0 {
+			call.Subject = subject
+			call.Identity = identity
+		}
+		call.RiskSignature = risk.BuildRiskSignature(call, "")
+		if adapterRegistry != nil {
+			nreq, normalizeErr := adapterRegistry.Normalize(call)
+			if normalizeErr != nil {
+				if cfg.ChannelFailStrategy(call.Channel) == model.FailClosed {
+					return fmt.Errorf("normalize request: %w", normalizeErr)
+				}
+				ulog.Warn("channel_normalize_failed",
+					"request_id", call.RequestID,
+					"session_id", call.SessionID,
+					"channel", call.Channel,
+					"error", normalizeErr.Error(),
+				)
+			} else {
+				call.Channel = nreq.Channel
+				call.Direction = nreq.Direction
+				call.Resource = nreq.Resource
+				if nreq.RiskSignature != "" {
+					call.RiskSignature = nreq.RiskSignature
+				}
+			}
+		}
 		sensitive := sensitivePattern.Match(payload)
 		sctx := ss.Record(call.SessionID, call.ToolName, call.Resource, sensitive, time.Now())
+		if requestSessionMap != nil && call.RequestID != "" {
+			requestSessionMap.Store(call.RequestID, call.SessionID)
+		}
 
-		metric.Observe(metrics.EventToolCall)
+		metric.ObserveChannelCall(call.Channel)
 		observationMode := strings.EqualFold(cfg.Mode, "observation")
 
 		denyCurrent := func(reason string, latency time.Duration) error {
-			metric.Observe(metrics.EventDenied)
+			metric.ObserveChannelDenied(call.Channel)
 			auditLogger.Log(model.AuditEvent{
 				Timestamp: time.Now(),
 				RequestID: call.RequestID,
 				SessionID: call.SessionID,
+				Subject:   call.Subject,
+				Identity:  call.Identity,
 				Method:    call.Method,
 				ToolName:  call.ToolName,
+				Channel:   call.Channel,
+				Direction: call.Direction,
 				Decision:  model.Deny,
 				Reason:    reason,
 				LatencyMs: latency.Milliseconds(),
@@ -679,12 +2534,20 @@ func forwardClientToChild(
 			if costEngine != nil {
 				costResult := costEngine.Observe(call)
 				if costResult.OverBudget && !observationMode {
-					reason := "COST_BUDGET_EXCEEDED"
-					if cfg.Cost.TerminateOnExceed && terminateChild != nil {
-						reason = "COST_BUDGET_EXCEEDED_TERMINATED"
-						go terminateChild()
+					if cfg.EnterpriseEnabled() {
+						state.SetInterceptMode(true, "BUDGET_HARD_THRESHOLD", time.Now(), time.Time{})
+						if deny, reason, action, target := interceptOnlyDecision(call); deny {
+							return denyCurrent(fmt.Sprintf("%s:%s:%s", reason, action, target), latency)
+						}
+						allowReason = "INTERCEPT_ONLY_ALLOW"
+					} else {
+						reason := "COST_BUDGET_EXCEEDED"
+						if cfg.Cost.TerminateOnExceed && terminateChild != nil {
+							reason = "COST_BUDGET_EXCEEDED_TERMINATED"
+							go terminateChild()
+						}
+						return denyCurrent(reason, latency)
 					}
-					return denyCurrent(reason, latency)
 				}
 			}
 			if semanticEngine != nil {
@@ -695,8 +2558,12 @@ func forwardClientToChild(
 				Timestamp: time.Now(),
 				RequestID: call.RequestID,
 				SessionID: call.SessionID,
+				Subject:   call.Subject,
+				Identity:  call.Identity,
 				Method:    call.Method,
 				ToolName:  call.ToolName,
+				Channel:   call.Channel,
+				Direction: call.Direction,
 				Decision:  model.Allow,
 				Reason:    allowReason,
 				LatencyMs: latency.Milliseconds(),
@@ -716,6 +2583,69 @@ func forwardClientToChild(
 		}
 
 		if !observationMode {
+			if guard := state.PreflightCircuit(); guard != nil && shouldRunPreflight(call) {
+				now := time.Now()
+				circuitState := guard.OnTick(now)
+				if circuitState.Escalated {
+					if err := denyCurrent("PREFLIGHT_CIRCUIT_FAIL_CLOSED", 0); err != nil {
+						return err
+					}
+					continue
+				}
+				scanCtx, cancelScan := context.WithTimeout(ctx, 2*time.Second)
+				scanErr := runPreflightScanner(scanCtx, call)
+				cancelScan()
+				if scanErr != nil {
+					if errors.Is(scanErr, context.DeadlineExceeded) || errors.Is(scanErr, context.Canceled) {
+						timeoutState := guard.OnTimeout(now)
+						if timeoutState.EscalatedNow && auditLogger != nil {
+							auditLogger.Log(model.AuditEvent{
+								Timestamp: now,
+								RequestID: call.RequestID,
+								SessionID: call.SessionID,
+								Method:    call.Method,
+								ToolName:  call.ToolName,
+								Decision:  model.Deny,
+								Reason:    "PREFLIGHT_CIRCUIT_ESCALATED",
+							})
+						}
+						if timeoutState.Escalated {
+							if err := denyCurrent("PREFLIGHT_TIMEOUT_FAIL_CLOSED", 0); err != nil {
+								return err
+							}
+							continue
+						}
+						if auditLogger != nil {
+							auditLogger.Log(model.AuditEvent{
+								Timestamp: now,
+								RequestID: call.RequestID,
+								SessionID: call.SessionID,
+								Method:    call.Method,
+								ToolName:  call.ToolName,
+								Decision:  model.Allow,
+								Reason:    "PREFLIGHT_TIMEOUT_FAIL_OPEN",
+							})
+						}
+					} else {
+						guard.OnSuccess(now)
+						if err := denyCurrent("PREFLIGHT_BLOCKED", 0); err != nil {
+							return err
+						}
+						continue
+					}
+				} else {
+					guard.OnSuccess(now)
+				}
+			}
+
+			if enabled, modeReason, _ := state.InterceptMode(time.Now()); enabled {
+				if deny, reason, action, target := interceptOnlyDecision(call); deny {
+					if err := denyCurrent(fmt.Sprintf("%s:%s:%s:%s", reason, action, target, strings.TrimSpace(modeReason)), 0); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			if semanticEngine != nil {
 				if blocked, reason := semanticEngine.IsBlocked(call.SessionID); blocked {
 					if reason == "" {
@@ -729,10 +2659,14 @@ func forwardClientToChild(
 			}
 			if costEngine != nil {
 				if blocked, _ := costEngine.IsBlocked(call.SessionID); blocked {
-					if err := denyCurrent("COST_BUDGET_EXCEEDED", 0); err != nil {
-						return err
+					if cfg.EnterpriseEnabled() {
+						state.SetInterceptMode(true, "BUDGET_HARD_THRESHOLD", time.Now(), time.Time{})
+					} else {
+						if err := denyCurrent("COST_BUDGET_EXCEEDED", 0); err != nil {
+							return err
+						}
+						continue
 					}
-					continue
 				}
 			}
 		}
@@ -747,7 +2681,7 @@ func forwardClientToChild(
 		latency := time.Since(start)
 
 		if evalErr != nil {
-			if cfg.FailStrategy == model.FailOpen {
+			if cfg.ChannelFailStrategy(call.Channel) == model.FailOpen {
 				decision = model.Allow
 				reason = "SEC-FAIL-OPEN"
 			} else {
@@ -767,8 +2701,12 @@ func forwardClientToChild(
 				Timestamp: time.Now(),
 				RequestID: call.RequestID,
 				SessionID: call.SessionID,
+				Subject:   call.Subject,
+				Identity:  call.Identity,
 				Method:    call.Method,
 				ToolName:  call.ToolName,
+				Channel:   call.Channel,
+				Direction: call.Direction,
 				Decision:  decision,
 				Reason:    "OBSERVE:" + reason,
 				LatencyMs: latency.Milliseconds(),
@@ -798,6 +2736,17 @@ func forwardClientToChild(
 		}
 
 		if decision == model.Approve {
+			cacheKey := ""
+			if approvalCache != nil {
+				targetClass := approval.TargetClass(call)
+				cacheKey = approval.BuildRiskCacheKey(repoRoot, call.ToolName, targetClass, call.RiskSignature)
+				if approvalCache.Allow(call.SessionID, cacheKey, time.Now()) {
+					if err := forwardAllowed("HITL_CACHE_HIT", latency); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			pending, err := approvals.Create(call, reason, cfg.ApprovalTimeout())
 			if err != nil {
 				decision = model.Deny
@@ -809,6 +2758,9 @@ func forwardClientToChild(
 
 				if waitErr == nil && waitDecision == model.Allow {
 					metric.ObserveApprovalLatency(finalState.UpdatedAt.Sub(finalState.CreatedAt))
+					if approvalCache != nil && cacheKey != "" {
+						approvalCache.Grant(call.SessionID, cacheKey, finalState.UpdatedAt)
+					}
 					if err := forwardAllowed("HITL_APPROVED", latency); err != nil {
 						return err
 					}
@@ -826,13 +2778,22 @@ func forwardClientToChild(
 				}
 			}
 		}
+		if decision == model.Deny && approvalCache != nil && isR4Reason(reason) {
+			approvalCache.RevokeSession(call.SessionID)
+		}
 		if err := denyCurrent(reason, latency); err != nil {
 			return err
 		}
 	}
 }
 
-func forwardChildToClient(wireCodec codec.Codec, writer *frameWriter, out io.Reader) error {
+func forwardChildToClient(
+	wireCodec codec.Codec,
+	writer *frameWriter,
+	out io.Reader,
+	requestSessionMap *sync.Map,
+	sseEngine *sse.Engine,
+) error {
 	reader := bufio.NewReader(out)
 	for {
 		payload, err := wireCodec.ReadPayload(reader)
@@ -841,6 +2802,20 @@ func forwardChildToClient(wireCodec codec.Codec, writer *frameWriter, out io.Rea
 				return nil
 			}
 			return err
+		}
+		if sseEngine != nil && (bytes.Contains(payload, []byte("data:")) || bytes.Contains(payload, []byte("event:"))) {
+			sessionID := "default"
+			if reqID := extractResponseID(payload); reqID != "" && requestSessionMap != nil {
+				if val, ok := requestSessionMap.Load(reqID); ok {
+					if sid, ok := val.(string); ok && sid != "" {
+						sessionID = sid
+					}
+				}
+			}
+			sseEngine.Feed(sessionID, payload)
+			if bytes.Contains(bytes.ToLower(payload), []byte("[done]")) || bytes.Contains(bytes.ToLower(payload), []byte(`"finish_reason":"stop"`)) {
+				sseEngine.FlushSession(sessionID)
+			}
 		}
 		if err := writer.Write(payload); err != nil {
 			return err
@@ -951,6 +2926,8 @@ func parseClaudeRequest(payload []byte) (*inboundRequest, error) {
 			Params:    json.RawMessage(payload),
 			Arguments: args,
 			Received:  time.Now(),
+			Channel:   model.ChannelLIPC,
+			Direction: model.DirectionRequest,
 		},
 		ResponseID:  respID,
 		HasResponse: len(respID) > 0,
@@ -1008,6 +2985,35 @@ func toSemanticConfig(cfg config.SemanticConfig) semantic.Config {
 	}
 }
 
+func toSSEConfig(cfg config.SSEConfig) sse.Config {
+	return sse.Config{
+		Enabled:         cfg.Enabled,
+		ThresholdBytes:  cfg.ThresholdBytes,
+		MaxBufferBytes:  cfg.MaxBufferBytes,
+		QueueSize:       cfg.QueueSize,
+		Workers:         cfg.Workers,
+		AnalyzerTimeout: time.Duration(cfg.AnalyzerTimeoutMS) * time.Millisecond,
+		FailStrategy:    cfg.FailStrategy,
+	}
+}
+
+func defaultSSERules() []sse.RuleConfig {
+	return []sse.RuleConfig{
+		{
+			ID:              "SSE_DENY_EXPLOIT",
+			Action:          sse.ActionDeny,
+			Pattern:         `(?i)(curl|wget).*\|.*(sh|bash|python|node)`,
+			SignalDimension: "A",
+		},
+		{
+			ID:              "SSE_ALERT_UNSAFE_PERM",
+			Action:          sse.ActionAlert,
+			Pattern:         `(?i)\bchmod\s+777\b`,
+			SignalDimension: "A",
+		},
+	}
+}
+
 func buildToolCall(env model.RPCEnvelope) *model.ToolCall {
 	var params map[string]json.RawMessage
 	_ = json.Unmarshal(env.Params, &params)
@@ -1029,6 +3035,8 @@ func buildToolCall(env model.RPCEnvelope) *model.ToolCall {
 		Params:    env.Params,
 		Arguments: args,
 		Received:  time.Now(),
+		Channel:   model.ChannelLIPC,
+		Direction: model.DirectionRequest,
 	}
 }
 
@@ -1112,6 +3120,21 @@ func normalizeID(raw json.RawMessage) string {
 		return s
 	}
 	return string(raw)
+}
+
+func extractResponseID(payload []byte) string {
+	var env struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(payload, &env); err != nil {
+		return ""
+	}
+	return normalizeID(env.ID)
+}
+
+func isR4Reason(reason string) bool {
+	reason = strings.TrimSpace(strings.ToUpper(reason))
+	return strings.HasPrefix(reason, "SEC-P0-") || strings.HasPrefix(reason, "SEC-TRIAD-R4")
 }
 
 func denyPayload(protocol string, id json.RawMessage, reason string) []byte {

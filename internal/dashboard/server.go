@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,12 +27,18 @@ import (
 
 const authCookieName = "indie_dashboard_token"
 
+var ErrBadSettingsRequest = errors.New("bad settings request")
+
 type Server struct {
 	addr string
 
 	tokenMu     sync.RWMutex
 	accessToken string
 	rotateHook  func(string)
+	settingsFn  func() map[string]any
+	settingsSet func(map[string]any) (map[string]any, error)
+	systemFn    func() map[string]any
+	restartFn   func(string) error
 
 	metric    *metrics.Engine
 	audit     *audit.Logger
@@ -109,6 +116,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/metrics", s.withAuth(s.handleMetrics))
 	mux.HandleFunc("/api/ui/schema", s.withAuth(s.handleUISchema))
 	mux.HandleFunc("/api/overview", s.withAuth(s.handleOverview))
+	mux.HandleFunc("/api/system", s.withAuth(s.handleSystem))
 	mux.HandleFunc("/api/audits", s.withAuth(s.handleAudits))
 	mux.HandleFunc("/api/audits/export", s.withAuth(s.handleAuditsExport))
 	mux.HandleFunc("/api/audits/verify", s.withAuth(s.handleAuditsVerify))
@@ -118,8 +126,11 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/approvals/resolve", s.withAuth(s.handleApprovalResolve))
 	mux.HandleFunc("/api/cost", s.withAuth(s.handleCost))
 	mux.HandleFunc("/api/semantic/alerts", s.withAuth(s.handleSemanticAlerts))
+	mux.HandleFunc("/api/settings", s.withAuth(s.handleSettings))
+	mux.HandleFunc("/api/restart", s.withAuth(s.handleRestart))
+	mux.HandleFunc("/api/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("/api/token/rotate", s.withAuth(s.handleTokenRotate))
-	mux.HandleFunc("/", s.withAuth(s.handleIndex))
+	mux.HandleFunc("/", s.handleIndex)
 
 	server := &http.Server{
 		Addr:              s.addr,
@@ -245,6 +256,30 @@ func (s *Server) SetRotateHook(hook func(string)) {
 	s.tokenMu.Unlock()
 }
 
+func (s *Server) SetSettingsProvider(provider func() map[string]any) {
+	s.tokenMu.Lock()
+	s.settingsFn = provider
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetSettingsUpdater(updater func(map[string]any) (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.settingsSet = updater
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetSystemProvider(provider func() map[string]any) {
+	s.tokenMu.Lock()
+	s.systemFn = provider
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetRestartHook(hook func(string) error) {
+	s.tokenMu.Lock()
+	s.restartFn = hook
+	s.tokenMu.Unlock()
+}
+
 func (s *Server) handleLive(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
@@ -339,6 +374,15 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if s.approvals != nil {
 		approvalsHistory = s.approvals.QueryHistory(approvalsHistoryFilter)
 	}
+	systemPayload := map[string]any{}
+	s.tokenMu.RLock()
+	systemProvider := s.systemFn
+	s.tokenMu.RUnlock()
+	if systemProvider != nil {
+		if snapshot := systemProvider(); snapshot != nil {
+			systemPayload = snapshot
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"metrics":           metricsSnapshot,
@@ -347,7 +391,25 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"audits":            map[string]any{"items": audits},
 		"approvals":         map[string]any{"items": approvals},
 		"approvals_history": map[string]any{"items": approvalsHistory},
+		"system":            systemPayload,
 	})
+}
+
+func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.tokenMu.RLock()
+	provider := s.systemFn
+	s.tokenMu.RUnlock()
+	out := map[string]any{}
+	if provider != nil {
+		if snapshot := provider(); snapshot != nil {
+			out = snapshot
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handlePromMetrics(w http.ResponseWriter, _ *http.Request) {
@@ -366,6 +428,39 @@ func (s *Server) handlePromMetrics(w http.ResponseWriter, _ *http.Request) {
 	semanticBlocked := 0
 	if s.semantic != nil {
 		semanticBlocked = s.semantic.Snapshot().BlockedSessions
+	}
+
+	outboxDepth := int64(0)
+	outboxPendingBytes := int64(0)
+	outboxRetries := int64(0)
+	outboxOverflow := int64(0)
+	preflightTimeoutStreak := int64(0)
+	preflightEscalated := int64(0)
+	s.tokenMu.RLock()
+	systemProvider := s.systemFn
+	s.tokenMu.RUnlock()
+	if systemProvider != nil {
+		system := systemProvider()
+		if enterpriseRaw, ok := system["enterprise"]; ok {
+			if enterpriseMap, ok := enterpriseRaw.(map[string]any); ok {
+				if outboxRaw, ok := enterpriseMap["outbox"]; ok {
+					if outboxMap, ok := outboxRaw.(map[string]any); ok {
+						outboxDepth = toInt64Prom(outboxMap["depth"])
+						outboxPendingBytes = toInt64Prom(outboxMap["pending_bytes"])
+						outboxRetries = toInt64Prom(outboxMap["retry_count"])
+						outboxOverflow = toInt64Prom(outboxMap["overflow_count"])
+					}
+				}
+				if preflightRaw, ok := enterpriseMap["preflight"]; ok {
+					if preflightMap, ok := preflightRaw.(map[string]any); ok {
+						preflightTimeoutStreak = toInt64Prom(preflightMap["timeout_streak"])
+						if toInt64Prom(preflightMap["escalated"]) > 0 {
+							preflightEscalated = 1
+						}
+					}
+				}
+			}
+		}
 	}
 
 	_, _ = fmt.Fprintf(w, "# HELP indie_tool_calls_qps Tool calls per second in the last 10s window.\n")
@@ -388,6 +483,35 @@ func (s *Server) handlePromMetrics(w http.ResponseWriter, _ *http.Request) {
 	_, _ = fmt.Fprintf(w, "# TYPE indie_tool_calls_24h_total gauge\n")
 	_, _ = fmt.Fprintf(w, "indie_tool_calls_24h_total %d\n", m.Processed24h)
 
+	if len(m.Channels) > 0 {
+		channels := make([]string, 0, len(m.Channels))
+		for channel := range m.Channels {
+			channels = append(channels, channel)
+		}
+		sort.Strings(channels)
+
+		_, _ = fmt.Fprintf(w, "# HELP indie_tool_calls_qps_channel Tool calls per second by traffic channel in the last 10s window.\n")
+		_, _ = fmt.Fprintf(w, "# TYPE indie_tool_calls_qps_channel gauge\n")
+		for _, channel := range channels {
+			snapshot := m.Channels[channel]
+			_, _ = fmt.Fprintf(w, "indie_tool_calls_qps_channel{channel=%q} %f\n", channel, snapshot.QPS)
+		}
+
+		_, _ = fmt.Fprintf(w, "# HELP indie_deny_rate_60s_channel Deny rate percentage by traffic channel in the last 60s window.\n")
+		_, _ = fmt.Fprintf(w, "# TYPE indie_deny_rate_60s_channel gauge\n")
+		for _, channel := range channels {
+			snapshot := m.Channels[channel]
+			_, _ = fmt.Fprintf(w, "indie_deny_rate_60s_channel{channel=%q} %f\n", channel, snapshot.DenyRate)
+		}
+
+		_, _ = fmt.Fprintf(w, "# HELP indie_tool_calls_24h_channel_total Tool calls processed by traffic channel in the last 24h window.\n")
+		_, _ = fmt.Fprintf(w, "# TYPE indie_tool_calls_24h_channel_total gauge\n")
+		for _, channel := range channels {
+			snapshot := m.Channels[channel]
+			_, _ = fmt.Fprintf(w, "indie_tool_calls_24h_channel_total{channel=%q} %d\n", channel, snapshot.Processed24h)
+		}
+	}
+
 	_, _ = fmt.Fprintf(w, "# HELP indie_cost_blocked_sessions Sessions blocked by cost breaker.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE indie_cost_blocked_sessions gauge\n")
 	_, _ = fmt.Fprintf(w, "indie_cost_blocked_sessions %d\n", costBlocked)
@@ -395,6 +519,53 @@ func (s *Server) handlePromMetrics(w http.ResponseWriter, _ *http.Request) {
 	_, _ = fmt.Fprintf(w, "# HELP indie_semantic_blocked_sessions Sessions blocked by semantic drift.\n")
 	_, _ = fmt.Fprintf(w, "# TYPE indie_semantic_blocked_sessions gauge\n")
 	_, _ = fmt.Fprintf(w, "indie_semantic_blocked_sessions %d\n", semanticBlocked)
+
+	_, _ = fmt.Fprintf(w, "# HELP indie_enterprise_outbox_depth Pending enterprise audit outbox records.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE indie_enterprise_outbox_depth gauge\n")
+	_, _ = fmt.Fprintf(w, "indie_enterprise_outbox_depth %d\n", outboxDepth)
+
+	_, _ = fmt.Fprintf(w, "# HELP indie_enterprise_outbox_pending_bytes Pending enterprise audit outbox bytes.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE indie_enterprise_outbox_pending_bytes gauge\n")
+	_, _ = fmt.Fprintf(w, "indie_enterprise_outbox_pending_bytes %d\n", outboxPendingBytes)
+
+	_, _ = fmt.Fprintf(w, "# HELP indie_enterprise_outbox_retries_total Enterprise audit outbox retry attempts.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE indie_enterprise_outbox_retries_total gauge\n")
+	_, _ = fmt.Fprintf(w, "indie_enterprise_outbox_retries_total %d\n", outboxRetries)
+
+	_, _ = fmt.Fprintf(w, "# HELP indie_enterprise_outbox_overflow_total Enterprise audit outbox overflow evictions.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE indie_enterprise_outbox_overflow_total gauge\n")
+	_, _ = fmt.Fprintf(w, "indie_enterprise_outbox_overflow_total %d\n", outboxOverflow)
+
+	_, _ = fmt.Fprintf(w, "# HELP indie_preflight_timeout_streak Consecutive preflight scanner timeouts.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE indie_preflight_timeout_streak gauge\n")
+	_, _ = fmt.Fprintf(w, "indie_preflight_timeout_streak %d\n", preflightTimeoutStreak)
+
+	_, _ = fmt.Fprintf(w, "# HELP indie_preflight_fail_closed_active Whether preflight circuit breaker is in fail-closed mode.\n")
+	_, _ = fmt.Fprintf(w, "# TYPE indie_preflight_fail_closed_active gauge\n")
+	_, _ = fmt.Fprintf(w, "indie_preflight_fail_closed_active %d\n", preflightEscalated)
+}
+
+func toInt64Prom(v any) int64 {
+	switch value := v.(type) {
+	case int:
+		return int64(value)
+	case int64:
+		return value
+	case bool:
+		if value {
+			return 1
+		}
+		return 0
+	case float64:
+		return int64(value)
+	case json.Number:
+		if n, err := value.Int64(); err == nil {
+			return n
+		}
+		return 0
+	default:
+		return 0
+	}
 }
 
 func (s *Server) handleCost(w http.ResponseWriter, _ *http.Request) {
@@ -584,9 +755,162 @@ func (s *Server) handleSemanticAlerts(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.tokenMu.RLock()
+		provider := s.settingsFn
+		s.tokenMu.RUnlock()
+
+		settings := map[string]any{
+			"values": map[string]any{},
+			"runtime_mutable": []string{
+				"mode",
+				"fail_strategy",
+				"policy_file",
+				"approval.timeout_seconds",
+				"semantic.*",
+				"sse.*",
+				"cost.*",
+			},
+			"restart_required": []string{
+				"channels.*",
+				"protocol",
+				"console.listen",
+				"audit.*",
+				"sessions.*",
+				"pricing.*",
+			},
+		}
+		if provider != nil {
+			if snapshot := provider(); snapshot != nil {
+				settings = snapshot
+			}
+		}
+		writeJSON(w, http.StatusOK, settings)
+	case http.MethodPost:
+		s.tokenMu.RLock()
+		updater := s.settingsSet
+		s.tokenMu.RUnlock()
+		if updater == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "settings update is not enabled"})
+			return
+		}
+
+		var req struct {
+			Changes map[string]any `json:"changes"`
+			Patch   map[string]any `json:"patch"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+			return
+		}
+		changes := req.Changes
+		if len(changes) == 0 {
+			changes = req.Patch
+		}
+		if len(changes) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "changes are required"})
+			return
+		}
+		result, err := updater(changes)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrBadSettingsRequest) {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.tokenMu.RLock()
+	restartFn := s.restartFn
+	s.tokenMu.RUnlock()
+	if restartFn == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "restart is not enabled"})
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = "dashboard_manual_restart"
+	}
+	if err := restartFn(reason); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "restart scheduled",
+		"reason":  reason,
+	})
+}
+
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	tokenExpected := s.AccessToken()
+	queryToken := strings.TrimSpace(r.URL.Query().Get("token"))
+	if tokenExpected != "" && queryToken != "" {
+		if queryToken != tokenExpected {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		s.setAuthCookie(w, r, queryToken)
+		if r.URL.RawQuery != "" {
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(indexHTML))
+}
+
+func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	tokenExpected := s.AccessToken()
+	if tokenExpected == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"message": "token auth disabled",
+		})
+		return
+	}
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+		return
+	}
+	if strings.TrimSpace(req.Token) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "token is required"})
+		return
+	}
+	if strings.TrimSpace(req.Token) != tokenExpected {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	s.setAuthCookie(w, r, tokenExpected)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+	})
 }
 
 func (s *Server) handleTokenRotate(w http.ResponseWriter, r *http.Request) {
@@ -626,6 +950,9 @@ func defaultUISchema() uiSchema {
 		Endpoints: map[string]string{
 			"readyz":                   "/readyz",
 			"overview":                 "/api/overview",
+			"system":                   "/api/system",
+			"settings":                 "/api/settings",
+			"restart_service":          "/api/restart",
 			"approvals_history":        "/api/approvals/history",
 			"export_approvals_history": "/api/approvals/history/export?limit=50000",
 			"resolve_approval":         "/api/approvals/resolve",
@@ -652,7 +979,11 @@ func defaultUISchema() uiSchema {
 					{Key: "request_id", Label: "Request ID", Type: "text"},
 					{Key: "session_id", Label: "Session", Type: "text"},
 					{Key: "tool_name", Label: "Tool", Type: "text"},
+					{Key: "channel", Label: "Channel", Type: "text"},
+					{Key: "direction", Label: "Direction", Type: "text"},
 					{Key: "decision", Label: "Decision", Type: "decision_badge"},
+					{Key: "mask_status", Label: "Mask", Type: "text"},
+					{Key: "unmask_status", Label: "Unmask", Type: "text"},
 					{Key: "reason", Label: "Reason", Type: "reason_short"},
 				},
 			},
@@ -857,7 +1188,7 @@ func newTraceID() string {
 	return hex.EncodeToString(buf)
 }
 
-const indexHTML = `<!doctype html>
+const legacyIndexHTML = `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8"/>
@@ -971,6 +1302,59 @@ const indexHTML = `<!doctype html>
       align-items: center;
       flex-wrap: wrap;
     }
+    .layout {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      gap: 14px;
+      align-items: start;
+    }
+    .sidebar {
+      position: sticky;
+      top: 10px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: 0 8px 24px rgba(15, 45, 65, 0.08);
+      padding: 12px;
+      display: grid;
+      gap: 10px;
+    }
+    .sidebar h3 {
+      margin: 0;
+      font-size: 13px;
+      color: #274760;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    .sidebar .main-nav {
+      display: grid;
+      gap: 6px;
+    }
+    .sidebar .main-nav a {
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+    .settings-box {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #f8fcfd;
+      padding: 8px;
+      font-size: 12px;
+      display: grid;
+      gap: 6px;
+    }
+    .settings-row {
+      display: flex;
+      gap: 8px;
+      justify-content: space-between;
+    }
+    .settings-row .k { color: #4f5d75; }
+    .settings-row .v { color: #1a2a3f; font-weight: 600; text-align: right; }
+    .content {
+      min-width: 0;
+      display: grid;
+      gap: 14px;
+    }
     .status {
       font-size: 12px;
       color: var(--ink-soft);
@@ -1041,10 +1425,58 @@ const indexHTML = `<!doctype html>
     }
     .btn-small.allow { border-color: #abd9ca; background: #f2fff8; }
     .btn-small.deny { border-color: #e5b1b5; background: #fff3f5; }
+    .login-gate {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(11, 18, 28, 0.42);
+      z-index: 50;
+      backdrop-filter: blur(2px);
+    }
+    .login-card {
+      width: min(520px, 92vw);
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: 0 16px 32px rgba(18, 40, 60, 0.24);
+      padding: 18px;
+      display: grid;
+      gap: 12px;
+    }
+    .login-card h3 {
+      margin: 0;
+      font-size: 18px;
+      color: #1a2940;
+    }
+    .login-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+    }
+    .login-row input, .login-row button {
+      font: inherit;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      padding: 10px 12px;
+      background: #f7fbfc;
+    }
+    .login-row button {
+      cursor: pointer;
+      background: #eaf6fb;
+    }
+    .login-msg {
+      min-height: 18px;
+      color: var(--warn);
+      font-size: 12px;
+    }
     @media (max-width: 1200px) { .cards { grid-template-columns: repeat(3, minmax(120px, 1fr)); } }
     @media (max-width: 760px) {
       .wrap { width: 94vw; margin-top: 12px; }
       .cards { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: static; }
       .toolbar { display: grid; grid-template-columns: 1fr 1fr; }
       .toolbar input, .toolbar select, .toolbar button { width: 100%; }
     }
@@ -1060,7 +1492,11 @@ const indexHTML = `<!doctype html>
 	      filterKeyword: '',
 	      chainStatus: null,
 	      approvalHistoryStatus: 'ALL',
-	      approvalHistoryWindow: '24h'
+	      approvalHistoryWindow: '24h',
+	      authRequired: false,
+	      settings: {},
+	      controlsBound: false,
+	      loginControlsBound: false
 	    };
 
     function esc(v) {
@@ -1122,7 +1558,9 @@ const indexHTML = `<!doctype html>
 	      try { data = text ? JSON.parse(text) : {}; } catch (_) {}
       if (!res.ok) {
         const msg = data.error || ('HTTP ' + res.status);
-        throw new Error(msg);
+        const err = new Error(msg);
+        err.status = res.status;
+        throw err;
       }
 	      return data;
 	    }
@@ -1139,6 +1577,64 @@ const indexHTML = `<!doctype html>
       const cls = (level === 'warn' || level === 'error') ? 'warn' : 'ok';
       const time = new Date().toLocaleTimeString();
       el.innerHTML = '<span class="' + cls + '">[' + time + '] ' + esc(msg) + '</span>';
+    }
+
+    function showLogin(message) {
+      state.authRequired = true;
+      const gate = document.getElementById('login_gate');
+      if (gate) gate.style.display = 'flex';
+      if (message) {
+        const msg = document.getElementById('login_message');
+        if (msg) msg.textContent = message;
+      }
+      const input = document.getElementById('login_token');
+      if (input) input.focus();
+    }
+
+    function hideLogin() {
+      state.authRequired = false;
+      const gate = document.getElementById('login_gate');
+      if (gate) gate.style.display = 'none';
+      const msg = document.getElementById('login_message');
+      if (msg) msg.textContent = '';
+      const input = document.getElementById('login_token');
+      if (input) input.value = '';
+    }
+
+    async function submitLogin() {
+      const input = document.getElementById('login_token');
+      const token = String((input && input.value) || '').trim();
+      if (!token) {
+        showLogin('Please input access token');
+        return;
+      }
+      try {
+        await fetchJSON('/api/auth/login', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({token: token})
+        });
+        hideLogin();
+        renderStatus('Login success');
+        await boot();
+      } catch (err) {
+        showLogin('Login failed: ' + (err && err.message ? err.message : err));
+      }
+    }
+
+    function bindLoginControls() {
+      if (state.loginControlsBound) return;
+      state.loginControlsBound = true;
+      const loginBtn = document.getElementById('btn_login');
+      if (loginBtn) loginBtn.onclick = submitLogin;
+      const loginInput = document.getElementById('login_token');
+      if (loginInput) {
+        loginInput.onkeydown = function(e) {
+          if (e.key === 'Enter') {
+            submitLogin();
+          }
+        };
+      }
     }
 
     function buildCards(cards) {
@@ -1179,7 +1675,7 @@ const indexHTML = `<!doctype html>
 
     function buildMainNav(tables) {
       const root = document.getElementById('main_nav');
-      const items = [{id: 'overview', title: 'Overview'}].concat((tables || []).map(function(t) {
+      const items = [{id: 'overview', title: 'Overview'}, {id: 'settings', title: 'Settings'}].concat((tables || []).map(function(t) {
         return {id: t.id, title: t.title};
       }));
       root.innerHTML = items.map(function(item, idx) {
@@ -1326,6 +1822,32 @@ const indexHTML = `<!doctype html>
       el.innerHTML = '<span class="' + cls + '">Latest audit: ' + esc(ts.toLocaleString()) + ' (' + ageSec + 's ago)</span>';
     }
 
+    function renderSettings() {
+      const settings = state.settings || {};
+      const channels = settings.channels || {};
+      const chttps = channels.c_https || {};
+      const lhttp = channels.l_http || {};
+      const lipc = channels.l_ipc || {};
+
+      const snapshot = document.getElementById('settings_snapshot');
+      if (snapshot) {
+        snapshot.innerHTML = [
+          ['Mode', settings.mode || '-'],
+          ['Fail', settings.fail_strategy || '-'],
+          ['L-IPC', String(lipc.enabled)],
+          ['L-HTTP', String(lhttp.enabled)],
+          ['C-HTTPS', String(channels.c_https ? chttps.enabled : false)],
+          ['MITM', String(chttps.mitm_enabled || false)]
+        ].map(function(row) {
+          return '<div class="settings-row"><span class="k">' + esc(row[0]) + '</span><span class="v">' + esc(row[1]) + '</span></div>';
+        }).join('');
+      }
+
+      const detail = document.getElementById('settings_detail');
+      if (!detail) return;
+      detail.innerHTML = '<pre style="margin:0;white-space:pre-wrap;word-break:break-word;">' + esc(JSON.stringify(settings, null, 2)) + '</pre>';
+    }
+
     async function resolveApproval(requestID, nonce, decision) {
       try {
         await fetchJSON(state.schema.endpoints.resolve_approval, {
@@ -1394,6 +1916,8 @@ const indexHTML = `<!doctype html>
     }
 
 	    function bindControls() {
+      if (state.controlsBound) return;
+      state.controlsBound = true;
 	      document.getElementById('btn_rotate').onclick = rotateToken;
 	      document.getElementById('btn_export').onclick = exportAudits;
 	      document.getElementById('btn_export_approvals').onclick = exportApprovalHistory;
@@ -1425,6 +1949,8 @@ const indexHTML = `<!doctype html>
           const targetID = String(navLink.getAttribute('data-nav-target') || '');
           if (targetID) {
             setActiveNav(targetID);
+            const el = document.getElementById(targetID);
+            if (el) el.scrollIntoView({behavior: 'smooth', block: 'start'});
           }
         }
         const btn = evt.target.closest('button[data-approval-request]');
@@ -1469,13 +1995,22 @@ const indexHTML = `<!doctype html>
 	          overviewQuery.approvals_history_window = state.approvalHistoryWindow;
 	        }
 	        const overviewURL = buildURLWithQuery(state.schema.endpoints.overview, overviewQuery);
-	        const overview = await fetchJSON(overviewURL);
+	        const [overview, settings] = await Promise.all([
+	          fetchJSON(overviewURL),
+	          fetchJSON(state.schema.endpoints.settings || '/api/settings')
+	        ]);
 	        state.overview = overview || {};
+	        state.settings = settings || {};
 	        updateCards();
 	        renderTables();
+        renderSettings();
         renderFreshness();
         renderStatus('Live data updated');
       } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
         renderStatus('Refresh failed: ' + (err && err.message ? err.message : err), 'warn');
       }
     }
@@ -1484,9 +2019,14 @@ const indexHTML = `<!doctype html>
       try {
         state.schema = await fetchJSON('/api/ui/schema');
       } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Dashboard token required');
+          return;
+        }
         renderStatus('Schema load failed: ' + (err && err.message ? err.message : err), 'warn');
         return;
       }
+      hideLogin();
       applySchema(state.schema);
       bindControls();
       setRefreshInterval(state.autoRefreshMs);
@@ -1496,7 +2036,10 @@ const indexHTML = `<!doctype html>
       await refreshAll(true);
     }
 
-    window.onload = boot;
+    window.onload = function() {
+      bindLoginControls();
+      boot();
+    };
   </script>
 </head>
 <body>
@@ -1534,15 +2077,38 @@ const indexHTML = `<!doctype html>
 	        </select>
 	        <input id="filter_keyword" placeholder="Search request/tool/reason..." />
 	      </div>
-      <nav id="main_nav" class="main-nav"></nav>
       <div class="meta-row">
         <div id="status" class="status">Initializing dashboard...</div>
         <div id="freshness" class="status"></div>
       </div>
     </section>
-
-    <section class="cards" id="cards"></section>
-    <div id="sections"></div>
+    <div class="layout">
+      <aside class="sidebar">
+        <h3>Navigation</h3>
+        <nav id="main_nav" class="main-nav"></nav>
+        <h3>Runtime Snapshot</h3>
+        <div id="settings_snapshot" class="settings-box"></div>
+      </aside>
+      <main class="content">
+        <section class="cards" id="cards"></section>
+        <section class="section" id="section_settings">
+          <h2>Settings</h2>
+          <div id="settings_detail" class="table-wrap"></div>
+        </section>
+        <div id="sections"></div>
+      </main>
+    </div>
+  </div>
+  <div id="login_gate" class="login-gate">
+    <div class="login-card">
+      <h3>Dashboard Login</h3>
+      <div>Input access token to continue.</div>
+      <div class="login-row">
+        <input id="login_token" type="password" placeholder="Access token" autocomplete="off" />
+        <button id="btn_login">Login</button>
+      </div>
+      <div id="login_message" class="login-msg"></div>
+    </div>
   </div>
 </body>
 </html>`

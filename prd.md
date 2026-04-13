@@ -1,258 +1,211 @@
+# indie 企业级 AI Agent 安全网关 PRD (V4.0-Enterprise)
 
+版本说明：
+- 本文档作为 `v1-v3` 之后的连续版本，统一定义为 `v4.0` 企业版基线。
 
-# 产品需求文档 (PRD)：indie 企业级安全网关
+## 1. 产品定位
 
-| **版本** | **日期**   | **状态**                   | **负责人**        |
-| -------- | ---------- | -------------------------- | ----------------- |
-| v1.0     | 2026-04-10 | 详细设计 (Detailed Design) | Backend Architect |
+`indie` 是一款面向企业开发环境的分布式 AI Agent 安全网关。通过部署在开发者本地的 Sidecar（执行面）与内网 Control Plane（控制面），实现对 AI Agent（Claude Code、Cursor、MCP Server 等）行为的实时审计、风险拦截、成本治理与合规控制。
 
-------
+## 2. 核心架构与通信（Agent-Side Mesh）
 
-## 1. 项目概述 (Project Overview)
+### 2.1 V4.0 控制面边界
 
-### 1.1 愿景
+V4.0 首版控制面只做三件事：
+- 策略下发。
+- 审计汇总。
+- 资产同步（内网域名/网段清单）。
 
-indie 旨在成为 AI Agent 时代的“零信任网关”。它通过在自主代理 (Autonomous Agents) 与物理系统 (MCP Servers) 之间建立一个高性能的**可编程安全层**，确保 AI 的每一个动作都**可预测、可审计、可止损**。
+不在 V4.0 范围：
+- 审批中转。
+- 组织权限与 SSO。
 
-### 1.2 目标用户
+### 2.2 连接模型
 
-- **企业 CTO/CIO：** 需要确保员工使用的 AI 工具不泄露商业机密且符合合规审计。
-- **独立开发者：** 需要监控自己开发的 Agent 是否存在逻辑死循环或高额 Token 消耗。
-- **安全运维 (DevSecOps)：** 需要像管理 API Gateway 一样管理 Agent 的权限。
+- Sidecar 主动长连 Control Plane。
+- 通信协议：`WebSocket + TLS 1.3`。
+- 目标：兼容企业内网防火墙并支持双向实时通知。
+- 鉴权形态：`Token + TLS`（不采用 mTLS 作为 V4.0 默认）。
+- Token 生命周期：
+  - Access Token：短期票据，默认 24 小时自动刷新。
+  - Refresh Token：首次注册下发，长期保存于系统安全存储（如 Keychain）。
 
-------
+### 2.3 离线模式
 
-## 2. 业务场景与价值 (Business Case)
+- 控制面不可用时进入本地缓存模式。
+- 使用最近一次有效策略继续运行（无限期离线可用）。
+- 审计先本地缓冲，恢复后异步补传。
+- 资产清单冲突规则：Control Plane 版本绝对优先覆盖本地缓存。
+- 资产清单 TTL：默认 12 小时；重连后若版本不一致，立即触发增量同步。
 
-### 2.1 核心场景
+## 3. 身份与策略体系
 
-1. **隐私保护 (Privacy Guard)：** 自动识别并脱敏剪贴板 (CodePaste)、日志或数据库中的敏感数据。
-2. **动作鉴权 (Action Authorization)：** 拦截 Agent 试图执行的危险指令（如：生产环境的 `DROP TABLE`）。
-3. **人机协同 (HITL)：** 高风险操作自动挂起，并通过移动端（Webhook）申请人工确认。
-4. **成本熔断 (Cost Circuit Breaker)：** 当任务消耗超过预设阈值（如 $1.00）时自动强杀。
+### 3.1 身份主键
 
-### 2.2 核心价值
+- User：Email（来自本地配置或 SSO 映射）。
+- Device：Hardware UUID（具备稳定持久化）。
+- Repo：Git Remote URL。
+- Agent：Binary Hash + Name。
 
-- **从“不敢给权限”到“受控给权限”。**
-- **将 AI 的黑盒决策转化为结构化的审计记录。**
+Subject 定义：`User + Device` 联合体。
 
-------
+### 3.2 Device UUID 生成与持久化
 
-## 3. 功能设计 (Functional Requirements)
+- 首选：基于稳定硬件指纹生成设备标识。
+- Fallback：硬件指纹不可用或在容器/虚机环境不稳定时，首次安装生成随机 UUID。
+- 持久化：加密保存到系统受保护路径（如 Keychain 或受限系统目录），确保重装/升级后保持一致。
 
-### 3.1 部署拓扑（固定）
+### 3.3 策略优先级
 
-- **形态：** 独立二进制 Sidecar（不做 SDK，不做云端网关）。
-- **接入方式：** `indie exec -- [original_server_command]`。
-- **接入成本：** 零代码侵入，仅替换 Agent 配置中的 MCP Server 启动命令。
-- **数据边界：** 审计日志、策略文件、脱敏规则默认 100% 本地存储。
+固定为：
+- `Global Deny > Local Deny > Global Approve > Local Approve`。
 
-### 3.2 核心架构：三级防御流水线（动静分离）
+### 3.4 策略包签名与版本控制
 
-| 层级 | 处理方式 | 核心逻辑 | 默认动作 |
-| --- | --- | --- | --- |
-| L1 静态层 | **同步阻断** | 命令黑名单、危险 SQL 关键词、路径白名单 | 命中即 `DENY` |
-| L2 逻辑层 | **同步阻断** | 限流、DLP、RBAC/ABAC 鉴权、会话级累积行为分析 | 违规即 `DENY/APPROVE` |
-| L3 语义层 | **异步审计** | 本地 SLM 意图偏离检测、风险打分 | 默认不阻塞主链路 |
+- Sidecar 在启动与热更新时必须先验签再加载策略。
+- 支持策略版本号与回滚。
+- V4.0 强制签名校验；灰度发布能力放到 V4.5。
+- 防重放要求：
+  - 时钟漂移容忍：`±30s`。
+  - 若漂移超过阈值，记录 `CLOCK_SKEW_WARN` 并上报控制面异常。
+  - 每个策略包必须包含唯一 `jti`（或等价递增序列号），Sidecar 仅接受新版本，拒绝降级重放。
 
-- **L3 准实时熔断：** L1/L2 放行后，L3 在后台分析；若判定 Drift，立即撤销该 Session 后续权限并推送紧急告警。
-- **切片攻击防护：** L2 评估必须结合最近 `5 分钟` SessionContext 累积特征（调用频次、工具序列、资源触达模式），防止通过多次小请求绕过检测。
+策略包元数据采用固定签名 Schema（JWS-like）：
+- `alg`
+- `kid`
+- `version`
+- `issued_at`
+- `expire_at`
+- `payload`
+- `signature`
 
-### 3.3 策略模型（ABAC）
+## 4. 风险判定与合规管控
 
-策略字段采用 `subject/resource/action/context/effect`：
+### 4.1 Triad 风险引擎
 
-- `subject`：Agent ID、用户角色、会话标签。
-- `resource`：MCP Server 标识、Tool Name、路径范围。
-- `action`：`READ/WRITE/EXECUTE/DELETE`。
-- `context`：预算阈值、调用深度、时间窗口、环境标签（dev/prod）。
-- `effect`：`ALLOW/DENY/APPROVE`。
+- P0：硬黑名单（反弹 shell、破坏命令、已知 exploit）即刻熔断。
+- P1：Triad 三角模型。
+- A（Payload）：危险载荷特征。
+- B（Resource）：敏感资源（`.env`、`/etc`、Keychain、核心数据库等）。
+- C（Egress）：异常出口（未知域名、非标准端口、隐蔽隧道）。
 
-冲突优先级：`DENY > APPROVE > ALLOW`（Deny-First）。
+判定规则：
+- 120 秒窗口内 `2/3` 命中 => `R4 Deny`。
+- 120 秒窗口内 `1/3` 命中 => `R3 Approve`。
 
-### 3.4 人机协同（HITL）
+### 4.2 Egress 归一化
 
-- 当策略返回 `APPROVE` 时，请求进入 `PENDING_APPROVAL`。
-- 审批超时固定为 `60s`，超时策略为 `Default Deny`。
-- 审批幂等要求：必须携带 `request_id + nonce`，重复点击只允许第一次生效。
-- 时效性要求：审批到达时若请求已超时或已完成，返回“审批已过期”。
+- 采用内嵌公共后缀库（PSL）做 eTLD+1 归一化。
+- 离线时使用本地缓存 PSL 版本。
+- PSL 更新随 Sidecar 版本或策略包升级。
 
-------
+### 4.3 Pre-flight 静态扫描
 
-## 4. 关键技术指标 (Non-Functional Requirements)
+- 模式：同步阻断（针对关键写操作）。
+- 超时阈值：`2000ms`。
+- 默认超时策略：`fail-open`，并记录高危审计事件。
 
-### 4.1 性能与稳定性
+防滥用熔断：
+- 10 分钟内连续超时 5 次触发熔断。
+- 熔断后临时切换 `fail-closed` 持续 300 秒，再尝试恢复。
 
-- **转发延迟 (Latency)：** 同步路径（仅 L1/L2）核心处理时长 $P_{99} < 10ms$。
-- **吞吐量 (Throughput)：** 单机部署支持每秒并发处理 $> 1000$ 个 MCP Tool Calls。
-- **故障策略：** 默认 `Fail-Closed`（失败即拒绝），并在 `indie.yaml` 提供 `Fail-Open` 可配置开关。
-- **降级策略：** 当 L3 或监控组件异常时，系统自动退化至 L1/L2 最小安全闭环。
+### 4.4 语义漂移监测
 
-### 4.2 安全与隐私
+- 本地 SLM 推理为主，控制面采样为辅。
+- 不全量上报 Thought Trace。
+- 本地推理延迟预算：`< 50ms`，超时则跳过本次语义评估。
 
-- **数据驻留：** 所有的审计日志、脱敏规则、策略文件必须支持 100% 本地存储，不得强制上云。
-- **审计完备性：** 记录包含：Request ID, Timestamp, Agent Identity, Tool Name, Params, Gateway Decision。
-- **Thought Trace 策略：** 默认不存全量推理，仅记录 DLP 脱敏后的意图摘要。
-- **审计自清理：** 支持按保留时间（默认 `30 天`）或存储容量上限（默认 `5GB`）触发滚动清理；达到任一阈值即执行归档/删除。
+### 4.5 MITM 与证书模型
 
-### 4.3 监控开销约束
+- 采用 BYO CA（企业现有 PKI）模式。
+- 支持导入企业根/中间证书链，避免自建 CA 信任成本。
+- 私钥托管红线：
+  - 禁止在开发者磁盘以明文或可逆加密形式落地 CA 私钥。
+  - 私钥操作必须通过企业 KMS/HSM 或受限签名接口完成。
+  - 如需 Sidecar 临时签发能力，仅允许内存态短生命周期密钥。
 
-- **滚动窗口实现：** 采用分段计数（Striped/Sliding Counter）+ `atomic`，避免全局锁竞争。
-- **采样步长：** 1 秒。
-- **约束目标：** 指标计算对主链路 `P99` 额外开销 < 1ms。
+## 5. 协同审批（HITL）
 
-------
+### 5.1 协同通道
 
-## 5. 控制面板设计 (Admin Console)
+- 本地 Dashboard 提供开发者一级决策。
+- 飞书/钉钉 Webhook 用于通知与交互审批（V4.1）。
 
-### 5.1 策略管理器 (Policy Editor)
+### 5.2 Mirror Approval 状态机
 
-提供声明式配置界面：
+- 关键操作采用双人审批。
+- 规则：开发者与安全员都必须同意；任一方拒绝即拒绝。
+- 超时默认：5 分钟后 `Deny`。
 
-- **模式切换：** `Observation Only` (只审计) / `Strict Mode` (严格拦截) / `Manual Approval` (人工审批)。
-- **资源配额：** 设定单个 Session 的最大 Token 额度。
+## 6. 存储与审计
 
-### 5.2 实时追踪视图 (The Timeline)
+### 6.1 本地热数据存储
 
-- **架构流图：** 自动渲染 `User -> Agent -> indie -> Target` 的调用时序图。
-- **决策详情：** 点击任一被拦截的请求，展示具体的触发规则（例如：`Rule ID: SEC-001, Reason: Forbidden Path Access`）。
-- **实时安全态势：** 展示 Tool Calls QPS、拦截率（每分钟）、待审批队列长度、平均审批响应时间（MTTA）。
+- SQLite（WAL）存储审计日志、窗口状态、Symbol 映射。
+- 默认保留 14 天热数据。
+- 审计事件链使用 Prev-Hash 完整性校验。
 
-指标口径（M1）：
+### 6.2 企业审计上报口径
 
-1. **Tool Calls QPS：** `过去 10 秒窗口内进入 indie 的 Tool Call 总数 / 10`。  
-   口径包含放行、拦截、待审批三类请求。
-2. **拦截率（每分钟）：** `过去 60 秒窗口内被 DENY 的请求数 / 过去 60 秒窗口内 Tool Call 总数 * 100%`。  
-   不包含超时取消的审批请求。
-3. **待审批队列长度：** 当前时刻状态为 `PENDING_APPROVAL` 且未过期（未超过 60s 审批超时）的请求数。
-4. **平均审批响应时间（MTTA）：** `过去 15 分钟内已完成审批请求的平均(approved_at - created_at)`，仅统计状态为 `APPROVED` 的请求。
+必须上报字段：
+- `timestamp`
+- `subject`
+- `action`
+- `target_class`
+- `decision`
+- `reason_hash`
+- `risk_score`
 
-刷新策略（M1）：
+本地留存字段：
+- 原始参数快照（Raw Arguments）。
+- Symbol Map。
+- Thought Trace。
 
-- **采样步长：** 1 秒。
-- **前端刷新频率：** 1 秒（SSE 或 WebSocket 推送）。
-- **窗口计算方式：** 使用滚动窗口（Rolling Window），避免整分钟跳变。
+### 6.3 离线补传与磁盘保护
 
-### 5.3 控制面板访问控制（Zero-Trust 默认）
+- 本地补传队列使用 SQLite 独立表。
+- 配额限制：按记录数与磁盘容量双阈值（如 100000 条或 500MB）。
+- 队列满时优先丢弃 `ALLOW` 普通记录。
+- 若仍超限，再按时间顺序丢弃最旧记录，并在 Dashboard 发出“审计溢出”告警。
+- 补传语义：`At-least-once`。
+  - Sidecar 仅在收到控制面 ACK 后删除本地缓冲记录。
+  - 控制面按 `event_hash`（或事件 UUID）做幂等去重入库。
 
-- **默认监听：** Admin Console 仅监听 `127.0.0.1`。
-- **远程访问：** 必须通过 `Access Token`（由 indie 本地签发）或 `SSH Tunnel`。
-- **最小暴露原则：** 未显式配置前，禁止绑定 `0.0.0.0`。
+## 7. 成本治理
 
-------
+### 7.1 治理层级
 
-## 6. 技术落地建议 (Technical Implementation)
+统一口径：`Tenant -> Project -> User`。
 
-- **后端语言：** **Golang** (利用协程处理高并发长连接)。
-- **通信协议：** 完全兼容 **Model Context Protocol (MCP)** 规范。
-- **本地存储：** SQLite（WAL 模式）记录审计流。
-- **配置管理：** `indie.yaml` 支持热更新（`fsnotify` 或 `SIGUSR1` 触发重载）。
+### 7.2 硬阈值动作
 
-### 6.1 核心接口（internal/engine，M1 起步）
+达到 100% 预算阈值后进入 `INTERCEPT_ONLY` 模式。
 
-```go
-type FailStrategy string
+`INTERCEPT_ONLY` 定义：
+- 拦截：`WRITE`、`EXEC`、`EGRESS`，且目标属于 `CLOUD` 或 `SYSTEM` 类。
+- 放行：`READ`（本地源代码读取）、`LOG`（内部日志写入）。
 
-const (
-    FailClosed FailStrategy = "fail_closed" // default
-    FailOpen   FailStrategy = "fail_open"
-)
+`INTERCEPT_ONLY` 退出机制：
+- 预算超限触发：默认需人工解除（控制面调整预算或下发解除指令）。
+- 误触发熔断：可配置 30 分钟自动回退。
+- 状态变化必须通过 WebSocket 实时推送到 Sidecar，并在 Dashboard 显著提示。
 
-type Decision string
+## 8. 运维与安全红线
 
-const (
-    Allow   Decision = "ALLOW"
-    Deny    Decision = "DENY"
-    Approve Decision = "APPROVE"
-)
+- `eTLD+1` 白名单约束必须启用。
+- 配置写回必须原子化，文件权限 `0600`。
+- 关键链路支持可配置 `fail-closed`。
 
-type PolicyEngine interface {
-    Evaluate(ctx context.Context, req *ToolCall, session *SessionContext) (Decision, string, error) // reason/rule_id
-}
+## 9. V4.0 验收标准（DoD）
 
-type ApprovalEngine interface {
-    CreatePending(ctx context.Context, req *ToolCall) (requestID string, nonce string, err error)
-    WaitDecision(ctx context.Context, requestID string, timeout time.Duration) (Decision, error)
-}
+- 误报率：`< 5%`（针对标准开发流程）。
+- 拦截时延：P0/P1 计算 `< 10ms`。
+- 策略生效时延：控制面修改后 `< 5s` 全网生效。
+- 可用性：Sidecar 故障率 `< 0.01%`（不可导致开发环境崩溃）。
 
-type SemanticEngine interface {
-    SubmitAsync(ctx context.Context, req *ToolCall, resp *ToolResult) error
-}
+## 10. 路线图（Roadmap）
 
-type MetricsEngine interface {
-    Observe(event EventType)
-}
-
-type Interceptor struct {
-    Policy       PolicyEngine
-    Approval     ApprovalEngine
-    Semantic     SemanticEngine
-    Metrics      MetricsEngine
-    FailStrategy FailStrategy
-}
-
-type SessionContext struct {
-    SessionID          string
-    WindowSeconds      int
-    RecentToolCalls    int
-    DistinctTools      int
-    SensitiveHitCount  int
-    ResourceTouchCount int
-}
-```
-
-### 6.2 故障与逃生策略（Fail-Safe）
-
-- `PolicyEngine` 异常：默认 `Fail-Closed`，按配置可切到 `Fail-Open`。
-- `ApprovalEngine` 异常：按 `FailStrategy` 执行；默认拒绝。
-- `SemanticEngine` 超时/异常：不阻塞当前请求，记录告警并可触发 Session 紧急熔断。
-- 指标组件异常：降级为轻量计数，不阻断主链路。
-- 生命周期协同：indie 退出时必须同步终止其托管的下游 MCP Server 进程，避免孤儿/僵尸进程；Linux 使用 `PR_SET_PDEATHSIG`，Windows 使用 `Job Objects`。
-
-### 6.3 成本熔断（M2）
-
-- **计量维度：** Task 级。
-- **费率来源：** 启动后异步拉取 Price List；失败回退内置静态费率表。
-- **触发公式：** `TotalCost = input_tokens * input_rate + output_tokens * output_rate`。
-- **执行动作：** 超过预算阈值后，优先优雅终止下游；超时未退出则强制终止。
-
-------
-
-## 7. 路线图 (Roadmap)
-
-1. **Phase 1 (M1)：** Sidecar 透明代理 + L1/L2 同步阻断（含 5 分钟会话累积特征）+ ABAC 基础策略 + SQLite WAL 审计（含自清理）+ 实时安全态势看板（QPS/拦截率/待审批队列/MTTA）+ 配置热更新 + Console 本地默认鉴权。
-2. **Phase 2 (M2)：** HITL 审批流（幂等审批、60s 超时默认拒绝）+ 成本熔断 + 规则管理增强。
-3. **Phase 3 (M3)：** 本地 SLM 异步语义审计 + Drift 准实时紧急熔断 + 多租户权限治理能力。
-
-------
-
-## 8. 本地 SLM 启动与验收（M3 补充）
-
-### 8.1 推荐默认（OpenAI-Compatible）
-
-- `semantic.llm_enabled=true` 时，默认通过 OpenAI-Compatible Chat Completions 协议访问本地 SLM。
-- 示例配置：
-  - `llm_endpoint: http://127.0.0.1:11434/v1/chat/completions`
-  - `llm_model: qwen2.5:3b-instruct`
-  - `llm_timeout_ms: 800~1200`
-  - `llm_min_heuristic_score: 2`
-  - `llm_score_weight: 1`
-
-### 8.2 快速验收命令
-
-- 基础冒烟（不依赖本地 SLM）：
-  - `make smoke-all`
-- 启用本地 SLM 的语义冒烟：
-  - `make smoke-slm`
-  - 可选环境变量：`SLM_ENDPOINT`、`SLM_MODEL`、`SLM_API_KEY`
-
-说明：
-
-- `smoke-slm` 会先探测本地 SLM endpoint 可用性；若不可达或协议不兼容，脚本输出 `SKIP` 并退出，不影响其他 CI 校验项。
-- `smoke-slm` 通过“首个高风险调用 + 后续调用被 Session 熔断”验证 L3 异步审计链路。
-
-------
-
-**[Backend Architect 批注]：**
-
-这份 PRD 避开了过于虚幻的 AI 概念，回归到**拦截器、网关、权限控制、状态机**这些硬核后端理念。这种“卖铲子”的思路在企业生产环境中最容易落地，因为任何 CTO 都无法拒绝一个能让他们“睡得着觉”的 Agent 监控系统。
+- V4.0（Current）：Triad、本地 Dashboard、SQLite 审计、本地策略管理、控制面最小三能力（策略/审计/资产）。
+- V4.1：飞书交互审批、eTLD+1 归一化增强、热重载优化、审批中转与组织权限。
+- V4.5：控制面能力扩展、审计上报强化、资产标签体系。
+- V5.0：代码合规强阻断、影子审批完善、企业级 CA 自动化分发。

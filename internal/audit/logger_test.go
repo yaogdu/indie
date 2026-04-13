@@ -3,6 +3,7 @@ package audit
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -124,5 +125,107 @@ func TestAuditChainDetectsTamper(t *testing.T) {
 	}
 	if verify.BrokenID == 0 {
 		t.Fatalf("expected broken id")
+	}
+}
+
+func TestAuditRoundTripIncludesChannelAndMaskFields(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "audit.db")
+
+	l, err := NewLogger(dbPath, 64, 1, 1)
+	if err != nil {
+		t.Fatalf("new logger: %v", err)
+	}
+	defer func() { _ = l.Close(context.Background()) }()
+
+	l.Log(model.AuditEvent{
+		Timestamp:    time.Now(),
+		RequestID:    "m1",
+		SessionID:    "s1",
+		Method:       "https/connect",
+		ToolName:     "https_connect",
+		Channel:      model.ChannelCHTTPS,
+		Direction:    model.DirectionRequest,
+		Decision:     model.Allow,
+		Reason:       "ALLOW",
+		LatencyMs:    3,
+		MaskStatus:   "MASKED",
+		UnmaskStatus: "RESTORED",
+		MappingRefs:  []string{"ref-a", "ref-b"},
+	})
+	// Ensure async writer flushes.
+	time.Sleep(80 * time.Millisecond)
+
+	items, err := l.ListRecent(5)
+	if err != nil {
+		t.Fatalf("list recent: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected one audit item, got %d", len(items))
+	}
+	got := items[0]
+	if got.Channel != model.ChannelCHTTPS || got.Direction != model.DirectionRequest {
+		t.Fatalf("expected channel/direction roundtrip, got %s/%s", got.Channel, got.Direction)
+	}
+	if got.MaskStatus != "MASKED" || got.UnmaskStatus != "RESTORED" {
+		t.Fatalf("unexpected mask statuses: %s/%s", got.MaskStatus, got.UnmaskStatus)
+	}
+	if len(got.MappingRefs) != 2 {
+		t.Fatalf("expected mapping refs roundtrip, got %+v", got.MappingRefs)
+	}
+}
+
+func TestSymbolMapPruningByRetentionAndCap(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "audit.db")
+
+	l, err := NewLogger(dbPath, 64, 1, 1)
+	if err != nil {
+		t.Fatalf("new logger: %v", err)
+	}
+	defer func() { _ = l.Close(context.Background()) }()
+
+	now := time.Now().Unix()
+	old := time.Now().Add(-48 * time.Hour).Unix()
+	for i := 0; i < 6; i++ {
+		ts := now
+		if i == 0 {
+			ts = old
+		}
+		if _, err := l.db.Exec(`
+INSERT INTO symbol_maps (session_id, scope_id, raw_symbol, obfuscated_symbol, created_unix, updated_unix)
+VALUES (?, ?, ?, ?, ?, ?)`,
+			"s1",
+			fmt.Sprintf("scope-%d", i),
+			fmt.Sprintf("raw-%d", i),
+			fmt.Sprintf("obf-%d", i),
+			ts,
+			ts,
+		); err != nil {
+			t.Fatalf("insert symbol map %d: %v", i, err)
+		}
+	}
+
+	// Force a low cap to validate row-cap pruning behavior.
+	l.mappingMaxRows = 2
+	if err := l.prune(); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+
+	var rows int
+	if err := l.db.QueryRow(`SELECT COUNT(1) FROM symbol_maps`).Scan(&rows); err != nil {
+		t.Fatalf("count symbol maps: %v", err)
+	}
+	if rows != 2 {
+		t.Fatalf("expected 2 symbol maps after prune, got %d", rows)
+	}
+
+	cutoff := time.Now().Add(-l.retention).Unix()
+	var stale int
+	if err := l.db.QueryRow(`SELECT COUNT(1) FROM symbol_maps WHERE updated_unix < ?`, cutoff).Scan(&stale); err != nil {
+		t.Fatalf("count stale symbol maps: %v", err)
+	}
+	if stale != 0 {
+		t.Fatalf("expected stale symbol maps to be pruned, got %d", stale)
 	}
 }

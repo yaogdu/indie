@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ type Config struct {
 	FailStrategy model.FailStrategy `yaml:"fail_strategy"`
 	Protocol     string             `yaml:"protocol"`
 	PolicyFile   string             `yaml:"policy_file"`
+	Channels     ChannelsConfig     `yaml:"channels"`
 	Audit        AuditConfig        `yaml:"audit"`
 	Console      ConsoleConfig      `yaml:"console"`
 	Sessions     SessionConfig      `yaml:"sessions"`
@@ -25,6 +27,8 @@ type Config struct {
 	Approval     ApprovalConfig     `yaml:"approval"`
 	Cost         CostConfig         `yaml:"cost"`
 	Semantic     SemanticConfig     `yaml:"semantic"`
+	SSE          SSEConfig          `yaml:"sse"`
+	Enterprise   EnterpriseConfig   `yaml:"enterprise"`
 }
 
 type AuditConfig struct {
@@ -86,12 +90,130 @@ type SemanticConfig struct {
 	LLMScoreWeight       int    `yaml:"llm_score_weight"`
 }
 
+type SSEConfig struct {
+	Enabled           bool               `yaml:"enabled"`
+	ThresholdBytes    int                `yaml:"threshold_bytes"`
+	MaxBufferBytes    int                `yaml:"max_buffer_bytes"`
+	QueueSize         int                `yaml:"queue_size"`
+	Workers           int                `yaml:"workers"`
+	AnalyzerTimeoutMS int                `yaml:"analyzer_timeout_ms"`
+	FailStrategy      model.FailStrategy `yaml:"fail_strategy"`
+}
+
+type EnterpriseConfig struct {
+	Enabled      bool                         `yaml:"enabled"`
+	ControlPlane EnterpriseControlPlaneConfig `yaml:"control_plane"`
+	Tokens       EnterpriseTokenConfig        `yaml:"tokens"`
+	Policy       EnterprisePolicyConfig       `yaml:"policy"`
+	Assets       EnterpriseAssetsConfig       `yaml:"assets"`
+	Outbox       EnterpriseOutboxConfig       `yaml:"outbox"`
+	Identity     EnterpriseIdentityConfig     `yaml:"identity"`
+	Intercept    EnterpriseInterceptConfig    `yaml:"intercept_only"`
+	BYOCA        EnterpriseBYOCAConfig        `yaml:"byoca"`
+}
+
+type EnterpriseControlPlaneConfig struct {
+	URL                   string `yaml:"url"`
+	ConnectTimeoutSeconds int    `yaml:"connect_timeout_seconds"`
+	HeartbeatSeconds      int    `yaml:"heartbeat_seconds"`
+	ReconnectBaseMS       int    `yaml:"reconnect_base_ms"`
+	ReconnectMaxMS        int    `yaml:"reconnect_max_ms"`
+}
+
+type EnterpriseTokenConfig struct {
+	AccessToken       string `yaml:"access_token"`
+	AccessTTLHours    int    `yaml:"access_ttl_hours"`
+	RefreshTokenPath  string `yaml:"refresh_token_path"`
+	RefreshEndpoint   string `yaml:"refresh_endpoint"`
+	RefreshBeforeMins int    `yaml:"refresh_before_mins"`
+}
+
+type EnterprisePolicyConfig struct {
+	PublicKeysPath  string `yaml:"public_keys_path"`
+	StatePath       string `yaml:"state_path"`
+	MaxClockSkewSec int    `yaml:"max_clock_skew_sec"`
+}
+
+type EnterpriseAssetsConfig struct {
+	TTLHours int `yaml:"ttl_hours"`
+}
+
+type EnterpriseOutboxConfig struct {
+	MaxRecords int   `yaml:"max_records"`
+	MaxSizeMB  int64 `yaml:"max_size_mb"`
+}
+
+type EnterpriseIdentityConfig struct {
+	UserEmail    string `yaml:"user_email"`
+	DeviceIDPath string `yaml:"device_id_path"`
+}
+
+type EnterpriseInterceptConfig struct {
+	AutoRecoverMinutes int `yaml:"auto_recover_minutes"`
+}
+
+type EnterpriseBYOCAConfig struct {
+	Enabled               bool   `yaml:"enabled"`
+	TrustChainPath        string `yaml:"trust_chain_path"`
+	PrivateKeyMode        string `yaml:"private_key_mode"`
+	KMSSignEndpoint       string `yaml:"kms_sign_endpoint"`
+	LocalPrivateKeyPath   string `yaml:"local_private_key_path"`
+	AllowLocalPrivateKeys bool   `yaml:"allow_local_private_keys"`
+}
+
+type ChannelsConfig struct {
+	LIPC   ChannelConfig `yaml:"l_ipc"`
+	LHTTP  ChannelConfig `yaml:"l_http"`
+	CHTTPS ChannelConfig `yaml:"c_https"`
+}
+
+type ChannelConfig struct {
+	Enabled                    bool               `yaml:"enabled"`
+	Listen                     string             `yaml:"listen"`
+	FailStrategy               model.FailStrategy `yaml:"fail_strategy"`
+	MaxBodyBytes               int64              `yaml:"max_body_bytes"`
+	MITMEnabled                bool               `yaml:"mitm_enabled"`
+	UpstreamInsecureSkipVerify bool               `yaml:"upstream_insecure_skip_verify"`
+	Allowlist                  []string           `yaml:"allowlist"`
+	AllowlistYAML              string             `yaml:"allowlist_yaml"`
+	CACertPath                 string             `yaml:"ca_cert_path"`
+	CAKeyPath                  string             `yaml:"ca_key_path"`
+	LeafTTLSeconds             int                `yaml:"leaf_ttl_seconds"`
+}
+
 func Default() Config {
 	return Config{
 		Mode:         "strict",
 		FailStrategy: model.FailClosed,
 		Protocol:     "openai_compatible",
 		PolicyFile:   "./policy.default.yaml",
+		Channels: ChannelsConfig{
+			LIPC: ChannelConfig{
+				Enabled:      true,
+				FailStrategy: model.FailClosed,
+			},
+			LHTTP: ChannelConfig{
+				Enabled:      false,
+				Listen:       "127.0.0.1:17780",
+				FailStrategy: model.FailClosed,
+				MaxBodyBytes: 2 << 20,
+				MITMEnabled:  false,
+			},
+			CHTTPS: ChannelConfig{
+				Enabled:      false,
+				Listen:       "127.0.0.1:17781",
+				FailStrategy: model.FailClosed,
+				MaxBodyBytes: 2 << 20,
+				MITMEnabled:  false,
+				Allowlist: []string{
+					"api.openai.com",
+					"api.anthropic.com",
+				},
+				CACertPath:     "./certs/indie_ca.crt",
+				CAKeyPath:      "./certs/indie_ca.key",
+				LeafTTLSeconds: 600,
+			},
+		},
 		Audit: AuditConfig{
 			SQLitePath:    "./audit.db",
 			RetentionDays: 30,
@@ -139,6 +261,59 @@ func Default() Config {
 			LLMMinHeuristicScore: 2,
 			LLMScoreWeight:       1,
 		},
+		SSE: SSEConfig{
+			Enabled:           false,
+			ThresholdBytes:    4096,
+			MaxBufferBytes:    65536,
+			QueueSize:         256,
+			Workers:           1,
+			AnalyzerTimeoutMS: 500,
+			FailStrategy:      model.FailOpen,
+		},
+		Enterprise: EnterpriseConfig{
+			Enabled: false,
+			ControlPlane: EnterpriseControlPlaneConfig{
+				URL:                   "",
+				ConnectTimeoutSeconds: 5,
+				HeartbeatSeconds:      30,
+				ReconnectBaseMS:       1000,
+				ReconnectMaxMS:        30000,
+			},
+			Tokens: EnterpriseTokenConfig{
+				AccessToken:       "",
+				AccessTTLHours:    24,
+				RefreshTokenPath:  "./.indie_refresh_token",
+				RefreshEndpoint:   "",
+				RefreshBeforeMins: 10,
+			},
+			Policy: EnterprisePolicyConfig{
+				PublicKeysPath:  "./enterprise_policy_keys.json",
+				StatePath:       "./enterprise_policy_state.json",
+				MaxClockSkewSec: 30,
+			},
+			Assets: EnterpriseAssetsConfig{
+				TTLHours: 12,
+			},
+			Outbox: EnterpriseOutboxConfig{
+				MaxRecords: 100000,
+				MaxSizeMB:  500,
+			},
+			Identity: EnterpriseIdentityConfig{
+				UserEmail:    "",
+				DeviceIDPath: "./.indie_device_id",
+			},
+			Intercept: EnterpriseInterceptConfig{
+				AutoRecoverMinutes: 30,
+			},
+			BYOCA: EnterpriseBYOCAConfig{
+				Enabled:               false,
+				TrustChainPath:        "./enterprise_ca_chain.pem",
+				PrivateKeyMode:        "kms",
+				KMSSignEndpoint:       "",
+				LocalPrivateKeyPath:   "",
+				AllowLocalPrivateKeys: false,
+			},
+		},
 	}
 }
 
@@ -179,6 +354,39 @@ func (c Config) Validate() error {
 	case model.FailClosed, model.FailOpen:
 	default:
 		return fmt.Errorf("invalid fail_strategy %q", c.FailStrategy)
+	}
+	for key, ch := range map[string]ChannelConfig{
+		"channels.l_ipc":   c.Channels.LIPC,
+		"channels.l_http":  c.Channels.LHTTP,
+		"channels.c_https": c.Channels.CHTTPS,
+	} {
+		if ch.FailStrategy != "" {
+			switch ch.FailStrategy {
+			case model.FailClosed, model.FailOpen:
+			default:
+				return fmt.Errorf("invalid %s.fail_strategy %q", key, ch.FailStrategy)
+			}
+		}
+		if ch.Enabled && strings.TrimSpace(ch.Listen) == "" && key != "channels.l_ipc" {
+			return fmt.Errorf("%s.listen is required when enabled", key)
+		}
+		if key != "channels.l_ipc" && ch.Enabled && ch.MaxBodyBytes <= 0 {
+			return fmt.Errorf("%s.max_body_bytes must be > 0 when enabled", key)
+		}
+		if key == "channels.c_https" && ch.Enabled {
+			if strings.TrimSpace(ch.CACertPath) == "" {
+				return errors.New("channels.c_https.ca_cert_path is required when enabled")
+			}
+			if strings.TrimSpace(ch.CAKeyPath) == "" {
+				return errors.New("channels.c_https.ca_key_path is required when enabled")
+			}
+			if ch.LeafTTLSeconds <= 0 {
+				return errors.New("channels.c_https.leaf_ttl_seconds must be > 0 when enabled")
+			}
+		}
+		if key != "channels.c_https" && ch.MITMEnabled {
+			return fmt.Errorf("%s.mitm_enabled is only supported for channels.c_https", key)
+		}
 	}
 
 	if c.PolicyFile == "" {
@@ -258,6 +466,104 @@ func (c Config) Validate() error {
 			return errors.New("semantic.llm_model is required when semantic.llm_enabled=true")
 		}
 	}
+	if c.SSE.ThresholdBytes <= 0 {
+		return errors.New("sse.threshold_bytes must be > 0")
+	}
+	if c.SSE.MaxBufferBytes <= 0 {
+		return errors.New("sse.max_buffer_bytes must be > 0")
+	}
+	if c.SSE.QueueSize <= 0 {
+		return errors.New("sse.queue_size must be > 0")
+	}
+	if c.SSE.Workers <= 0 {
+		return errors.New("sse.workers must be > 0")
+	}
+	if c.SSE.AnalyzerTimeoutMS <= 0 {
+		return errors.New("sse.analyzer_timeout_ms must be > 0")
+	}
+	if c.SSE.FailStrategy != "" && c.SSE.FailStrategy != model.FailOpen && c.SSE.FailStrategy != model.FailClosed {
+		return fmt.Errorf("invalid sse.fail_strategy %q", c.SSE.FailStrategy)
+	}
+	if c.Enterprise.Enabled {
+		cpURL := strings.TrimSpace(c.Enterprise.ControlPlane.URL)
+		if cpURL == "" {
+			return errors.New("enterprise.control_plane.url is required when enterprise.enabled=true")
+		}
+		parsed, err := url.Parse(cpURL)
+		if err != nil || parsed.Host == "" {
+			return errors.New("enterprise.control_plane.url must be a valid websocket URL")
+		}
+		switch strings.ToLower(parsed.Scheme) {
+		case "ws", "wss":
+		default:
+			return errors.New("enterprise.control_plane.url must use ws or wss scheme")
+		}
+		if c.Enterprise.ControlPlane.ConnectTimeoutSeconds <= 0 {
+			return errors.New("enterprise.control_plane.connect_timeout_seconds must be > 0")
+		}
+		if c.Enterprise.ControlPlane.HeartbeatSeconds <= 0 {
+			return errors.New("enterprise.control_plane.heartbeat_seconds must be > 0")
+		}
+		if c.Enterprise.ControlPlane.ReconnectBaseMS <= 0 {
+			return errors.New("enterprise.control_plane.reconnect_base_ms must be > 0")
+		}
+		if c.Enterprise.ControlPlane.ReconnectMaxMS <= 0 {
+			return errors.New("enterprise.control_plane.reconnect_max_ms must be > 0")
+		}
+		if c.Enterprise.ControlPlane.ReconnectMaxMS < c.Enterprise.ControlPlane.ReconnectBaseMS {
+			return errors.New("enterprise.control_plane.reconnect_max_ms must be >= reconnect_base_ms")
+		}
+		if c.Enterprise.Tokens.AccessTTLHours <= 0 {
+			return errors.New("enterprise.tokens.access_ttl_hours must be > 0")
+		}
+		if c.Enterprise.Tokens.RefreshBeforeMins <= 0 {
+			return errors.New("enterprise.tokens.refresh_before_mins must be > 0")
+		}
+		if strings.TrimSpace(c.Enterprise.Tokens.RefreshTokenPath) == "" {
+			return errors.New("enterprise.tokens.refresh_token_path is required when enterprise.enabled=true")
+		}
+		if c.Enterprise.Policy.MaxClockSkewSec <= 0 {
+			return errors.New("enterprise.policy.max_clock_skew_sec must be > 0")
+		}
+		if strings.TrimSpace(c.Enterprise.Policy.PublicKeysPath) == "" {
+			return errors.New("enterprise.policy.public_keys_path is required when enterprise.enabled=true")
+		}
+		if strings.TrimSpace(c.Enterprise.Policy.StatePath) == "" {
+			return errors.New("enterprise.policy.state_path is required when enterprise.enabled=true")
+		}
+		if c.Enterprise.Assets.TTLHours <= 0 {
+			return errors.New("enterprise.assets.ttl_hours must be > 0")
+		}
+		if c.Enterprise.Outbox.MaxRecords <= 0 {
+			return errors.New("enterprise.outbox.max_records must be > 0")
+		}
+		if c.Enterprise.Outbox.MaxSizeMB <= 0 {
+			return errors.New("enterprise.outbox.max_size_mb must be > 0")
+		}
+		if strings.TrimSpace(c.Enterprise.Identity.DeviceIDPath) == "" {
+			return errors.New("enterprise.identity.device_id_path is required when enterprise.enabled=true")
+		}
+		if c.Enterprise.BYOCA.Enabled {
+			if strings.TrimSpace(c.Enterprise.BYOCA.TrustChainPath) == "" {
+				return errors.New("enterprise.byoca.trust_chain_path is required when enterprise.byoca.enabled=true")
+			}
+			mode := strings.ToLower(strings.TrimSpace(c.Enterprise.BYOCA.PrivateKeyMode))
+			switch mode {
+			case "kms", "hsm", "ephemeral":
+			default:
+				return errors.New("enterprise.byoca.private_key_mode must be one of kms/hsm/ephemeral")
+			}
+			if c.Enterprise.BYOCA.AllowLocalPrivateKeys {
+				return errors.New("enterprise.byoca.allow_local_private_keys must remain false")
+			}
+			if strings.TrimSpace(c.Enterprise.BYOCA.LocalPrivateKeyPath) != "" {
+				return errors.New("enterprise.byoca.local_private_key_path is not allowed")
+			}
+			if (mode == "kms" || mode == "hsm") && strings.TrimSpace(c.Enterprise.BYOCA.KMSSignEndpoint) == "" {
+				return errors.New("enterprise.byoca.kms_sign_endpoint is required for kms/hsm mode")
+			}
+		}
+	}
 	return nil
 }
 
@@ -285,6 +591,97 @@ func (c Config) ApprovalTimeout() time.Duration {
 	return time.Duration(c.Approval.TimeoutSeconds) * time.Second
 }
 
+func (c Config) SSEAnalyzerTimeout() time.Duration {
+	return time.Duration(c.SSE.AnalyzerTimeoutMS) * time.Millisecond
+}
+
+func (c Config) EnterpriseEnabled() bool {
+	return c.Enterprise.Enabled
+}
+
+func (c Config) EnterpriseConnectTimeout() time.Duration {
+	seconds := c.Enterprise.ControlPlane.ConnectTimeoutSeconds
+	if seconds <= 0 {
+		seconds = 5
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (c Config) EnterpriseHeartbeatInterval() time.Duration {
+	seconds := c.Enterprise.ControlPlane.HeartbeatSeconds
+	if seconds <= 0 {
+		seconds = 30
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (c Config) EnterpriseAccessTTL() time.Duration {
+	hours := c.Enterprise.Tokens.AccessTTLHours
+	if hours <= 0 {
+		hours = 24
+	}
+	return time.Duration(hours) * time.Hour
+}
+
+func (c Config) EnterpriseRefreshBefore() time.Duration {
+	mins := c.Enterprise.Tokens.RefreshBeforeMins
+	if mins <= 0 {
+		mins = 10
+	}
+	return time.Duration(mins) * time.Minute
+}
+
+func (c Config) EnterpriseAssetTTL() time.Duration {
+	hours := c.Enterprise.Assets.TTLHours
+	if hours <= 0 {
+		hours = 12
+	}
+	return time.Duration(hours) * time.Hour
+}
+
+func (c Config) EnterpriseOutboxMaxBytes() int64 {
+	maxMB := c.Enterprise.Outbox.MaxSizeMB
+	if maxMB <= 0 {
+		maxMB = 500
+	}
+	return maxMB * 1024 * 1024
+}
+
+func (c Config) EnterpriseClockSkew() time.Duration {
+	seconds := c.Enterprise.Policy.MaxClockSkewSec
+	if seconds <= 0 {
+		seconds = 30
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (c Config) ChannelFailStrategy(channel model.TrafficChannel) model.FailStrategy {
+	var strategy model.FailStrategy
+	switch channel {
+	case model.ChannelLHTTP:
+		strategy = c.Channels.LHTTP.FailStrategy
+	case model.ChannelCHTTPS:
+		strategy = c.Channels.CHTTPS.FailStrategy
+	default:
+		strategy = c.Channels.LIPC.FailStrategy
+	}
+	if strategy == "" {
+		return c.FailStrategy
+	}
+	return strategy
+}
+
+func (c Config) ChannelEnabled(channel model.TrafficChannel) bool {
+	switch channel {
+	case model.ChannelLHTTP:
+		return c.Channels.LHTTP.Enabled
+	case model.ChannelCHTTPS:
+		return c.Channels.CHTTPS.Enabled
+	default:
+		return c.Channels.LIPC.Enabled
+	}
+}
+
 func applyPathDefaults(cfg *Config, configPath string) {
 	base := filepath.Dir(configPath)
 	if !filepath.IsAbs(cfg.PolicyFile) {
@@ -295,5 +692,32 @@ func applyPathDefaults(cfg *Config, configPath string) {
 	}
 	if cfg.Pricing.File != "" && !filepath.IsAbs(cfg.Pricing.File) {
 		cfg.Pricing.File = filepath.Join(base, cfg.Pricing.File)
+	}
+	if cfg.Channels.CHTTPS.AllowlistYAML != "" && !filepath.IsAbs(cfg.Channels.CHTTPS.AllowlistYAML) {
+		cfg.Channels.CHTTPS.AllowlistYAML = filepath.Join(base, cfg.Channels.CHTTPS.AllowlistYAML)
+	}
+	if cfg.Channels.CHTTPS.CACertPath != "" && !filepath.IsAbs(cfg.Channels.CHTTPS.CACertPath) {
+		cfg.Channels.CHTTPS.CACertPath = filepath.Join(base, cfg.Channels.CHTTPS.CACertPath)
+	}
+	if cfg.Channels.CHTTPS.CAKeyPath != "" && !filepath.IsAbs(cfg.Channels.CHTTPS.CAKeyPath) {
+		cfg.Channels.CHTTPS.CAKeyPath = filepath.Join(base, cfg.Channels.CHTTPS.CAKeyPath)
+	}
+	if cfg.Enterprise.Tokens.RefreshTokenPath != "" && !filepath.IsAbs(cfg.Enterprise.Tokens.RefreshTokenPath) {
+		cfg.Enterprise.Tokens.RefreshTokenPath = filepath.Join(base, cfg.Enterprise.Tokens.RefreshTokenPath)
+	}
+	if cfg.Enterprise.Policy.PublicKeysPath != "" && !filepath.IsAbs(cfg.Enterprise.Policy.PublicKeysPath) {
+		cfg.Enterprise.Policy.PublicKeysPath = filepath.Join(base, cfg.Enterprise.Policy.PublicKeysPath)
+	}
+	if cfg.Enterprise.Policy.StatePath != "" && !filepath.IsAbs(cfg.Enterprise.Policy.StatePath) {
+		cfg.Enterprise.Policy.StatePath = filepath.Join(base, cfg.Enterprise.Policy.StatePath)
+	}
+	if cfg.Enterprise.Identity.DeviceIDPath != "" && !filepath.IsAbs(cfg.Enterprise.Identity.DeviceIDPath) {
+		cfg.Enterprise.Identity.DeviceIDPath = filepath.Join(base, cfg.Enterprise.Identity.DeviceIDPath)
+	}
+	if cfg.Enterprise.BYOCA.TrustChainPath != "" && !filepath.IsAbs(cfg.Enterprise.BYOCA.TrustChainPath) {
+		cfg.Enterprise.BYOCA.TrustChainPath = filepath.Join(base, cfg.Enterprise.BYOCA.TrustChainPath)
+	}
+	if cfg.Enterprise.BYOCA.LocalPrivateKeyPath != "" && !filepath.IsAbs(cfg.Enterprise.BYOCA.LocalPrivateKeyPath) {
+		cfg.Enterprise.BYOCA.LocalPrivateKeyPath = filepath.Join(base, cfg.Enterprise.BYOCA.LocalPrivateKeyPath)
 	}
 }

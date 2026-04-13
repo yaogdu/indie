@@ -55,8 +55,8 @@ func TestStrictModeBlocksDangerousCommand(t *testing.T) {
 	if msg == "" {
 		t.Fatalf("expected error response, got %#v", resp)
 	}
-	if !strings.Contains(msg, "SEC-001") {
-		t.Fatalf("expected SEC-001 in error message, got: %s", msg)
+	if !strings.Contains(msg, "SEC-001") && !strings.Contains(msg, "SEC-P0-RM-RF") {
+		t.Fatalf("expected SEC-001 or SEC-P0-RM-RF in error message, got: %s", msg)
 	}
 }
 
@@ -78,6 +78,36 @@ func TestObservationModePassesThrough(t *testing.T) {
 	})
 	if msg := rpcErrorMessage(resp); msg != "" {
 		t.Fatalf("observation mode should pass through request, got error: %s", msg)
+	}
+	method, _ := resp["method"].(string)
+	if method != "tools/call" {
+		t.Fatalf("expected echoed tools/call request, got %#v", resp)
+	}
+}
+
+func TestLIPCDisabledPassesThroughWithoutInterception(t *testing.T) {
+	root := repoRoot(t)
+	cfg := buildConfigYAML(configOptions{
+		mode:            "strict",
+		policyPath:      filepath.Join(root, "policy.default.yaml"),
+		pricingPath:     filepath.Join(root, "pricing.json"),
+		approvalTimeout: 1,
+		costEnabled:     false,
+		semanticEnabled: false,
+	}) + `
+channels:
+  l_ipc:
+    enabled: false
+    fail_strategy: fail_closed
+`
+	proc := startSidecar(t, cfg)
+	defer proc.Close(t)
+
+	resp := proc.callTool(t, "lipc-off-1", "lipc-off-s1", "shell_exec", map[string]any{
+		"cmd": "rm -rf /tmp/should-not-be-intercepted",
+	})
+	if msg := rpcErrorMessage(resp); msg != "" {
+		t.Fatalf("expected passthrough when l_ipc is disabled, got error: %s", msg)
 	}
 	method, _ := resp["method"].(string)
 	if method != "tools/call" {

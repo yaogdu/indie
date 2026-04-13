@@ -203,6 +203,39 @@ func (p *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 ------
 
+## 第九部分：M4 平滑生效模型（Nginx-style Graceful Reload）
+
+### 9.1 目标
+
+将“修改配置后必须手工重启”的模式升级为“平滑重载”：新配置先预热、再切流、失败可回滚。
+
+### 9.2 进程拓扑
+
+- `master`：管理配置版本、重载编排、健康检查、回滚策略。
+- `worker`：承载实际拦截与转发链路（L-HTTP / C-HTTPS / L-IPC 网关化通道）。
+
+### 9.3 重载状态机
+
+1. `VALIDATE`: 校验配置与证书可用性。
+2. `WARMUP`: 拉起新 worker，加载策略与缓存。
+3. `READY`: 新 worker 健康检查通过。
+4. `SWITCHOVER`: 切流到新 worker。
+5. `DRAIN_OLD`: 旧 worker 优雅退出（处理在途请求）。
+6. `DONE/ROLLBACK`: 成功收敛或自动回滚。
+
+### 9.4 适配边界
+
+- **可平滑：** L-HTTP/C-HTTPS listener 模式。
+- **受限：** 纯 stdio sidecar（`indie exec -- <child>`）天然绑定前台进程，不保证完全无感切换；需以 daemon 形态承载。
+
+### 9.5 验收标准
+
+- 重载期间请求无显著拒绝尖峰。
+- 重载失败自动回滚到旧 worker，并保留审计记录。
+- 重载事件可追溯（配置版本、操作者、切换耗时、失败原因）。
+
+------
+
 ## 💡 给 Gemini 的“终极 Prompt”
 
 > “你现在是一名精通 Go 语言和网络协议的系统架构师。请根据上述《indie 技术规格书》，重点实现 **v3 反向代理混淆引擎**。

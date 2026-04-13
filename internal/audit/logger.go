@@ -21,15 +21,19 @@ import (
 )
 
 type Logger struct {
-	db           *sql.DB
-	sqlitePath   string
-	retention    time.Duration
-	maxSizeBytes int64
+	db             *sql.DB
+	sqlitePath     string
+	retention      time.Duration
+	maxSizeBytes   int64
+	mappingMaxRows int
 
 	ch       chan model.AuditEvent
 	stopCh   chan struct{}
 	wg       sync.WaitGroup
 	lastHash string
+
+	hookMu     sync.RWMutex
+	insertHook func(model.AuditEvent)
 }
 
 type VerifyResult struct {
@@ -39,6 +43,14 @@ type VerifyResult struct {
 	AnchorID   int64 `json:"anchor_id"`
 	LastID     int64 `json:"last_id"`
 	BrokenID   int64 `json:"broken_id,omitempty"`
+}
+
+type SymbolMapStats struct {
+	RowCount      int64  `json:"row_count"`
+	MaxRows       int    `json:"max_rows"`
+	RetentionDays int    `json:"retention_days"`
+	OldestUpdated string `json:"oldest_updated,omitempty"`
+	NewestUpdated string `json:"newest_updated,omitempty"`
 }
 
 func NewLogger(sqlitePath string, buffer int, retentionDays int, maxSizeGB int64) (*Logger, error) {
@@ -70,13 +82,14 @@ func NewLogger(sqlitePath string, buffer int, retentionDays int, maxSizeGB int64
 	}
 
 	l := &Logger{
-		db:           db,
-		sqlitePath:   sqlitePath,
-		retention:    time.Duration(retentionDays) * 24 * time.Hour,
-		maxSizeBytes: maxSizeGB * 1024 * 1024 * 1024,
-		ch:           make(chan model.AuditEvent, buffer),
-		stopCh:       make(chan struct{}),
-		lastHash:     lastHash,
+		db:             db,
+		sqlitePath:     sqlitePath,
+		retention:      time.Duration(retentionDays) * 24 * time.Hour,
+		maxSizeBytes:   maxSizeGB * 1024 * 1024 * 1024,
+		mappingMaxRows: deriveMappingRowCap(maxSizeGB),
+		ch:             make(chan model.AuditEvent, buffer),
+		stopCh:         make(chan struct{}),
+		lastHash:       lastHash,
 	}
 	l.wg.Add(2)
 	go l.writerLoop()
@@ -107,6 +120,12 @@ func (l *Logger) Log(event model.AuditEvent) {
 	}
 }
 
+func (l *Logger) SetInsertHook(hook func(model.AuditEvent)) {
+	l.hookMu.Lock()
+	l.insertHook = hook
+	l.hookMu.Unlock()
+}
+
 func (l *Logger) Ping(ctx context.Context) error {
 	return l.db.PingContext(ctx)
 }
@@ -116,9 +135,9 @@ func (l *Logger) ListRecent(limit int) ([]model.AuditEvent, error) {
 		limit = 100
 	}
 	rows, err := l.db.Query(`
-SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
 FROM (
-  SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+  SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
   FROM audit_events
   ORDER BY id DESC
   LIMIT ?
@@ -133,12 +152,39 @@ ORDER BY id ASC`, limit)
 	for rows.Next() {
 		var ts int64
 		var decision string
+		var channel string
+		var direction string
+		var identityJSON string
+		var mappingRefs string
 		var e model.AuditEvent
-		if err := rows.Scan(&e.RecordID, &ts, &e.RequestID, &e.SessionID, &e.Method, &e.ToolName, &decision, &e.Reason, &e.LatencyMs, &e.PrevHash, &e.EventHash); err != nil {
+		if err := rows.Scan(
+			&e.RecordID,
+			&ts,
+			&e.RequestID,
+			&e.SessionID,
+			&e.Subject,
+			&identityJSON,
+			&e.Method,
+			&e.ToolName,
+			&channel,
+			&direction,
+			&decision,
+			&e.Reason,
+			&e.LatencyMs,
+			&e.MaskStatus,
+			&e.UnmaskStatus,
+			&mappingRefs,
+			&e.PrevHash,
+			&e.EventHash,
+		); err != nil {
 			return nil, err
 		}
 		e.Timestamp = time.Unix(ts, 0)
 		e.Decision = model.Decision(decision)
+		e.Channel = model.TrafficChannel(channel)
+		e.Direction = model.TrafficDirection(direction)
+		e.Identity = decodeIdentity(identityJSON)
+		e.MappingRefs = decodeMappingRefs(mappingRefs)
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -149,7 +195,7 @@ func (l *Logger) ExportNDJSON(w io.Writer, limit int) error {
 		limit = 10000
 	}
 	rows, err := l.db.Query(`
-SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
 FROM audit_events
 ORDER BY id DESC
 LIMIT ?`, limit)
@@ -162,17 +208,67 @@ LIMIT ?`, limit)
 	for rows.Next() {
 		var ts int64
 		var decision string
+		var channel string
+		var direction string
+		var identityJSON string
+		var mappingRefs string
 		var e model.AuditEvent
-		if err := rows.Scan(&e.RecordID, &ts, &e.RequestID, &e.SessionID, &e.Method, &e.ToolName, &decision, &e.Reason, &e.LatencyMs, &e.PrevHash, &e.EventHash); err != nil {
+		if err := rows.Scan(
+			&e.RecordID,
+			&ts,
+			&e.RequestID,
+			&e.SessionID,
+			&e.Subject,
+			&identityJSON,
+			&e.Method,
+			&e.ToolName,
+			&channel,
+			&direction,
+			&decision,
+			&e.Reason,
+			&e.LatencyMs,
+			&e.MaskStatus,
+			&e.UnmaskStatus,
+			&mappingRefs,
+			&e.PrevHash,
+			&e.EventHash,
+		); err != nil {
 			return err
 		}
 		e.Timestamp = time.Unix(ts, 0)
 		e.Decision = model.Decision(decision)
+		e.Channel = model.TrafficChannel(channel)
+		e.Direction = model.TrafficDirection(direction)
+		e.Identity = decodeIdentity(identityJSON)
+		e.MappingRefs = decodeMappingRefs(mappingRefs)
 		if err := enc.Encode(e); err != nil {
 			return err
 		}
 	}
 	return rows.Err()
+}
+
+func (l *Logger) GetSymbolMapStats() (SymbolMapStats, error) {
+	var rows int64
+	var minUpdated int64
+	var maxUpdated int64
+	if err := l.db.QueryRow(`
+SELECT COUNT(1), COALESCE(MIN(updated_unix), 0), COALESCE(MAX(updated_unix), 0)
+FROM symbol_maps`).Scan(&rows, &minUpdated, &maxUpdated); err != nil {
+		return SymbolMapStats{}, err
+	}
+	stats := SymbolMapStats{
+		RowCount:      rows,
+		MaxRows:       l.mappingMaxRows,
+		RetentionDays: int(l.retention.Hours() / 24),
+	}
+	if minUpdated > 0 {
+		stats.OldestUpdated = time.Unix(minUpdated, 0).UTC().Format(time.RFC3339)
+	}
+	if maxUpdated > 0 {
+		stats.NewestUpdated = time.Unix(maxUpdated, 0).UTC().Format(time.RFC3339)
+	}
+	return stats, nil
 }
 
 func (l *Logger) VerifyChain(limit int) (VerifyResult, error) {
@@ -181,9 +277,9 @@ func (l *Logger) VerifyChain(limit int) (VerifyResult, error) {
 	}
 
 	rows, err := l.db.Query(`
-SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
 FROM (
-  SELECT id, ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
+  SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
   FROM audit_events
   ORDER BY id DESC
   LIMIT ?
@@ -203,12 +299,39 @@ ORDER BY id ASC`, limit)
 	for rows.Next() {
 		var ts int64
 		var decision string
+		var channel string
+		var direction string
+		var identityJSON string
+		var mappingRefs string
 		var e model.AuditEvent
-		if err := rows.Scan(&e.RecordID, &ts, &e.RequestID, &e.SessionID, &e.Method, &e.ToolName, &decision, &e.Reason, &e.LatencyMs, &e.PrevHash, &e.EventHash); err != nil {
+		if err := rows.Scan(
+			&e.RecordID,
+			&ts,
+			&e.RequestID,
+			&e.SessionID,
+			&e.Subject,
+			&identityJSON,
+			&e.Method,
+			&e.ToolName,
+			&channel,
+			&direction,
+			&decision,
+			&e.Reason,
+			&e.LatencyMs,
+			&e.MaskStatus,
+			&e.UnmaskStatus,
+			&mappingRefs,
+			&e.PrevHash,
+			&e.EventHash,
+		); err != nil {
 			return VerifyResult{}, err
 		}
 		e.Timestamp = time.Unix(ts, 0)
 		e.Decision = model.Decision(decision)
+		e.Channel = model.TrafficChannel(channel)
+		e.Direction = model.TrafficDirection(direction)
+		e.Identity = decodeIdentity(identityJSON)
+		e.MappingRefs = decodeMappingRefs(mappingRefs)
 		result.LastID = e.RecordID
 
 		if e.EventHash == "" {
@@ -246,19 +369,38 @@ func initSchema(db *sql.DB) error {
 		`PRAGMA journal_mode=WAL;`,
 		`PRAGMA synchronous=NORMAL;`,
 		`CREATE TABLE IF NOT EXISTS audit_events (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			ts_unix INTEGER NOT NULL,
-			request_id TEXT NOT NULL,
-			session_id TEXT NOT NULL,
-			method TEXT NOT NULL,
-			tool_name TEXT NOT NULL,
-			decision TEXT NOT NULL,
-			reason TEXT NOT NULL,
-			latency_ms INTEGER NOT NULL,
-			prev_hash TEXT NOT NULL DEFAULT '',
-			event_hash TEXT NOT NULL DEFAULT ''
-		);`,
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				ts_unix INTEGER NOT NULL,
+				request_id TEXT NOT NULL,
+				session_id TEXT NOT NULL,
+				subject TEXT NOT NULL DEFAULT '',
+				identity_json TEXT NOT NULL DEFAULT '',
+				method TEXT NOT NULL,
+				tool_name TEXT NOT NULL,
+				channel TEXT NOT NULL DEFAULT '',
+				direction TEXT NOT NULL DEFAULT '',
+				decision TEXT NOT NULL,
+				reason TEXT NOT NULL,
+				latency_ms INTEGER NOT NULL,
+				mask_status TEXT NOT NULL DEFAULT '',
+				unmask_status TEXT NOT NULL DEFAULT '',
+				mapping_refs TEXT NOT NULL DEFAULT '',
+				prev_hash TEXT NOT NULL DEFAULT '',
+				event_hash TEXT NOT NULL DEFAULT ''
+			);`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts_unix);`,
+		`CREATE TABLE IF NOT EXISTS symbol_maps (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				session_id TEXT NOT NULL,
+				scope_id TEXT NOT NULL,
+				raw_symbol TEXT NOT NULL,
+				obfuscated_symbol TEXT NOT NULL,
+				created_unix INTEGER NOT NULL,
+				updated_unix INTEGER NOT NULL,
+				UNIQUE(session_id, scope_id, raw_symbol),
+				UNIQUE(session_id, scope_id, obfuscated_symbol)
+			);`,
+		`CREATE INDEX IF NOT EXISTS idx_symbol_maps_updated ON symbol_maps(updated_unix DESC);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -269,6 +411,13 @@ func initSchema(db *sql.DB) error {
 	alter := []string{
 		`ALTER TABLE audit_events ADD COLUMN prev_hash TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE audit_events ADD COLUMN event_hash TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN channel TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN direction TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN mask_status TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN unmask_status TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN mapping_refs TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN subject TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN identity_json TEXT NOT NULL DEFAULT '';`,
 	}
 	for _, stmt := range alter {
 		if _, err := db.Exec(stmt); err != nil && !isDuplicateColumnError(err) {
@@ -311,21 +460,34 @@ func (l *Logger) insert(e model.AuditEvent) error {
 
 	_, err := l.db.Exec(`
 INSERT INTO audit_events (
-	ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, prev_hash, event_hash
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.Timestamp.Unix(),
 		e.RequestID,
 		e.SessionID,
+		e.Subject,
+		encodeIdentity(e.Identity),
 		e.Method,
 		e.ToolName,
+		string(e.Channel),
+		string(e.Direction),
 		string(e.Decision),
 		e.Reason,
 		e.LatencyMs,
+		e.MaskStatus,
+		e.UnmaskStatus,
+		encodeMappingRefs(e.MappingRefs),
 		e.PrevHash,
 		e.EventHash,
 	)
 	if err == nil {
 		l.lastHash = e.EventHash
+		l.hookMu.RLock()
+		hook := l.insertHook
+		l.hookMu.RUnlock()
+		if hook != nil {
+			hook(e)
+		}
 	}
 	return err
 }
@@ -346,11 +508,19 @@ func (l *Logger) pruneLoop() {
 }
 
 func (l *Logger) prune() error {
+	cutoff := int64(0)
 	if l.retention > 0 {
-		cutoff := time.Now().Add(-l.retention).Unix()
+		cutoff = time.Now().Add(-l.retention).Unix()
 		if _, err := l.db.Exec(`DELETE FROM audit_events WHERE ts_unix < ?`, cutoff); err != nil {
 			return err
 		}
+		if _, err := l.db.Exec(`DELETE FROM symbol_maps WHERE updated_unix < ?`, cutoff); err != nil {
+			return err
+		}
+	}
+
+	if err := l.pruneSymbolMapRowCap(); err != nil {
+		return err
 	}
 
 	if l.maxSizeBytes <= 0 {
@@ -361,10 +531,20 @@ func (l *Logger) prune() error {
 		return err
 	}
 	for stat.Size() > l.maxSizeBytes {
-		if _, err := l.db.Exec(`DELETE FROM audit_events WHERE id IN (
+		deletedRows := int64(0)
+		if res, err := l.db.Exec(`DELETE FROM audit_events WHERE id IN (
 			SELECT id FROM audit_events ORDER BY id ASC LIMIT 1000
 		)`); err != nil {
 			return err
+		} else if n, err := res.RowsAffected(); err == nil {
+			deletedRows += n
+		}
+		if res, err := l.db.Exec(`DELETE FROM symbol_maps WHERE id IN (
+			SELECT id FROM symbol_maps ORDER BY updated_unix ASC, id ASC LIMIT 1000
+		)`); err != nil {
+			return err
+		} else if n, err := res.RowsAffected(); err == nil {
+			deletedRows += n
 		}
 		if _, err := l.db.Exec(`VACUUM`); err != nil {
 			return err
@@ -373,8 +553,47 @@ func (l *Logger) prune() error {
 		if err != nil {
 			return err
 		}
+		if deletedRows == 0 {
+			break
+		}
+	}
+	if cutoff > 0 {
+		// Best effort compaction for retention-based deletes.
+		_, _ = l.db.Exec(`VACUUM`)
 	}
 	return nil
+}
+
+func (l *Logger) pruneSymbolMapRowCap() error {
+	if l.mappingMaxRows <= 0 {
+		return nil
+	}
+	var rows int
+	if err := l.db.QueryRow(`SELECT COUNT(1) FROM symbol_maps`).Scan(&rows); err != nil {
+		return err
+	}
+	if rows <= l.mappingMaxRows {
+		return nil
+	}
+	toDelete := rows - l.mappingMaxRows
+	_, err := l.db.Exec(`DELETE FROM symbol_maps WHERE id IN (
+		SELECT id FROM symbol_maps ORDER BY updated_unix ASC, id ASC LIMIT ?
+	)`, toDelete)
+	return err
+}
+
+func deriveMappingRowCap(maxSizeGB int64) int {
+	if maxSizeGB <= 0 {
+		return 200000
+	}
+	if maxSizeGB > 1_000_000 {
+		maxSizeGB = 1_000_000
+	}
+	capRows := int(maxSizeGB * 50000)
+	if capRows < 5000 {
+		capRows = 5000
+	}
+	return capRows
 }
 
 func loadLastHash(db *sql.DB) (string, error) {
@@ -401,25 +620,85 @@ func isDuplicateColumnError(err error) bool {
 	return strings.Contains(msg, "duplicate column name")
 }
 
+func encodeMappingRefs(refs []string) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(refs)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func decodeMappingRefs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var refs []string
+	if err := json.Unmarshal([]byte(raw), &refs); err == nil {
+		return refs
+	}
+	return nil
+}
+
+func encodeIdentity(identity map[string]string) string {
+	if len(identity) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(identity)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func decodeIdentity(raw string) map[string]string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var identity map[string]string
+	if err := json.Unmarshal([]byte(raw), &identity); err == nil {
+		return identity
+	}
+	return nil
+}
+
 func hashEventPayload(prevHash string, e model.AuditEvent) string {
 	body, _ := json.Marshal(struct {
-		TSUnix    int64  `json:"ts_unix"`
-		RequestID string `json:"request_id"`
-		SessionID string `json:"session_id"`
-		Method    string `json:"method"`
-		ToolName  string `json:"tool_name"`
-		Decision  string `json:"decision"`
-		Reason    string `json:"reason"`
-		LatencyMs int64  `json:"latency_ms"`
+		TSUnix       int64  `json:"ts_unix"`
+		RequestID    string `json:"request_id"`
+		SessionID    string `json:"session_id"`
+		Subject      string `json:"subject"`
+		Identity     string `json:"identity"`
+		Method       string `json:"method"`
+		ToolName     string `json:"tool_name"`
+		Channel      string `json:"channel"`
+		Direction    string `json:"direction"`
+		Decision     string `json:"decision"`
+		Reason       string `json:"reason"`
+		LatencyMs    int64  `json:"latency_ms"`
+		MaskStatus   string `json:"mask_status"`
+		UnmaskStatus string `json:"unmask_status"`
+		MappingRefs  string `json:"mapping_refs"`
 	}{
-		TSUnix:    e.Timestamp.Unix(),
-		RequestID: e.RequestID,
-		SessionID: e.SessionID,
-		Method:    e.Method,
-		ToolName:  e.ToolName,
-		Decision:  string(e.Decision),
-		Reason:    e.Reason,
-		LatencyMs: e.LatencyMs,
+		TSUnix:       e.Timestamp.Unix(),
+		RequestID:    e.RequestID,
+		SessionID:    e.SessionID,
+		Subject:      e.Subject,
+		Identity:     encodeIdentity(e.Identity),
+		Method:       e.Method,
+		ToolName:     e.ToolName,
+		Channel:      string(e.Channel),
+		Direction:    string(e.Direction),
+		Decision:     string(e.Decision),
+		Reason:       e.Reason,
+		LatencyMs:    e.LatencyMs,
+		MaskStatus:   e.MaskStatus,
+		UnmaskStatus: e.UnmaskStatus,
+		MappingRefs:  encodeMappingRefs(e.MappingRefs),
 	})
 	sum := sha256.Sum256(append([]byte(prevHash), body...))
 	return hex.EncodeToString(sum[:])

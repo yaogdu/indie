@@ -170,6 +170,45 @@ func (e *Engine) IsBlocked(sessionID string) (bool, string) {
 	return true, info.reason
 }
 
+func (e *Engine) BlockSession(sessionID, reason, requestID, toolName string, score int) {
+	sessionID = normalizeSessionID(sessionID)
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "semantic block"
+	}
+	if score <= 0 {
+		score = 1
+	}
+	now := time.Now()
+
+	alert := Alert{
+		Timestamp: now,
+		SessionID: sessionID,
+		RequestID: requestID,
+		ToolName:  toolName,
+		Reason:    reason,
+		Score:     score,
+	}
+
+	e.mu.Lock()
+	e.blocked[sessionID] = blockedState{
+		reason:  reason,
+		at:      now,
+		score:   score,
+		tool:    toolName,
+		request: requestID,
+	}
+	e.alerts = append(e.alerts, alert)
+	if len(e.alerts) > 500 {
+		e.alerts = append([]Alert(nil), e.alerts[len(e.alerts)-500:]...)
+	}
+	e.mu.Unlock()
+
+	if e.onBlock != nil {
+		go e.onBlock(alert)
+	}
+}
+
 func (e *Engine) Snapshot() Snapshot {
 	e.mu.RLock()
 	defer e.mu.RUnlock()

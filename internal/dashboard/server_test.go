@@ -1,7 +1,9 @@
 package dashboard
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -67,6 +69,30 @@ func TestWithAuthAcceptsCookieOnAPI(t *testing.T) {
 	}
 }
 
+func TestHandleAuthLoginSetsCookie(t *testing.T) {
+	s := &Server{accessToken: "secret-token"}
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"token":"secret-token"}`))
+	rr := httptest.NewRecorder()
+	s.handleAuthLogin(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Header().Get("Set-Cookie"), authCookieName+"=") {
+		t.Fatalf("expected auth cookie to be set")
+	}
+}
+
+func TestHandleAuthLoginRejectsBadToken(t *testing.T) {
+	s := &Server{accessToken: "secret-token"}
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewBufferString(`{"token":"wrong"}`))
+	rr := httptest.NewRecorder()
+	s.handleAuthLogin(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+}
+
 func TestHandleUISchema(t *testing.T) {
 	s := &Server{}
 	req := httptest.NewRequest(http.MethodGet, "/api/ui/schema", nil)
@@ -93,6 +119,175 @@ func TestHandleUISchema(t *testing.T) {
 	}
 	if endpoints["export_approvals_history"] != "/api/approvals/history/export?limit=50000" {
 		t.Fatalf("expected export_approvals_history endpoint in schema, got %v", endpoints["export_approvals_history"])
+	}
+	if endpoints["settings"] != "/api/settings" {
+		t.Fatalf("expected settings endpoint in schema, got %v", endpoints["settings"])
+	}
+	if endpoints["system"] != "/api/system" {
+		t.Fatalf("expected system endpoint in schema, got %v", endpoints["system"])
+	}
+	if endpoints["restart_service"] != "/api/restart" {
+		t.Fatalf("expected restart_service endpoint in schema, got %v", endpoints["restart_service"])
+	}
+}
+
+func TestHandleSettingsUsesProvider(t *testing.T) {
+	s := &Server{}
+	s.SetSettingsProvider(func() map[string]any {
+		return map[string]any{
+			"mode": "strict",
+		}
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	rr := httptest.NewRecorder()
+	s.handleSettings(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if body["mode"] != "strict" {
+		t.Fatalf("expected provider setting mode=strict, got %v", body["mode"])
+	}
+}
+
+func TestHandleSystemUsesProvider(t *testing.T) {
+	s := &Server{}
+	s.SetSystemProvider(func() map[string]any {
+		return map[string]any{
+			"pricing": map[string]any{"remote_enabled": true},
+		}
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/system", nil)
+	rr := httptest.NewRecorder()
+	s.handleSystem(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	pricing, ok := body["pricing"].(map[string]any)
+	if !ok || pricing["remote_enabled"] != true {
+		t.Fatalf("expected pricing.remote_enabled=true, got %#v", body)
+	}
+}
+
+func TestHandleSettingsPostUsesUpdater(t *testing.T) {
+	s := &Server{}
+	s.SetSettingsUpdater(func(changes map[string]any) (map[string]any, error) {
+		if got := changes["mode"]; got != "observation" {
+			t.Fatalf("expected mode=observation, got %v", got)
+		}
+		return map[string]any{
+			"ok":             true,
+			"changed_fields": []string{"mode"},
+		}, nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/settings", bytes.NewBufferString(`{"changes":{"mode":"observation"}}`))
+	rr := httptest.NewRecorder()
+	s.handleSettings(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if ok, _ := body["ok"].(bool); !ok {
+		t.Fatalf("expected ok=true, got %v", body["ok"])
+	}
+}
+
+func TestHandleSettingsPostUpdaterBadRequest(t *testing.T) {
+	s := &Server{}
+	s.SetSettingsUpdater(func(map[string]any) (map[string]any, error) {
+		return nil, fmt.Errorf("%w: invalid field", ErrBadSettingsRequest)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/settings", bytes.NewBufferString(`{"changes":{"mode":"bad"}}`))
+	rr := httptest.NewRecorder()
+	s.handleSettings(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleSettingsPostRequiresUpdater(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodPost, "/api/settings", bytes.NewBufferString(`{"changes":{"mode":"strict"}}`))
+	rr := httptest.NewRecorder()
+	s.handleSettings(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleRestartRequiresHook(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodPost, "/api/restart", bytes.NewBufferString(`{"reason":"test"}`))
+	rr := httptest.NewRecorder()
+	s.handleRestart(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleRestartInvokesHook(t *testing.T) {
+	s := &Server{}
+	called := false
+	gotReason := ""
+	s.SetRestartHook(func(reason string) error {
+		called = true
+		gotReason = reason
+		return nil
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/restart", bytes.NewBufferString(`{"reason":"manual-test"}`))
+	rr := httptest.NewRecorder()
+	s.handleRestart(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if !called {
+		t.Fatalf("expected restart hook to be called")
+	}
+	if gotReason != "manual-test" {
+		t.Fatalf("expected reason manual-test, got %q", gotReason)
+	}
+}
+
+func TestUISchemaAuditColumnsIncludeChannelAndMaskStatus(t *testing.T) {
+	schema := defaultUISchema()
+	var audits uiTable
+	found := false
+	for _, table := range schema.Tables {
+		if table.ID == "audits" {
+			audits = table
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("audits table not found in UI schema")
+	}
+	required := map[string]bool{
+		"channel":       false,
+		"direction":     false,
+		"mask_status":   false,
+		"unmask_status": false,
+	}
+	for _, col := range audits.Columns {
+		if _, ok := required[col.Key]; ok {
+			required[col.Key] = true
+		}
+	}
+	for key, ok := range required {
+		if !ok {
+			t.Fatalf("expected audits schema to contain column %s", key)
+		}
 	}
 }
 

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -21,6 +23,152 @@ func TestValidateApprovalTimeoutNegativeRejected(t *testing.T) {
 		t.Fatalf("expected timeout_seconds=-1 to be rejected")
 	}
 	if !strings.Contains(err.Error(), ">= 0") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestDefaultChannelFlags(t *testing.T) {
+	cfg := Default()
+	if !cfg.ChannelEnabled("L-IPC") {
+		t.Fatalf("expected L-IPC channel to be enabled by default")
+	}
+	if cfg.ChannelEnabled("L-HTTP") {
+		t.Fatalf("expected L-HTTP channel to be disabled by default")
+	}
+	if cfg.ChannelEnabled("C-HTTPS") {
+		t.Fatalf("expected C-HTTPS channel to be disabled by default")
+	}
+}
+
+func TestChannelFailStrategyFallbackToGlobal(t *testing.T) {
+	cfg := Default()
+	cfg.FailStrategy = "fail_open"
+	cfg.Channels.LHTTP.FailStrategy = ""
+	if got := cfg.ChannelFailStrategy("L-HTTP"); got != "fail_open" {
+		t.Fatalf("expected fallback fail strategy fail_open, got %q", got)
+	}
+}
+
+func TestChannelFailStrategyValidation(t *testing.T) {
+	cfg := Default()
+	cfg.Channels.LHTTP.FailStrategy = "invalid"
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected invalid channel fail strategy to fail validation")
+	}
+	if !strings.Contains(err.Error(), "channels.l_http.fail_strategy") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestCHTTPSCAValidationWhenEnabled(t *testing.T) {
+	cfg := Default()
+	cfg.Channels.CHTTPS.Enabled = true
+	cfg.Channels.CHTTPS.CACertPath = ""
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected c_https enabled without ca_cert_path to fail")
+	}
+	if !strings.Contains(err.Error(), "channels.c_https.ca_cert_path") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cfg = Default()
+	cfg.Channels.CHTTPS.Enabled = true
+	cfg.Channels.CHTTPS.CAKeyPath = ""
+	err = cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected c_https enabled without ca_key_path to fail")
+	}
+	if !strings.Contains(err.Error(), "channels.c_https.ca_key_path") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestChannelMaxBodyValidationWhenEnabled(t *testing.T) {
+	cfg := Default()
+	cfg.Channels.LHTTP.Enabled = true
+	cfg.Channels.LHTTP.MaxBodyBytes = 0
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected l_http enabled without max_body_bytes to fail")
+	}
+	if !strings.Contains(err.Error(), "channels.l_http.max_body_bytes") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestMITMFlagOnlySupportedForCHTTPS(t *testing.T) {
+	cfg := Default()
+	cfg.Channels.LHTTP.MITMEnabled = true
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected l_http.mitm_enabled to fail validation")
+	}
+	if !strings.Contains(err.Error(), "channels.l_http.mitm_enabled") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestEnterpriseValidationRequiresControlPlaneURL(t *testing.T) {
+	cfg := Default()
+	cfg.Enterprise.Enabled = true
+	cfg.Enterprise.ControlPlane.URL = ""
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected enterprise enabled without control plane URL to fail validation")
+	}
+	if !strings.Contains(err.Error(), "enterprise.control_plane.url") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestApplyPathDefaultsEnterprisePaths(t *testing.T) {
+	cfg := Default()
+	cfg.Enterprise.Tokens.RefreshTokenPath = "./token.txt"
+	cfg.Enterprise.Policy.PublicKeysPath = "./keys.json"
+	cfg.Enterprise.Policy.StatePath = "./state.json"
+	cfg.Enterprise.Identity.DeviceIDPath = "./device.id"
+	cfg.Enterprise.BYOCA.TrustChainPath = "./chain.pem"
+
+	baseDir := t.TempDir()
+	configPath := filepath.Join(baseDir, "indie.yaml")
+	if err := os.WriteFile(configPath, []byte("mode: strict\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	applyPathDefaults(&cfg, configPath)
+	if !strings.HasPrefix(cfg.Enterprise.Tokens.RefreshTokenPath, baseDir) {
+		t.Fatalf("expected refresh token path to be rebased, got %s", cfg.Enterprise.Tokens.RefreshTokenPath)
+	}
+	if !strings.HasPrefix(cfg.Enterprise.Policy.PublicKeysPath, baseDir) {
+		t.Fatalf("expected public keys path to be rebased, got %s", cfg.Enterprise.Policy.PublicKeysPath)
+	}
+	if !strings.HasPrefix(cfg.Enterprise.Policy.StatePath, baseDir) {
+		t.Fatalf("expected policy state path to be rebased, got %s", cfg.Enterprise.Policy.StatePath)
+	}
+	if !strings.HasPrefix(cfg.Enterprise.Identity.DeviceIDPath, baseDir) {
+		t.Fatalf("expected device id path to be rebased, got %s", cfg.Enterprise.Identity.DeviceIDPath)
+	}
+	if !strings.HasPrefix(cfg.Enterprise.BYOCA.TrustChainPath, baseDir) {
+		t.Fatalf("expected byoca trust chain path to be rebased, got %s", cfg.Enterprise.BYOCA.TrustChainPath)
+	}
+}
+
+func TestEnterpriseBYOCAValidationRejectsLocalPrivateKeyPersistence(t *testing.T) {
+	cfg := Default()
+	cfg.Enterprise.Enabled = true
+	cfg.Enterprise.ControlPlane.URL = "wss://control.example.com/ws"
+	cfg.Enterprise.BYOCA.Enabled = true
+	cfg.Enterprise.BYOCA.TrustChainPath = "./chain.pem"
+	cfg.Enterprise.BYOCA.PrivateKeyMode = "kms"
+	cfg.Enterprise.BYOCA.KMSSignEndpoint = "https://kms.example.com/sign"
+	cfg.Enterprise.BYOCA.AllowLocalPrivateKeys = true
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected byoca local private key setting to fail validation")
+	}
+	if !strings.Contains(err.Error(), "allow_local_private_keys") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

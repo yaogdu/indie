@@ -13,6 +13,21 @@ const (
 	Approve Decision = "APPROVE"
 )
 
+type TrafficChannel string
+
+const (
+	ChannelLIPC   TrafficChannel = "L-IPC"
+	ChannelLHTTP  TrafficChannel = "L-HTTP"
+	ChannelCHTTPS TrafficChannel = "C-HTTPS"
+)
+
+type TrafficDirection string
+
+const (
+	DirectionRequest  TrafficDirection = "REQUEST"
+	DirectionResponse TrafficDirection = "RESPONSE"
+)
+
 type FailStrategy string
 
 const (
@@ -21,14 +36,46 @@ const (
 )
 
 type ToolCall struct {
-	RequestID string
-	SessionID string
-	Method    string
-	ToolName  string
-	Resource  string
-	Params    json.RawMessage
-	Arguments json.RawMessage
-	Received  time.Time
+	RequestID     string
+	SessionID     string
+	Subject       string
+	Identity      map[string]string
+	Method        string
+	ToolName      string
+	Resource      string
+	Params        json.RawMessage
+	Arguments     json.RawMessage
+	Received      time.Time
+	Channel       TrafficChannel
+	Direction     TrafficDirection
+	RiskSignature string
+}
+
+type NormalizedRequest struct {
+	RequestID     string           `json:"request_id"`
+	SessionID     string           `json:"session_id"`
+	Subject       string           `json:"subject,omitempty"`
+	Resource      string           `json:"resource"`
+	Action        string           `json:"action"`
+	Channel       TrafficChannel   `json:"channel"`
+	Direction     TrafficDirection `json:"direction"`
+	ToolName      string           `json:"tool_name,omitempty"`
+	Method        string           `json:"method,omitempty"`
+	Arguments     json.RawMessage  `json:"arguments,omitempty"`
+	Params        json.RawMessage  `json:"params,omitempty"`
+	RiskSignature string           `json:"risk_signature,omitempty"`
+	ReceivedAt    time.Time        `json:"received_at"`
+}
+
+type NormalizedResponse struct {
+	RequestID  string           `json:"request_id"`
+	SessionID  string           `json:"session_id"`
+	Channel    TrafficChannel   `json:"channel"`
+	Direction  TrafficDirection `json:"direction"`
+	Decision   Decision         `json:"decision"`
+	Reason     string           `json:"reason,omitempty"`
+	LatencyMS  int64            `json:"latency_ms,omitempty"`
+	OccurredAt time.Time        `json:"occurred_at"`
 }
 
 type SessionContext struct {
@@ -41,17 +88,24 @@ type SessionContext struct {
 }
 
 type AuditEvent struct {
-	Timestamp time.Time `json:"timestamp"`
-	RecordID  int64     `json:"record_id,omitempty"`
-	RequestID string    `json:"request_id"`
-	SessionID string    `json:"session_id"`
-	Method    string    `json:"method"`
-	ToolName  string    `json:"tool_name"`
-	Decision  Decision  `json:"decision"`
-	Reason    string    `json:"reason"`
-	LatencyMs int64     `json:"latency_ms"`
-	PrevHash  string    `json:"prev_hash,omitempty"`
-	EventHash string    `json:"event_hash,omitempty"`
+	Timestamp    time.Time         `json:"timestamp"`
+	RecordID     int64             `json:"record_id,omitempty"`
+	RequestID    string            `json:"request_id"`
+	SessionID    string            `json:"session_id"`
+	Subject      string            `json:"subject,omitempty"`
+	Identity     map[string]string `json:"identity,omitempty"`
+	Method       string            `json:"method"`
+	ToolName     string            `json:"tool_name"`
+	Channel      TrafficChannel    `json:"channel,omitempty"`
+	Direction    TrafficDirection  `json:"direction,omitempty"`
+	Decision     Decision          `json:"decision"`
+	Reason       string            `json:"reason"`
+	LatencyMs    int64             `json:"latency_ms"`
+	MaskStatus   string            `json:"mask_status,omitempty"`
+	UnmaskStatus string            `json:"unmask_status,omitempty"`
+	MappingRefs  []string          `json:"mapping_refs,omitempty"`
+	PrevHash     string            `json:"prev_hash,omitempty"`
+	EventHash    string            `json:"event_hash,omitempty"`
 }
 
 type RPCError struct {
