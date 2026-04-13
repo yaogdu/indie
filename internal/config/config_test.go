@@ -27,6 +27,14 @@ func TestValidateApprovalTimeoutNegativeRejected(t *testing.T) {
 	}
 }
 
+func TestValidateProtocolAutoAllowed(t *testing.T) {
+	cfg := Default()
+	cfg.Protocol = "auto"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected protocol auto to be valid, got err=%v", err)
+	}
+}
+
 func TestDefaultChannelFlags(t *testing.T) {
 	cfg := Default()
 	if !cfg.ChannelEnabled("L-IPC") {

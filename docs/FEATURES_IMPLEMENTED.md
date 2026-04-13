@@ -8,7 +8,7 @@
 
 - 二进制 sidecar：`indie exec --config ... -- <child command>`。
 - 子进程生命周期托管：退出联动终止下游进程（进程组级）。
-- 协议适配：`openai_compatible`（默认，LSP frame/JSONL 自动识别）、`claude_code`（tool_use JSON）。
+- 协议适配：`auto`（单实例混合识别 OpenAI-compatible + Claude Code）、`openai_compatible`、`claude_code`。
 - 通道支持：`L-IPC`（stdio）、`L-HTTP`（`/rpc`、`/v1/tools/call`）、`C-HTTPS`（CONNECT，可选 MITM）。
 
 ## 2. 策略与拦截引擎
@@ -77,6 +77,7 @@
 - `Operations` 可视项：Pricing Sync、Egress Trust Store、Symbol Maps（内存+SQLite）、Process/Reload、SSE 计数器。
 - `Operations/Gateway Channels` 支持 `L-IPC`、`L-HTTP`、`C-HTTPS`、`MITM` 的启停操作（写回配置，重启生效）。
 - 通道级观测：`L-IPC/L-HTTP/C-HTTPS` 的 `qps`、`deny_rate`、`processed_24h`。
+- `Operations/Cost Sessions` 支持 `session_id` 级成本可视，包含 `protocol(openai_compatible/claude_code/other)`、tokens 与金额。
 - 顶部工具栏支持 `Restart Service`（触发受鉴权的服务重启接口）。
 - 审计与审批历史支持筛选与 NDJSON 导出。
 - Prometheus 指标接口：`/metrics`（需要 token）。
@@ -109,6 +110,7 @@
 | SSE 分析 | 已实现 | 是（Operations/SSE） | 计数器与最近结果 |
 | 三通道开关（L-IPC/L-HTTP/C-HTTPS） | 已实现 | 是（Operations/Gateway Channels） | 配置写回成功后需重启生效 |
 | 三通道统计（qps/deny_rate/processed） | 已实现 | 是（Operations/Gateway Channels） | 需产生流量后可见非零值 |
+| Session 成本 + 协议标记 | 已实现 | 是（Operations/Cost Sessions） | 展示 top30 成本会话 |
 | Egress allowlist 判定 | 已实现 | 是（Operations/Egress） | 当前以监控可视为主 |
 | MITM body 检查 | 已实现 | 部分可见（审计 + Operations） | 暂无独立抓包页 |
 | 配置热更新 | 已实现 | 是（Settings 回显） | live/restart 字段级分类 |

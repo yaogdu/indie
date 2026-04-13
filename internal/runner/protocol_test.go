@@ -21,6 +21,9 @@ func TestParseInboundRequestOpenAI(t *testing.T) {
 	if !req.HasResponse {
 		t.Fatalf("expected response id")
 	}
+	if req.Protocol != "openai_compatible" {
+		t.Fatalf("unexpected parsed protocol: %s", req.Protocol)
+	}
 }
 
 func TestParseInboundRequestClaude(t *testing.T) {
@@ -37,6 +40,35 @@ func TestParseInboundRequestClaude(t *testing.T) {
 	}
 	if req.Call.Method != "claude_code/tool_use" {
 		t.Fatalf("unexpected method: %s", req.Call.Method)
+	}
+	if req.Protocol != "claude_code" {
+		t.Fatalf("unexpected parsed protocol: %s", req.Protocol)
+	}
+}
+
+func TestParseInboundRequestAutoSupportsOpenAIAndClaude(t *testing.T) {
+	openPayload := []byte(`{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"session_id":"s1","name":"read_file","arguments":{"path":"/tmp/x"}}}`)
+	openReq, err := parseInboundRequest("auto", openPayload)
+	if err != nil {
+		t.Fatalf("openai parse error: %v", err)
+	}
+	if openReq == nil || openReq.Call == nil {
+		t.Fatalf("expected parsed openai call in auto mode")
+	}
+	if openReq.Protocol != "openai_compatible" {
+		t.Fatalf("expected openai_compatible protocol, got %s", openReq.Protocol)
+	}
+
+	claudePayload := []byte(`{"type":"assistant","id":"evt-1","message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash","input":{"cmd":"ls -la"}}]}}`)
+	claudeReq, err := parseInboundRequest("auto", claudePayload)
+	if err != nil {
+		t.Fatalf("claude parse error: %v", err)
+	}
+	if claudeReq == nil || claudeReq.Call == nil {
+		t.Fatalf("expected parsed claude call in auto mode")
+	}
+	if claudeReq.Protocol != "claude_code" {
+		t.Fatalf("expected claude_code protocol, got %s", claudeReq.Protocol)
 	}
 }
 

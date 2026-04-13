@@ -38,6 +38,12 @@ go build -o ./bin/demo-mcp ./cmd/demo-mcp
 ./bin/indie exec --config ./indie.yaml -- <your-mcp-server> [args...]
 ```
 
+如需单实例同时支持 OpenAI-compatible 与 Claude Code stdio 载荷，可显式启用混合协议：
+
+```bash
+./bin/indie exec --config ./indie.yaml --protocol auto -- <your-mcp-server> [args...]
+```
+
 ## 步骤 2：登录 Dashboard
 
 当 `console.auto_generate_token=true` 时，读取 token：
@@ -116,6 +122,13 @@ curl -s -H "Authorization: Bearer <ACCESS_TOKEN>" \
 - `"L-IPC"`
 - `"L-HTTP"`
 - `"C-HTTPS"`
+
+在 Dashboard `Operations` 页确认存在 `Cost Sessions` 卡片，并可看到：
+
+- `session_id`
+- `protocol`（`openai_compatible` / `claude_code` / `other`）
+- `input/output tokens`
+- `total_usd`
 
 ## 步骤 4：执行验收
 

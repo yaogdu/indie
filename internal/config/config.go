@@ -345,7 +345,7 @@ func (c Config) Validate() error {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(c.Protocol)) {
-	case "", "openai", "openai_compatible", "claude", "claude_code":
+	case "", "auto", "mixed", "openai", "openai_compatible", "claude", "claude_code":
 	default:
 		return fmt.Errorf("invalid protocol %q", c.Protocol)
 	}

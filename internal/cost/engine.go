@@ -29,6 +29,7 @@ type Options struct {
 
 type Result struct {
 	SessionID  string  `json:"session_id"`
+	Protocol   string  `json:"protocol"`
 	Model      string  `json:"model"`
 	Input      int64   `json:"input_tokens"`
 	Output     int64   `json:"output_tokens"`
@@ -40,13 +41,28 @@ type Result struct {
 }
 
 type Snapshot struct {
-	Enabled            bool    `json:"enabled"`
-	BudgetUSD          float64 `json:"budget_usd"`
-	ActiveSessions     int     `json:"active_sessions"`
-	BlockedSessions    int     `json:"blocked_sessions"`
-	TotalUSD           float64 `json:"total_usd"`
-	DefaultInputPer1K  float64 `json:"default_input_per_1k_usd"`
-	DefaultOutputPer1K float64 `json:"default_output_per_1k_usd"`
+	Enabled            bool              `json:"enabled"`
+	BudgetUSD          float64           `json:"budget_usd"`
+	ActiveSessions     int               `json:"active_sessions"`
+	BlockedSessions    int               `json:"blocked_sessions"`
+	TotalUSD           float64           `json:"total_usd"`
+	DefaultInputPer1K  float64           `json:"default_input_per_1k_usd"`
+	DefaultOutputPer1K float64           `json:"default_output_per_1k_usd"`
+	Sessions           []SessionSnapshot `json:"sessions,omitempty"`
+}
+
+type SessionSnapshot struct {
+	SessionID         string               `json:"session_id"`
+	Protocol          string               `json:"protocol"`
+	Channel           model.TrafficChannel `json:"channel,omitempty"`
+	Model             string               `json:"model"`
+	InputTokens       int64                `json:"input_tokens"`
+	OutputTokens      int64                `json:"output_tokens"`
+	Requests          int64                `json:"requests"`
+	EstimatedRequests int64                `json:"estimated_requests"`
+	TotalUSD          float64              `json:"total_usd"`
+	Blocked           bool                 `json:"blocked"`
+	LastSeen          time.Time            `json:"last_seen"`
 }
 
 type Engine struct {
@@ -62,9 +78,16 @@ type Engine struct {
 }
 
 type entry struct {
-	lastSeen time.Time
-	totalUSD float64
-	blocked  bool
+	lastSeen          time.Time
+	totalUSD          float64
+	blocked           bool
+	inputTokens       int64
+	outputTokens      int64
+	requests          int64
+	estimatedRequests int64
+	lastModel         string
+	lastProtocol      string
+	lastChannel       model.TrafficChannel
 }
 
 func NewEngine(opts Options) *Engine {
@@ -114,6 +137,7 @@ func (e *Engine) Observe(call *model.ToolCall) Result {
 	res := Result{
 		SessionID: sessionID,
 		BudgetUSD: e.cfg.TaskBudgetUSD,
+		Protocol:  detectProtocol(call),
 	}
 	if !e.cfg.Enabled {
 		return res
@@ -125,9 +149,18 @@ func (e *Engine) Observe(call *model.ToolCall) Result {
 		e.sessions[sessionID] = item
 	}
 	item.lastSeen = now
+	item.lastProtocol = detectProtocol(call)
+	if call.Channel != "" {
+		item.lastChannel = call.Channel
+	}
 	if item.blocked {
+		item.requests++
 		res.TotalUSD = item.totalUSD
 		res.OverBudget = true
+		res.Model = item.lastModel
+		res.Input = item.inputTokens
+		res.Output = item.outputTokens
+		res.Protocol = item.lastProtocol
 		return res
 	}
 
@@ -135,6 +168,15 @@ func (e *Engine) Observe(call *model.ToolCall) Result {
 	rate := e.rates.RateForModel(modelName)
 	delta := float64(input)/1000.0*rate.InputPer1KUSD + float64(output)/1000.0*rate.OutputPer1KUSD
 
+	item.requests++
+	item.inputTokens += input
+	item.outputTokens += output
+	if estimated {
+		item.estimatedRequests++
+	}
+	if modelName != "" {
+		item.lastModel = modelName
+	}
 	item.totalUSD += delta
 	if e.cfg.TaskBudgetUSD > 0 && item.totalUSD > e.cfg.TaskBudgetUSD {
 		item.blocked = true
@@ -152,6 +194,7 @@ func (e *Engine) Observe(call *model.ToolCall) Result {
 		TotalUSD:   item.totalUSD,
 		BudgetUSD:  e.cfg.TaskBudgetUSD,
 		OverBudget: item.blocked,
+		Protocol:   item.lastProtocol,
 	}
 }
 
@@ -176,12 +219,34 @@ func (e *Engine) Snapshot() Snapshot {
 
 	var total float64
 	blocked := 0
+	sessions := make([]SessionSnapshot, 0, len(e.sessions))
 	for _, item := range e.sessions {
 		total += item.totalUSD
 		if item.blocked {
 			blocked++
 		}
 	}
+	for sessionID, item := range e.sessions {
+		sessions = append(sessions, SessionSnapshot{
+			SessionID:         sessionID,
+			Protocol:          item.lastProtocol,
+			Channel:           item.lastChannel,
+			Model:             item.lastModel,
+			InputTokens:       item.inputTokens,
+			OutputTokens:      item.outputTokens,
+			Requests:          item.requests,
+			EstimatedRequests: item.estimatedRequests,
+			TotalUSD:          item.totalUSD,
+			Blocked:           item.blocked,
+			LastSeen:          item.lastSeen.UTC(),
+		})
+	}
+	sort.Slice(sessions, func(i, j int) bool {
+		if sessions[i].TotalUSD == sessions[j].TotalUSD {
+			return sessions[i].LastSeen.After(sessions[j].LastSeen)
+		}
+		return sessions[i].TotalUSD > sessions[j].TotalUSD
+	})
 	return Snapshot{
 		Enabled:            e.cfg.Enabled,
 		BudgetUSD:          e.cfg.TaskBudgetUSD,
@@ -190,6 +255,7 @@ func (e *Engine) Snapshot() Snapshot {
 		TotalUSD:           total,
 		DefaultInputPer1K:  e.rates.Default.InputPer1KUSD,
 		DefaultOutputPer1K: e.rates.Default.OutputPer1KUSD,
+		Sessions:           sessions,
 	}
 }
 
@@ -349,4 +415,21 @@ func parseInt64(v any) (int64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func detectProtocol(call *model.ToolCall) string {
+	if call == nil {
+		return "other"
+	}
+	method := strings.ToLower(strings.TrimSpace(call.Method))
+	switch {
+	case strings.Contains(method, "claude"):
+		return "claude_code"
+	case method == "tools/call", method == "call_tool", method == "tool.call":
+		return "openai_compatible"
+	}
+	if call.Channel == model.ChannelLIPC {
+		return "openai_compatible"
+	}
+	return "other"
 }

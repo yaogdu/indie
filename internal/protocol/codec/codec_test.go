@@ -34,6 +34,16 @@ func TestOpenAICompatibleCodecAutoDetectJSONL(t *testing.T) {
 	}
 }
 
+func TestAutoProtocolReturnsOpenAICompatibleCodec(t *testing.T) {
+	c, err := New("auto")
+	if err != nil {
+		t.Fatalf("new codec: %v", err)
+	}
+	if c.Name() != "openai_compatible" {
+		t.Fatalf("expected auto protocol codec to resolve to openai_compatible, got %s", c.Name())
+	}
+}
+
 func TestOpenAICompatibleCodecAutoDetectLSP(t *testing.T) {
 	c, err := New("openai_compatible")
 	if err != nil {

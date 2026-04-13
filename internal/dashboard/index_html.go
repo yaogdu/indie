@@ -1114,6 +1114,42 @@ const indexHTML = `<!doctype html>
 
     function renderOperations() {
       renderChannelOperations();
+      const cost = (state.overview && state.overview.cost) || {};
+      const costSessions = Array.isArray(cost.sessions) ? cost.sessions.slice() : [];
+      costSessions.sort(function(a, b) {
+        const x = Number(a && a.total_usd ? a.total_usd : 0);
+        const y = Number(b && b.total_usd ? b.total_usd : 0);
+        if (x === y) {
+          return String(b && b.last_seen || '').localeCompare(String(a && a.last_seen || ''));
+        }
+        return y - x;
+      });
+      const costTail = costSessions.length
+        ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;">' +
+            costSessions.slice(0, 30).map(function(item) {
+              const sid = String(item && item.session_id || '-');
+              const proto = String(item && item.protocol || 'other');
+              const blocked = !!(item && item.blocked);
+              const input = Number(item && item.input_tokens || 0);
+              const output = Number(item && item.output_tokens || 0);
+              const total = Number(item && item.total_usd || 0);
+              const model = String(item && item.model || '-');
+              const stateLabel = blocked ? ' BLOCKED' : '';
+              const left = sid + ' [' + proto + ']' + stateLabel;
+              const right = '$' + total.toFixed(4) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output) + ' model:' + model;
+              return '<div class="ops-row"><span class="k">' + esc(left) + '</span><span class="v">' + esc(right) + '</span></div>';
+            }).join('') +
+            (costSessions.length > 30 ? '<div style="color:var(--muted);">... showing top 30 sessions by cost</div>' : '') +
+          '</div>'
+        : '<div style="margin-top:6px;color:var(--muted);">no session cost records yet</div>';
+      renderOpsRows('ops_cost_sessions', [
+        ['enabled', cost.enabled],
+        ['budget_usd', formatValue(cost.budget_usd || 0, 'number:4')],
+        ['total_usd', formatValue(cost.total_usd || 0, 'number:4')],
+        ['active_sessions', cost.active_sessions || 0],
+        ['blocked_sessions', cost.blocked_sessions || 0]
+      ], costTail);
+
       const system = (state.overview && state.overview.system) || {};
       const pricing = system.pricing || {};
       renderOpsRows('ops_pricing', [
@@ -1743,6 +1779,10 @@ const indexHTML = `<!doctype html>
           <section class="ops-card">
             <h3>Gateway Channels</h3>
             <div class="ops-body" id="ops_channels"></div>
+          </section>
+          <section class="ops-card">
+            <h3>Cost Sessions</h3>
+            <div class="ops-body" id="ops_cost_sessions"></div>
           </section>
           <section class="ops-card">
             <h3>Pricing Sync</h3>

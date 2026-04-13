@@ -45,7 +45,7 @@ func runExec(args []string) error {
 	flagSet := flag.NewFlagSet("exec", flag.ContinueOnError)
 	flagSet.SetOutput(os.Stderr)
 	configPath := flagSet.String("config", "./indie.yaml", "path to indie.yaml")
-	protocol := flagSet.String("protocol", "", "protocol adapter: openai_compatible (default) or claude_code")
+	protocol := flagSet.String("protocol", "", "protocol adapter: auto|openai_compatible (default) or claude_code")
 
 	sep := -1
 	for i, a := range args {
@@ -109,7 +109,7 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `indie - local MCP safety sidecar
 
 Usage:
-  indie exec --config ./indie.yaml [--protocol openai_compatible|claude_code] -- <server command> [args...]
+  indie exec --config ./indie.yaml [--protocol auto|openai_compatible|claude_code] -- <server command> [args...]
   indie token [--bytes 32]
   indie version
 `)

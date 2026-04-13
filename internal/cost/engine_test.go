@@ -79,6 +79,54 @@ func TestObserveEstimatedTokens(t *testing.T) {
 	}
 }
 
+func TestSnapshotIncludesSessionProtocol(t *testing.T) {
+	e := NewEngine(Options{
+		Config: Config{
+			Enabled:       true,
+			TaskBudgetUSD: 100,
+		},
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 100,
+		Rates: pricing.Rates{
+			Default: pricing.ModelRate{
+				InputPer1KUSD:  0.01,
+				OutputPer1KUSD: 0.01,
+			},
+			Models: map[string]pricing.ModelRate{},
+		},
+	})
+	defer e.Close()
+
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-openai",
+		Method:    "tools/call",
+		Params:    mustJSON(map[string]any{"model": "gpt-4o-mini", "input_tokens": 100, "output_tokens": 20}),
+		Channel:   model.ChannelLIPC,
+	})
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-claude",
+		Method:    "claude_code/tool_use",
+		Params:    mustJSON(map[string]any{"model": "claude-3-7-sonnet", "input_tokens": 80, "output_tokens": 10}),
+		Channel:   model.ChannelLIPC,
+	})
+
+	snap := e.Snapshot()
+	if len(snap.Sessions) != 2 {
+		t.Fatalf("expected 2 session snapshots, got %d", len(snap.Sessions))
+	}
+
+	protocolBySession := map[string]string{}
+	for _, item := range snap.Sessions {
+		protocolBySession[item.SessionID] = item.Protocol
+	}
+	if protocolBySession["s-openai"] != "openai_compatible" {
+		t.Fatalf("unexpected protocol for s-openai: %q", protocolBySession["s-openai"])
+	}
+	if protocolBySession["s-claude"] != "claude_code" {
+		t.Fatalf("unexpected protocol for s-claude: %q", protocolBySession["s-claude"])
+	}
+}
+
 func mustJSON(v any) json.RawMessage {
 	raw, err := json.Marshal(v)
 	if err != nil {

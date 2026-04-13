@@ -89,7 +89,7 @@ func (claudeCodeCodec) WritePayload(w *bufio.Writer, payload []byte) error {
 
 func New(name string) (Codec, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "", "openai", "openai_compatible":
+	case "", "auto", "mixed", "openai", "openai_compatible":
 		return &openAICompatibleCodec{}, nil
 	case "claude", "claude_code":
 		return claudeCodeCodec{}, nil

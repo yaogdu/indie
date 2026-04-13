@@ -180,6 +180,12 @@ make smoke-claude
 go run ./cmd/indie exec --config ./indie.yaml --protocol claude_code -- cat
 ```
 
+单实例混合协议（同时识别 OpenAI-compatible 与 Claude Code）：
+
+```bash
+go run ./cmd/indie exec --config ./indie.yaml --protocol auto -- cat
+```
+
 ## 8. 与现有 Agent 配置关系
 
 indie 只拦截工具调用流量（MCP/tool call），`base_url` 与 `api_key` 配置保持原样。  

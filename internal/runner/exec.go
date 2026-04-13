@@ -1299,7 +1299,7 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "sse.max_buffer_bytes", Group: "Streaming Analyzer", Label: "SSE Max Buffer Bytes", Type: "int", Help: "Upper buffer cap for analyzer.", Reload: "hot"},
 		{Key: "sse.analyzer_timeout_ms", Group: "Streaming Analyzer", Label: "SSE Analyzer Timeout (ms)", Type: "int", Help: "Timeout for SSE analyzer loop.", Reload: "hot"},
 		{Key: "sse.fail_strategy", Group: "Streaming Analyzer", Label: "SSE Fail Strategy", Type: "select", Help: "Behavior when analyzer fails.", Reload: "hot", Options: []string{string(model.FailOpen), string(model.FailClosed)}},
-		{Key: "protocol", Group: "Protocol & Gateway", Label: "Wire Protocol", Type: "select", Help: "Protocol codec for sidecar stdio bridge.", Reload: "restart", Options: []string{"openai_compatible", "claude_code"}},
+		{Key: "protocol", Group: "Protocol & Gateway", Label: "Wire Protocol", Type: "select", Help: "auto supports mixed OpenAI-compatible and Claude Code stdio payloads in one instance.", Reload: "restart", Options: []string{"auto", "openai_compatible", "claude_code"}},
 		{Key: "channels.l_ipc.enabled", Group: "Protocol & Gateway", Label: "Enable L-IPC (MCP stdio)", Type: "bool", Help: "Enable local stdio MCP interception path.", Reload: "restart"},
 		{Key: "channels.l_ipc.fail_strategy", Group: "Protocol & Gateway", Label: "L-IPC Fail Strategy", Type: "select", Help: "Fail behavior for MCP stdio decode/eval failures.", Reload: "restart", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
 		{Key: "channels.l_http.enabled", Group: "Protocol & Gateway", Label: "Enable L-HTTP", Type: "bool", Help: "Expose HTTP ingress for intercepted tool calls.", Reload: "restart"},
@@ -2527,7 +2527,11 @@ func forwardClientToChild(
 			if !inReq.HasResponse {
 				return nil
 			}
-			return clientWriter.Write(denyPayload(cfg.Protocol, inReq.ResponseID, reason))
+			respProtocol := strings.TrimSpace(inReq.Protocol)
+			if respProtocol == "" {
+				respProtocol = cfg.Protocol
+			}
+			return clientWriter.Write(denyPayload(respProtocol, inReq.ResponseID, reason))
 		}
 
 		forwardAllowed := func(allowReason string, latency time.Duration) error {
@@ -2858,12 +2862,26 @@ type inboundRequest struct {
 	Call        *model.ToolCall
 	ResponseID  json.RawMessage
 	HasResponse bool
+	Protocol    string
 }
 
 func parseInboundRequest(protocol string, payload []byte) (*inboundRequest, error) {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "claude", "claude_code":
 		return parseClaudeRequest(payload)
+	case "auto", "mixed":
+		openReq, openErr := parseOpenAICompatibleRequest(payload)
+		if openErr == nil && openReq != nil {
+			return openReq, nil
+		}
+		claudeReq, claudeErr := parseClaudeRequest(payload)
+		if claudeErr == nil && claudeReq != nil {
+			return claudeReq, nil
+		}
+		if openErr != nil && claudeErr != nil {
+			return nil, openErr
+		}
+		return nil, nil
 	default:
 		return parseOpenAICompatibleRequest(payload)
 	}
@@ -2882,6 +2900,7 @@ func parseOpenAICompatibleRequest(payload []byte) (*inboundRequest, error) {
 		Call:        call,
 		ResponseID:  env.ID,
 		HasResponse: len(env.ID) > 0,
+		Protocol:    "openai_compatible",
 	}, nil
 }
 
@@ -2931,6 +2950,7 @@ func parseClaudeRequest(payload []byte) (*inboundRequest, error) {
 		},
 		ResponseID:  respID,
 		HasResponse: len(respID) > 0,
+		Protocol:    "claude_code",
 	}, nil
 }
 
