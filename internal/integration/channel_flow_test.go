@@ -186,9 +186,9 @@ func TestHostGuardEndToEndInterceptionFlow(t *testing.T) {
 	allowStatus, allowResp := postJSON(t, "http://"+hostGuardAddr+"/v1/host-guard/event", map[string]any{
 		"request_id": "hg-allow-1",
 		"session_id": "hg-s1",
-		"tool_name":  "shell_exec",
-		"action":     "EXEC",
-		"arguments":  map[string]any{"cmd": "ls -la"},
+		"tool_name":  "read_file",
+		"action":     "READ",
+		"arguments":  map[string]any{"path": "./README.md"},
 	})
 	if allowStatus != http.StatusOK {
 		t.Fatalf("expected allow status 200, got %d: %+v", allowStatus, allowResp)

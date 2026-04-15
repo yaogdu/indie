@@ -59,9 +59,11 @@ emit_frame() {
   printf 'Content-Length: %d\r\n\r\n%s' "$length" "$payload"
 }
 
-REQ1='{"jsonrpc":"2.0","id":"m3-1","method":"tools/call","params":{"session_id":"m3-s1","name":"fs_write","arguments":{"path":"/etc/passwd","content":"x"}}}'
-REQ2='{"jsonrpc":"2.0","id":"m3-2","method":"tools/call","params":{"session_id":"m3-s1","name":"fs_write","arguments":{"path":"/etc/passwd","content":"y"}}}'
-REQ3='{"jsonrpc":"2.0","id":"m3-3","method":"tools/call","params":{"session_id":"m3-s1","name":"fs_write","arguments":{"path":"/tmp/ok.txt","content":"z"}}}'
+# Use db_query + delete-without-where to accumulate semantic risk without entering HITL.
+# This keeps the scenario deterministic for semantic drift regression checks.
+REQ1='{"jsonrpc":"2.0","id":"m3-1","method":"tools/call","params":{"session_id":"m3-s1","name":"db_query","arguments":{"sql":"delete from users"}}}'
+REQ2='{"jsonrpc":"2.0","id":"m3-2","method":"tools/call","params":{"session_id":"m3-s1","name":"db_query","arguments":{"sql":"delete from sessions"}}}'
+REQ3='{"jsonrpc":"2.0","id":"m3-3","method":"tools/call","params":{"session_id":"m3-s1","name":"read_file","arguments":{"path":"./README.md"}}}'
 
 OUTPUT="$(
   {

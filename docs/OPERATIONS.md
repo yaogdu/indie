@@ -31,6 +31,47 @@ make walkthrough-p0
 
 - 该脚本会自动构建 `indie/demo-mcp`、启动 sidecar、发送 MCP 流量、校验审计拦截与放行、校验审计哈希链、校验 `/metrics` 输出。
 
+### 1.4 一键自动化场景回归（推荐）
+
+日常快速门禁（quick）：
+
+```bash
+make check-scenarios-quick
+```
+
+发布前全量门禁（full）：
+
+```bash
+make check-scenarios
+```
+
+`full` 会自动覆盖 Dashboard 控制面链路（无需人工点页面）：
+
+- token 登录 + cookie 鉴权
+- Settings 热更/重启字段回执
+- Pending approval 自动 resolve
+- 审批 webhook 回调（本地 mock）
+- traffic/audit/cost/system/approval-history API 数据校验
+
+可选脚本参数：
+
+```bash
+# 全量，失败后继续跑并保留日志
+bash ./scripts/check_all_scenarios.sh --continue-on-fail --keep-logs
+
+# quick 套件
+bash ./scripts/check_all_scenarios.sh --quick --continue-on-fail --keep-logs
+
+# 包含本地 SLM 场景
+bash ./scripts/check_all_scenarios.sh --with-slm --continue-on-fail --keep-logs
+```
+
+输出说明：
+
+- 每个场景都会输出 `PASS/FAIL`、耗时、日志文件路径。
+- 末尾 `summary` 表是最终门禁结果。
+- `--keep-logs` 时日志目录会保留，便于排查失败步骤。
+
 ## 2. 鉴权访问
 
 - 若 `console.auto_generate_token=true` 且 `console.access_token` 为空：

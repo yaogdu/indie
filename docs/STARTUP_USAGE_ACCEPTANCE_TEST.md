@@ -246,6 +246,35 @@ make check-full
 make walkthrough-p0
 ```
 
+推荐直接使用一键场景矩阵（覆盖测试 + 烟测 + 走查 + enterprise fault）：
+
+```bash
+make check-scenarios
+```
+
+该矩阵全量模式会额外执行 `walkthrough_dashboard_full`，自动校验：
+
+- Dashboard token 登录与 cookie 鉴权
+- `Settings` 热更新字段/重启字段回执
+- `Pending Approvals` 自动发现 + API 自动审批
+- 审批 webhook 回调投递（本地 mock）
+- `Traffic Logs` / `Audit Timeline` / `Approval History` / `Cost` / `System` 数据完整性
+- 审计哈希链校验 `ok=true`
+
+日常快速门禁（跳过 walkthrough 与部分 enterprise fault）：
+
+```bash
+make check-scenarios-quick
+```
+
+需要额外调试信息时可直接运行脚本参数：
+
+```bash
+bash ./scripts/check_all_scenarios.sh --continue-on-fail --keep-logs
+bash ./scripts/check_all_scenarios.sh --quick --continue-on-fail --keep-logs
+bash ./scripts/check_all_scenarios.sh --with-slm --continue-on-fail --keep-logs
+```
+
 `walkthrough-p0` 通过标准：
 
 - 输出包含 `[7/7] PASS`
@@ -293,6 +322,13 @@ make test
 make integration-test
 make smoke-all
 make fault-inject
+```
+
+一键矩阵（推荐替代手工拼接命令）：
+
+```bash
+make check-scenarios
+make check-scenarios-quick
 ```
 
 本地 SLM 验证（可选）：

@@ -106,6 +106,9 @@
 - 故障注入脚本：`scripts/fault_missing_policy.sh`、`scripts/fault_malformed_pricing.sh`。
 - 烟测脚本：`scripts/smoke_m2.sh`、`scripts/smoke_m3.sh`、`scripts/smoke_claude.sh`。
 - 可选本地 SLM 烟测：`scripts/smoke_slm.sh`（端点不可达时 `SKIP` 属预期）。
+- 一键场景矩阵：`scripts/check_all_scenarios.sh`（支持 `--quick`、`--with-slm`、`--no-enterprise`、`--continue-on-fail`、`--keep-logs`）。
+- Host-guard 走查脚本：`scripts/walkthrough_host_guard.sh`（校验 host-guard 决策、traffic/audit 入库、筛选与分页元数据、审计链验证）。
+- Dashboard 全链路走查：`scripts/walkthrough_dashboard_full.sh`（登录、settings、auto-approval、webhook、traffic/audit/cost/system/verify 全自动验收）。
 - 运维脚本：
   - `scripts/indie_start.sh`：默认单实例（同 config）；`--replace` 可替换旧实例；`--allow-multi` 才允许多实例。
   - `scripts/indie_stop.sh --all`：清理同 config 的所有实例，避免端口分裂。

@@ -1,4 +1,4 @@
-.PHONY: build test integration-test smoke-m2 smoke-m3 smoke-claude smoke-slm smoke-all fault-inject load-baseline check check-full docker-build docker-up docker-down walkthrough-p0 start stop restart status logs codex-via-indie macos-proxy-on macos-proxy-off
+.PHONY: build test integration-test smoke-m2 smoke-m3 smoke-claude smoke-slm smoke-all fault-inject load-baseline check check-full check-scenarios check-scenarios-quick docker-build docker-up docker-down walkthrough-p0 walkthrough-host-guard walkthrough-dashboard-full start stop restart status logs codex-via-indie macos-proxy-on macos-proxy-off
 
 build:
 	go build ./...
@@ -34,6 +34,12 @@ check: test smoke-all
 
 check-full: test integration-test fault-inject smoke-all
 
+check-scenarios:
+	bash ./scripts/check_all_scenarios.sh
+
+check-scenarios-quick:
+	bash ./scripts/check_all_scenarios.sh --quick
+
 docker-build:
 	docker compose build
 
@@ -45,6 +51,12 @@ docker-down:
 
 walkthrough-p0:
 	bash ./scripts/walkthrough_p0.sh
+
+walkthrough-host-guard:
+	bash ./scripts/walkthrough_host_guard.sh
+
+walkthrough-dashboard-full:
+	bash ./scripts/walkthrough_dashboard_full.sh
 
 start:
 	bash ./scripts/indie_start.sh
