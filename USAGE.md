@@ -1,5 +1,8 @@
 # indie 本地使用与验收说明
 
+补充参考：
+- `docs/INTERCEPTION_OBSERVABILITY_MATRIX.md`（拦截链路、Dashboard 可见性、为什么某些命令不会进 pending/cost 的对照表）
+
 ## 1. 环境要求
 
 - Go `1.23.x`
@@ -55,6 +58,89 @@ go run ./cmd/indie exec --config ./indie.yaml -- cat
 - 日志仅输出 token 指纹（不再明文输出 token）
 - 实际 token 会写入配置同目录下的 `.indie_dashboard_token`（权限 `0600`）
 
+### 4.1 常用脚本（推荐）
+
+为减少手敲命令，已提供常用脚本：
+
+```bash
+# 启动（默认 child=cat）
+bash ./scripts/indie_start.sh --wait-ready 10 -- ./bin/demo-mcp
+
+# 停止（当前 config 的全部实例）
+bash ./scripts/indie_stop.sh --all
+
+# 重启
+bash ./scripts/indie_restart.sh --wait-ready 10 -- ./bin/demo-mcp
+
+# 查看状态
+bash ./scripts/indie_status.sh
+
+# 查看日志
+bash ./scripts/indie_logs.sh
+
+# 以代理方式启动 codex（默认注入 HTTP(S)_PROXY，不注入 ALL_PROXY）
+bash ./scripts/codex_via_indie.sh
+
+# 如需强制同时注入 ALL_PROXY（不推荐默认使用）
+bash ./scripts/codex_via_indie.sh --with-all-proxy
+
+# macOS 系统级代理开关（更接近“非侵入”，会影响系统网络服务）
+bash ./scripts/macos_proxy_on.sh
+bash ./scripts/macos_proxy_off.sh
+```
+
+说明：
+
+- `indie_start.sh` 启动成功后会直接打印 `Dashboard token: <token>`，默认最多等待 3 秒读取 token 文件。
+- 可通过 `--token-wait <sec>` 调整等待时长。
+
+说明：
+
+- 脚本是 `bash` 脚本；你使用 `fish-shell` 也没问题，只要前缀写 `bash ./scripts/...`。
+- 后台启动脚本会自动维护一个 stdin keepalive 进程，避免 stdio 型 MCP 子进程因 stdin 关闭而瞬间退出。
+- `indie_start.sh` 默认是“单实例语义”（同一份 `--config` 只保留一个实例）：
+  - 默认启动：若已有实例，直接复用并退出，不再重复拉起。
+  - `--replace`：先停止同 config 旧实例，再启动新实例。
+  - `--allow-multi`：显式允许多实例（高级模式）。
+- 如提示端口被占用，启动时可加 `--replace` 自动替换：
+
+```bash
+bash ./scripts/indie_start.sh --replace --wait-ready 10 -- ./bin/demo-mcp
+```
+
+显式多实例示例（不推荐常态使用）：
+
+```bash
+bash ./scripts/indie_start.sh --allow-multi -- ./bin/demo-mcp
+```
+
+注意：多实例不等于集群/HA。只是本机多个独立进程，不共享状态、不做流量接管。
+
+关于“非侵入式”说明：
+
+- 当前 `C-HTTPS` 是显式 CONNECT 代理，不是透明 TLS 捕获器。
+- 因此必须让流量先经过代理（环境变量或系统代理）；仅配置 allowlist 不会自动接管流量。
+- `scripts/codex_via_indie.sh` 是 codex CLI 的推荐接入方式。
+- 脚本默认只注入 `HTTP_PROXY/HTTPS_PROXY`，避免 `ALL_PROXY` 导致客户端绕过 `NO_PROXY`。
+- `scripts/codex_via_indie.sh` 默认会把 `auth.openai.com` 加入 `NO_PROXY`，避免 OAuth 刷新走代理触发地域 403；如需覆盖可手动设置 `NO_PROXY_VALUE`。
+- 当 `channels.c_https.mitm_enabled=true` 时，`scripts/codex_via_indie.sh` 会自动注入 `NODE_EXTRA_CA_CERTS`（使用 `ca_cert_path`），避免 Node 客户端因 MITM 证书不受信导致的断流。
+
+也可直接使用 Makefile 快捷入口：
+
+```bash
+make start
+make stop
+make restart
+make status
+make logs
+```
+
+建议把 `stop` 别名改成：
+
+```bash
+bash ./scripts/indie_stop.sh --all
+```
+
 ## 5. 打开 Dashboard
 
 先读取 token（如启用了自动生成）：
@@ -62,6 +148,8 @@ go run ./cmd/indie exec --config ./indie.yaml -- cat
 ```bash
 cat ./.indie_dashboard_token
 ```
+
+说明：Dashboard 启动成功后会回写当前 token 到该文件；在页面执行 `Rotate Access Token` 后也会同步更新该文件。
 
 - 浏览器访问：
 
@@ -71,7 +159,7 @@ http://127.0.0.1:17800/
 
 - 页面会先显示登录框，输入 token 后进入 dashboard（cookie 鉴权）。
 - 兼容旧方式：仍支持 `?token=<ACCESS_TOKEN>` 一次性引导。
-- Dashboard 现在是左侧菜单多面板：`Overview / Operations / Pending Approvals / Audit Timeline / Semantic Alerts / Approval History / Settings`
+- Dashboard 现在是左侧菜单多面板：`Overview / Operations / Pending Approvals / Audit Timeline / Traffic Logs / Semantic Alerts / Approval History / Settings`
 
 - API 示例（推荐 Header 鉴权）：
 
@@ -92,6 +180,12 @@ curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
 - `Pending Approvals` 只显示“当前待审批”请求（已处理/超时会消失）
 - 在 dashboard 里审批入口就是 `Pending Approvals` 表格 `Action` 列的 `ALLOW/DENY`
 - `Approval History` 支持状态筛选（`APPROVED/DENIED/EXPIRED`）与时间窗口筛选（`1h/24h/7d/all`）
+- `Traffic Logs` 提供独立流量列表与多条件筛选（`window/decision/channel/protocol/provider/repo/session/api_key/request/keyword`）
+- `Traffic Logs` 里 `API Key` 为空时显示 `N/A (not observable)`（表示该请求链路无法观测到 key）
+- `Traffic Logs` 新增 `Target` 列：`CONNECT` 显示 `host:port`；MITM 场景显示 `host/path?query`
+- `Traffic Logs` 新增 `Request Preview / Response Preview` 列（截断预览，默认不展示全量请求体）
+- `CONNECT` 协议本身不携带 HTTP 路径；如需看连接层原始信息，日志会输出 `c_https_connect_received`（含 target/host/port/header keys）
+- 新增 `Cost Analytics` 页面：支持按 `session_id`、`repo`、时间窗口（`5m/15m/1h/24h/7d/all`）筛选消费统计
 - 可导出审批历史（NDJSON）：`GET /api/approvals/history/export`
 - `Processed (24h)` 表示最近 24 小时累计处理量
 - 审批超时可配置：`approval.timeout_seconds`（当前默认示例为 `300` 秒，`0` 表示不超时，直到手工审批）
@@ -230,6 +324,28 @@ SLM_ENDPOINT=http://127.0.0.1:1234/v1/chat/completions \
 SLM_MODEL=your-model \
 make smoke-slm
 ```
+
+### 9.4 Dashboard 点 `Restart Service` 后出现多 PID/端口分裂
+
+现象：
+
+- `17780 / 17781 / 17800` 由不同 PID 占用
+- Dashboard 状态看起来“有些开关已启用，但流量没统计”
+
+原因：
+
+- `Restart Service` 只重启“当前实例”，不会清理其他旧实例
+
+处理：
+
+```bash
+bash ./scripts/indie_stop.sh --all
+bash ./scripts/indie_start.sh --build --replace --wait-ready 10 -- ./bin/demo-mcp
+lsof -nP -iTCP:17780 -iTCP:17781 -iTCP:17800 -sTCP:LISTEN
+pgrep -fl "bin/indie exec"
+```
+
+预期：三个端口都落在同一个 PID。
 
 ### 9.3 xcodex 提示 `MCP client ... timed out after 10 seconds`
 

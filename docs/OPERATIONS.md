@@ -185,3 +185,68 @@ M1 -> M2 -> M3 的灰度与回滚开关清单见：
 - [ ] INTERCEPT_ONLY：预算触发、手动 clear、自动恢复生效
 - [ ] BYO-CA：拒绝本地可恢复私钥，支持 KMS/HSM 或 ephemeral
 - [ ] 预检熔断：`5/10m` 超时触发 `300s fail-closed`，恢复可观测
+
+## 11. Host-Guard 与透明接入（仅 macOS/Linux）
+
+平台边界：
+
+- 支持：`darwin`、`linux`
+- 不支持：`windows`（本版本显式 out of scope，运行态会显示 `unsupported`）
+
+推荐配置：
+
+```yaml
+host_guard:
+  enabled: true
+  listen: 127.0.0.1:17782
+  mode: enforce
+  tier: auto
+  probe_backend: noop
+  poll_interval_seconds: 2
+  fail_strategy: fail_closed
+```
+
+macOS 透明代理接入：
+
+```bash
+bash ./scripts/macos_proxy_on.sh --ready-url http://127.0.0.1:17781/healthz
+# 回滚
+bash ./scripts/macos_proxy_off.sh
+```
+
+Linux 透明代理接入：
+
+```bash
+bash ./scripts/linux_proxy_on.sh --ready-url http://127.0.0.1:17781/healthz
+# 回滚
+bash ./scripts/linux_proxy_off.sh
+```
+
+Host-guard 命令接入（无仓库改造，按命令包装）：
+
+```bash
+bash ./scripts/host_guard_exec.sh --session-id s-demo -- rm -rf ./tmp
+```
+
+常见故障与排查：
+
+1. `host_guard unsupported on this platform`：当前不是 macOS/Linux，或平台能力受限。
+2. `host_guard endpoint unreachable`：确认 `host_guard.listen` 与 `/v1/host-guard/event` 可访问。
+3. 代理接入无流量：确认 `C-HTTPS` 监听已就绪，且客户端确实通过代理发送请求。
+
+## 12. Host-Guard 回滚方案（保留网关三通道）
+
+目标：只关闭 host-guard 与透明接入，不影响 `L-IPC/L-HTTP/C-HTTPS` 继续工作。
+
+1. 关闭 host-guard（可热更新）：
+   - `host_guard.enabled=false`
+2. 保持三通道开关：
+   - `channels.l_ipc.enabled=true`
+   - `channels.l_http.enabled=true`
+   - `channels.c_https.enabled=true`
+3. 撤销系统代理：
+   - macOS：`bash ./scripts/macos_proxy_off.sh`
+   - Linux：`bash ./scripts/linux_proxy_off.sh`
+4. Dashboard 校验：
+   - `HOST-GUARD` 状态为 `disabled`
+   - `L-IPC/L-HTTP/C-HTTPS` 状态仍为 `ready` 或 `starting`

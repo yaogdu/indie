@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ import (
 	"indie/internal/dashboard"
 	"indie/internal/egress"
 	"indie/internal/enterprise"
+	"indie/internal/hostguard"
 	"indie/internal/metrics"
 	"indie/internal/model"
 	"indie/internal/obfuscator"
@@ -285,6 +287,12 @@ func (s *runtimeState) Config() config.Config {
 	return s.cfg
 }
 
+func (s *runtimeState) ChannelEnabled(channel model.TrafficChannel) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.ChannelEnabled(channel)
+}
+
 func (s *runtimeState) Update(cfg config.Config, pe *policy.Engine) {
 	s.mu.Lock()
 	s.cfg = cfg
@@ -473,6 +481,9 @@ func runStartupPreflight(cfg config.Config) error {
 			return fmt.Errorf("channels.c_https.ca leaf preflight failed: %w", err)
 		}
 	}
+	if cfg.ChannelEnabled(model.ChannelHostGuard) && !hostguard.IsSupportedRuntime() {
+		ulog.Warn("host_guard_unsupported", "platform", runtime.GOOS)
+	}
 	return nil
 }
 
@@ -505,16 +516,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	if err != nil {
 		return err
 	}
-	if generated {
-		tokenPath, writeErr := writeGeneratedTokenFile(configPath, cfg.Console.AccessToken)
-		if writeErr != nil {
-			ulog.Warn("dashboard_token_write_failed", "error", writeErr.Error())
-		}
-		ulog.Info("dashboard_token_generated",
-			"access_token_fingerprint", tokenFingerprint(cfg.Console.AccessToken),
-			"token_file", tokenPath,
-		)
-	}
+	startupGeneratedToken := generated
 	if err := runStartupPreflight(cfg); err != nil {
 		return fmt.Errorf("startup preflight failed: %w", err)
 	}
@@ -524,7 +526,29 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		return fmt.Errorf("init policy engine: %w", err)
 	}
 	state := newRuntimeState(cfg, pe)
+	hostSupported := hostguard.IsSupportedRuntime()
+	hostPrivileged := hostguard.IsPrivilegedRuntime()
+	hostCoverage := hostguard.CoverageMode(cfg.HostGuard.Tier, cfg.HostGuard.Mode, hostSupported, hostPrivileged)
+	hostStatus := newHostGuardStatusTracker(
+		cfg.HostGuard.Enabled,
+		hostSupported,
+		runtime.GOOS,
+		hostguard.NormalizeTier(cfg.HostGuard.Tier),
+		hostguard.NormalizeMode(cfg.HostGuard.Mode),
+		hostCoverage,
+		hostPrivileged,
+	)
+	channelStatus := newChannelStatusTracker(cfg, hostSupported)
+	if cfg.HostGuard.Enabled && !hostSupported {
+		hostStatus.SetLastError("host_guard unsupported on this platform")
+		channelStatus.SetLastError(model.ChannelHostGuard, "host_guard unsupported on this platform")
+	}
 	repoRoot, _ := os.Getwd()
+	if strings.TrimSpace(repoRoot) != "" {
+		state.SetEnterpriseIdentity("", map[string]string{
+			"repo_path": strings.TrimSpace(repoRoot),
+		})
+	}
 	lifecycle := newLifecycleTracker(time.Now())
 	enterpriseStatus := newEnterpriseStatusTracker(cfg.EnterpriseEnabled())
 	preflightGuard := newPreflightCircuit()
@@ -790,18 +814,72 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	var settingsWriteMu sync.Mutex
 	if cfg.Console.Listen != "" {
 		dash = dashboard.NewServer(cfg.Console.Listen, cfg.Console.AccessToken, metric, auditLogger, approvals, costEngine, semanticEngine)
+		if startupGeneratedToken {
+			dash.SetStartHook(func() {
+				tokenPath, writeErr := writeGeneratedTokenFile(configPath, cfg.Console.AccessToken)
+				if writeErr != nil {
+					ulog.Warn("dashboard_token_write_failed", "error", writeErr.Error())
+					return
+				}
+				ulog.Info("dashboard_token_generated",
+					"access_token_fingerprint", tokenFingerprint(cfg.Console.AccessToken),
+					"token_file", tokenPath,
+				)
+			})
+		}
 		dash.SetRotateHook(func(token string) {
 			state.SetAccessToken(token)
-			ulog.Info("dashboard_token_rotated")
+			tokenPath, writeErr := writeGeneratedTokenFile(configPath, token)
+			if writeErr != nil {
+				ulog.Warn("dashboard_token_write_failed", "error", writeErr.Error())
+			}
+			ulog.Info("dashboard_token_rotated",
+				"access_token_fingerprint", tokenFingerprint(token),
+				"token_file", tokenPath,
+			)
 		})
 		dash.SetSettingsProvider(func() map[string]any {
-			return buildDashboardSettingsSnapshot(state.Config())
+			runtimeCfg := state.Config()
+			runtimeSnapshot := buildDashboardSettingsSnapshot(runtimeCfg)
+
+			absConfigPath, err := filepath.Abs(configPath)
+			if err != nil {
+				return runtimeSnapshot
+			}
+			fileCfg, err := config.Load(absConfigPath)
+			if err != nil {
+				return runtimeSnapshot
+			}
+
+			fileSnapshot := buildDashboardSettingsSnapshot(fileCfg)
+			runtimeValues, _ := runtimeSnapshot["values"].(map[string]any)
+			fileSnapshot["runtime_values"] = runtimeValues
+			fileSnapshot["provider"] = "config_file_snapshot"
+			fileSnapshot["runtime_provider"] = "runner_runtime_snapshot"
+			fileSnapshot["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+			return fileSnapshot
 		})
 		dash.SetSystemProvider(func() map[string]any {
+			runtimeCfg := state.Config()
+			channelSnapshot := channelStatus.Snapshot()
+			if c, ok := channelSnapshot["l_http"].(map[string]any); ok {
+				c["listen"] = runtimeCfg.Channels.LHTTP.Listen
+			}
+			if c, ok := channelSnapshot["c_https"].(map[string]any); ok {
+				c["listen"] = runtimeCfg.Channels.CHTTPS.Listen
+				c["mitm_enabled"] = runtimeCfg.Channels.CHTTPS.MITMEnabled
+			}
+			if c, ok := channelSnapshot["host_guard"].(map[string]any); ok {
+				c["listen"] = runtimeCfg.HostGuard.Listen
+				c["mode"] = runtimeCfg.HostGuard.Mode
+				c["tier"] = runtimeCfg.HostGuard.Tier
+			}
 			system := map[string]any{
 				"pricing":    pricingState.Snapshot(),
 				"process":    lifecycle.Snapshot(),
 				"enterprise": enterpriseStatus.Snapshot(),
+				"host_guard": hostStatus.Snapshot(),
+				"channels":   channelSnapshot,
 			}
 			if sseEngine != nil {
 				system["sse"] = sseEngine.Snapshot()
@@ -856,7 +934,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 					"settings":                buildDashboardSettingsSnapshot(state.Config()),
 				}, nil
 			}
-			outcome, err := reloadRuntimeConfigFromPath("dashboard_settings_api", result.ConfigPath, state, dash, costEngine, semanticEngine, sseEngine)
+			outcome, err := reloadRuntimeConfigFromPath("dashboard_settings_api", result.ConfigPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
 			if err != nil {
 				lifecycle.RecordReload("dashboard_settings_api", nil, err, time.Now())
 				return nil, err
@@ -889,6 +967,8 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		costEngine,
 		semanticEngine,
 		sseEngine,
+		hostStatus,
+		channelStatus,
 		func(source string, outcome *runtimeReloadOutcome, reloadErr error) {
 			lifecycle.RecordReload(source, outcome, reloadErr, time.Now())
 		},
@@ -957,6 +1037,8 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		obfuscationEngine,
 		egressStore,
 		func() { _ = terminateChild() },
+		hostStatus,
+		channelStatus,
 	)
 	if err != nil {
 		return err
@@ -969,7 +1051,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	go func() {
 		proxyErrCh <- forwardClientToChild(ctx, state, ss, metric, auditLogger, approvals, costEngine, semanticEngine, adapterRegistry, func() {
 			_ = terminateChild()
-		}, approvalCache, repoRoot, requestSessionMap, wireCodec, outWriter, child.Stdin, os.Stdin)
+		}, approvalCache, repoRoot, requestSessionMap, wireCodec, outWriter, child.Stdin, os.Stdin, channelStatus)
 	}()
 	go func() {
 		proxyErrCh <- forwardChildToClient(wireCodec, outWriter, child.Stdout, requestSessionMap, sseEngine)
@@ -1057,6 +1139,8 @@ func startConfigReloader(
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	sseEngine *sse.Engine,
+	hostStatus *hostGuardStatusTracker,
+	channelStatus *channelStatusTracker,
 	onReload func(source string, outcome *runtimeReloadOutcome, reloadErr error),
 ) (func(), error) {
 	if configPath == "" {
@@ -1104,7 +1188,7 @@ func startConfigReloader(
 	signal.Notify(sigCh, syscall.SIGUSR1)
 
 	triggerReload := func(source string) {
-		outcome, err := reloadRuntimeConfigFromPath(source, absConfigPath, state, dash, costEngine, semanticEngine, sseEngine)
+		outcome, err := reloadRuntimeConfigFromPath(source, absConfigPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
 		if err != nil {
 			if onReload != nil {
 				onReload(source, nil, err)
@@ -1257,15 +1341,40 @@ var (
 		"fail_strategy",
 		"policy_file",
 		"approval.timeout_seconds",
+		"approval.webhook_url",
+		"approval.webhook_timeout_seconds",
 		"cost.*",
 		"semantic.*",
 		"sse.*",
 		"console.access_token",
 		"console.auto_generate_token",
+		"channels.l_ipc.enabled",
+		"channels.l_ipc.fail_strategy",
+		"channels.l_http.enabled",
+		"channels.l_http.fail_strategy",
+		"channels.c_https.enabled",
+		"channels.c_https.fail_strategy",
+		"channels.c_https.mitm_enabled",
+		"host_guard.enabled",
+		"host_guard.mode",
+		"host_guard.tier",
+		"host_guard.fail_strategy",
 	}
 	restartRequiredSettings = []string{
 		"protocol",
-		"channels.*",
+		"channels.l_http.listen",
+		"channels.l_http.max_body_bytes",
+		"channels.c_https.listen",
+		"channels.c_https.max_body_bytes",
+		"channels.c_https.upstream_insecure_skip_verify",
+		"channels.c_https.allowlist",
+		"channels.c_https.allowlist_yaml",
+		"channels.c_https.ca_cert_path",
+		"channels.c_https.ca_key_path",
+		"channels.c_https.leaf_ttl_seconds",
+		"host_guard.listen",
+		"host_guard.probe_backend",
+		"host_guard.poll_interval_seconds",
 		"audit.*",
 		"sessions.*",
 		"pricing.*",
@@ -1278,6 +1387,8 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "mode", Group: "Runtime Guard", Label: "Mode", Type: "select", Help: "strict blocks by policy, observation only audits, manual_approval prefers HITL.", Reload: "hot", Options: []string{"strict", "observation", "manual_approval"}},
 		{Key: "fail_strategy", Group: "Runtime Guard", Label: "Fail Strategy", Type: "select", Help: "fail_closed is safer; fail_open prioritizes availability.", Reload: "hot", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
 		{Key: "approval.timeout_seconds", Group: "Runtime Guard", Label: "Approval Timeout (s)", Type: "int", Help: "How long HITL requests can wait before timeout.", Reload: "hot"},
+		{Key: "approval.webhook_url", Group: "Runtime Guard", Label: "Approval Feishu Webhook URL", Type: "string", Help: "When set, pending HITL approvals trigger Feishu webhook notifications.", Reload: "hot", Placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/..."},
+		{Key: "approval.webhook_timeout_seconds", Group: "Runtime Guard", Label: "Webhook Timeout (s)", Type: "int", Help: "Timeout for approval webhook delivery requests.", Reload: "hot"},
 		{Key: "policy_file", Group: "Runtime Guard", Label: "Policy File", Type: "string", Help: "Policy YAML path loaded by the policy engine.", Reload: "hot", Placeholder: "./policy.default.yaml"},
 		{Key: "cost.enabled", Group: "Cost Guard", Label: "Enable Cost Breaker", Type: "bool", Help: "Enable per-task cost breaker.", Reload: "hot"},
 		{Key: "cost.task_budget_usd", Group: "Cost Guard", Label: "Task Budget (USD)", Type: "float", Help: "Budget limit per task/session chain.", Reload: "hot"},
@@ -1315,6 +1426,13 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "channels.c_https.ca_cert_path", Group: "Protocol & Gateway", Label: "MITM CA Cert Path", Type: "string", Help: "Root certificate path used for CONNECT MITM.", Reload: "restart", Placeholder: "./certs/indie_ca.crt"},
 		{Key: "channels.c_https.ca_key_path", Group: "Protocol & Gateway", Label: "MITM CA Key Path", Type: "string", Help: "Private key path used for CONNECT MITM leaf certs.", Reload: "restart", Placeholder: "./certs/indie_ca.key"},
 		{Key: "channels.c_https.leaf_ttl_seconds", Group: "Protocol & Gateway", Label: "MITM Leaf TTL (s)", Type: "int", Help: "Generated leaf certificate TTL.", Reload: "restart"},
+		{Key: "host_guard.enabled", Group: "Protocol & Gateway", Label: "Enable Host Guard", Type: "bool", Help: "Enable host-level local operation interception channel.", Reload: "hot"},
+		{Key: "host_guard.listen", Group: "Protocol & Gateway", Label: "Host Guard Listen", Type: "string", Help: "Bind address for host guard event ingress.", Reload: "restart", Placeholder: "127.0.0.1:17782"},
+		{Key: "host_guard.mode", Group: "Protocol & Gateway", Label: "Host Guard Mode", Type: "select", Help: "enforce returns block decisions; observe_only focuses on telemetry.", Reload: "hot", Options: []string{"enforce", "observe_only"}},
+		{Key: "host_guard.tier", Group: "Protocol & Gateway", Label: "Host Guard Tier", Type: "select", Help: "auto/tier_a/tier_b collector mode selection.", Reload: "hot", Options: []string{"auto", "tier_a", "tier_b"}},
+		{Key: "host_guard.probe_backend", Group: "Protocol & Gateway", Label: "Host Guard Probe Backend", Type: "string", Help: "Tier-B backend hint (e.g. auditd/ebpf/noop).", Reload: "restart"},
+		{Key: "host_guard.poll_interval_seconds", Group: "Protocol & Gateway", Label: "Host Guard Poll Interval (s)", Type: "int", Help: "Polling interval for user-space collector loops.", Reload: "restart"},
+		{Key: "host_guard.fail_strategy", Group: "Protocol & Gateway", Label: "Host Guard Fail Strategy", Type: "select", Help: "Fail behavior for host-guard parse/eval failures.", Reload: "hot", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
 		{Key: "audit.sqlite_path", Group: "Storage & Console", Label: "Audit SQLite Path", Type: "string", Help: "Local SQLite path for audit ledger.", Reload: "restart", Placeholder: "./audit.db"},
 		{Key: "audit.retention_days", Group: "Storage & Console", Label: "Audit Retention (days)", Type: "int", Help: "Retention window for audit data.", Reload: "restart"},
 		{Key: "audit.max_size_gb", Group: "Storage & Console", Label: "Audit Max Size (GB)", Type: "int64", Help: "Storage cap before pruning.", Reload: "restart"},
@@ -1505,6 +1623,18 @@ func setDashboardSettingValue(cfg *config.Config, key string, value any) error {
 			return fmt.Errorf("%s: %w", key, err)
 		}
 		cfg.Approval.TimeoutSeconds = v
+	case "approval.webhook_url":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Approval.WebhookURL = strings.TrimSpace(v)
+	case "approval.webhook_timeout_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Approval.WebhookTimeoutSeconds = v
 	case "console.listen":
 		v, err := castString(value)
 		if err != nil {
@@ -1865,6 +1995,48 @@ func setDashboardSettingValue(cfg *config.Config, key string, value any) error {
 			return fmt.Errorf("%s: %w", key, err)
 		}
 		cfg.Channels.CHTTPS.LeafTTLSeconds = v
+	case "host_guard.enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.HostGuard.Enabled = v
+	case "host_guard.listen":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.HostGuard.Listen = strings.TrimSpace(v)
+	case "host_guard.mode":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.HostGuard.Mode = strings.TrimSpace(v)
+	case "host_guard.tier":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.HostGuard.Tier = strings.TrimSpace(v)
+	case "host_guard.probe_backend":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.HostGuard.ProbeBackend = strings.TrimSpace(v)
+	case "host_guard.poll_interval_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.HostGuard.PollIntervalSeconds = v
+	case "host_guard.fail_strategy":
+		v, err := castFailStrategy(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.HostGuard.FailStrategy = v
 	default:
 		return fmt.Errorf("unsupported settings key %q", key)
 	}
@@ -2047,6 +2219,10 @@ func dashboardSettingValue(cfg config.Config, key string) (any, bool) {
 		return cfg.PolicyFile, true
 	case "approval.timeout_seconds":
 		return cfg.Approval.TimeoutSeconds, true
+	case "approval.webhook_url":
+		return cfg.Approval.WebhookURL, true
+	case "approval.webhook_timeout_seconds":
+		return cfg.Approval.WebhookTimeoutSeconds, true
 	case "console.listen":
 		return cfg.Console.Listen, true
 	case "console.access_token":
@@ -2167,6 +2343,20 @@ func dashboardSettingValue(cfg config.Config, key string) (any, bool) {
 		return cfg.Channels.CHTTPS.CAKeyPath, true
 	case "channels.c_https.leaf_ttl_seconds":
 		return cfg.Channels.CHTTPS.LeafTTLSeconds, true
+	case "host_guard.enabled":
+		return cfg.HostGuard.Enabled, true
+	case "host_guard.listen":
+		return cfg.HostGuard.Listen, true
+	case "host_guard.mode":
+		return cfg.HostGuard.Mode, true
+	case "host_guard.tier":
+		return cfg.HostGuard.Tier, true
+	case "host_guard.probe_backend":
+		return cfg.HostGuard.ProbeBackend, true
+	case "host_guard.poll_interval_seconds":
+		return cfg.HostGuard.PollIntervalSeconds, true
+	case "host_guard.fail_strategy":
+		return cfg.HostGuard.FailStrategy, true
 	default:
 		return nil, false
 	}
@@ -2205,6 +2395,8 @@ func reloadRuntimeConfigFromPath(
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	sseEngine *sse.Engine,
+	hostStatus *hostGuardStatusTracker,
+	channelStatus *channelStatusTracker,
 ) (runtimeReloadOutcome, error) {
 	oldCfg := state.Config()
 	newCfg, err := config.Load(absConfigPath)
@@ -2238,6 +2430,14 @@ func reloadRuntimeConfigFromPath(
 	if sseEngine != nil {
 		sseEngine.UpdateConfig(toSSEConfig(effectiveCfg.SSE))
 	}
+	supported := hostguard.IsSupportedRuntime()
+	privileged := hostguard.IsPrivilegedRuntime()
+	if hostStatus != nil {
+		hostStatus.ApplyRuntimeConfig(effectiveCfg.HostGuard, supported, privileged, runtime.GOOS)
+	}
+	if channelStatus != nil {
+		channelStatus.ApplyConfig(effectiveCfg, supported)
+	}
 	if dash != nil {
 		dash.SetAccessToken(effectiveCfg.Console.AccessToken)
 	}
@@ -2265,7 +2465,9 @@ func reloadRuntimeConfigFromPath(
 // - cost.enabled / task_budget_usd / terminate_on_exceed / default rates
 // - semantic.enabled / semantic window + thresholds / llm scoring parameters
 // - sse.* analyzer config
-// Static-only (restart required): protocol, pricing remote sync parameters, channels.
+// - channel runtime toggles (enabled/fail_strategy, c_https.mitm_enabled)
+// - host_guard runtime toggles (enabled/mode/tier/fail_strategy)
+// Static-only (restart required): protocol, pricing remote sync parameters, listen/body/cert paths.
 func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []string) {
 	merged := oldCfg
 	ignored := make([]string, 0, 8)
@@ -2289,6 +2491,17 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	merged.Semantic.LLMMinHeuristicScore = newCfg.Semantic.LLMMinHeuristicScore
 	merged.Semantic.LLMScoreWeight = newCfg.Semantic.LLMScoreWeight
 	merged.SSE = newCfg.SSE
+	merged.Channels.LIPC.Enabled = newCfg.Channels.LIPC.Enabled
+	merged.Channels.LIPC.FailStrategy = newCfg.Channels.LIPC.FailStrategy
+	merged.Channels.LHTTP.Enabled = newCfg.Channels.LHTTP.Enabled
+	merged.Channels.LHTTP.FailStrategy = newCfg.Channels.LHTTP.FailStrategy
+	merged.Channels.CHTTPS.Enabled = newCfg.Channels.CHTTPS.Enabled
+	merged.Channels.CHTTPS.FailStrategy = newCfg.Channels.CHTTPS.FailStrategy
+	merged.Channels.CHTTPS.MITMEnabled = newCfg.Channels.CHTTPS.MITMEnabled
+	merged.HostGuard.Enabled = newCfg.HostGuard.Enabled
+	merged.HostGuard.Mode = newCfg.HostGuard.Mode
+	merged.HostGuard.Tier = newCfg.HostGuard.Tier
+	merged.HostGuard.FailStrategy = newCfg.HostGuard.FailStrategy
 
 	if oldCfg.Console.Listen != newCfg.Console.Listen {
 		ignored = append(ignored, "console.listen")
@@ -2341,14 +2554,41 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	if oldCfg.Protocol != newCfg.Protocol {
 		ignored = append(ignored, "protocol")
 	}
-	if !channelConfigEqual(oldCfg.Channels.LIPC, newCfg.Channels.LIPC) {
-		ignored = append(ignored, "channels.l_ipc")
+	if oldCfg.Channels.LHTTP.Listen != newCfg.Channels.LHTTP.Listen {
+		ignored = append(ignored, "channels.l_http.listen")
 	}
-	if !channelConfigEqual(oldCfg.Channels.LHTTP, newCfg.Channels.LHTTP) {
-		ignored = append(ignored, "channels.l_http")
+	if oldCfg.Channels.LHTTP.MaxBodyBytes != newCfg.Channels.LHTTP.MaxBodyBytes {
+		ignored = append(ignored, "channels.l_http.max_body_bytes")
 	}
-	if !channelConfigEqual(oldCfg.Channels.CHTTPS, newCfg.Channels.CHTTPS) {
-		ignored = append(ignored, "channels.c_https")
+	if oldCfg.Channels.CHTTPS.Listen != newCfg.Channels.CHTTPS.Listen {
+		ignored = append(ignored, "channels.c_https.listen")
+	}
+	if oldCfg.Channels.CHTTPS.MaxBodyBytes != newCfg.Channels.CHTTPS.MaxBodyBytes {
+		ignored = append(ignored, "channels.c_https.max_body_bytes")
+	}
+	if oldCfg.Channels.CHTTPS.UpstreamInsecureSkipVerify != newCfg.Channels.CHTTPS.UpstreamInsecureSkipVerify {
+		ignored = append(ignored, "channels.c_https.upstream_insecure_skip_verify")
+	}
+	if oldCfg.Channels.CHTTPS.AllowlistYAML != newCfg.Channels.CHTTPS.AllowlistYAML || !stringSliceEqual(oldCfg.Channels.CHTTPS.Allowlist, newCfg.Channels.CHTTPS.Allowlist) {
+		ignored = append(ignored, "channels.c_https.allowlist")
+	}
+	if oldCfg.Channels.CHTTPS.CACertPath != newCfg.Channels.CHTTPS.CACertPath {
+		ignored = append(ignored, "channels.c_https.ca_cert_path")
+	}
+	if oldCfg.Channels.CHTTPS.CAKeyPath != newCfg.Channels.CHTTPS.CAKeyPath {
+		ignored = append(ignored, "channels.c_https.ca_key_path")
+	}
+	if oldCfg.Channels.CHTTPS.LeafTTLSeconds != newCfg.Channels.CHTTPS.LeafTTLSeconds {
+		ignored = append(ignored, "channels.c_https.leaf_ttl_seconds")
+	}
+	if oldCfg.HostGuard.Listen != newCfg.HostGuard.Listen {
+		ignored = append(ignored, "host_guard.listen")
+	}
+	if oldCfg.HostGuard.ProbeBackend != newCfg.HostGuard.ProbeBackend {
+		ignored = append(ignored, "host_guard.probe_backend")
+	}
+	if oldCfg.HostGuard.PollIntervalSeconds != newCfg.HostGuard.PollIntervalSeconds {
+		ignored = append(ignored, "host_guard.poll_interval_seconds")
 	}
 	if oldCfg.Semantic.QueueSize != newCfg.Semantic.QueueSize {
 		ignored = append(ignored, "semantic.queue_size")
@@ -2359,24 +2599,12 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	return merged, ignored
 }
 
-func channelConfigEqual(a, b config.ChannelConfig) bool {
-	if a.Enabled != b.Enabled ||
-		a.Listen != b.Listen ||
-		a.FailStrategy != b.FailStrategy ||
-		a.MaxBodyBytes != b.MaxBodyBytes ||
-		a.MITMEnabled != b.MITMEnabled ||
-		a.UpstreamInsecureSkipVerify != b.UpstreamInsecureSkipVerify ||
-		a.AllowlistYAML != b.AllowlistYAML ||
-		a.CACertPath != b.CACertPath ||
-		a.CAKeyPath != b.CAKeyPath ||
-		a.LeafTTLSeconds != b.LeafTTLSeconds {
+func stringSliceEqual(a, b []string) bool {
+	if len(a) != len(b) {
 		return false
 	}
-	if len(a.Allowlist) != len(b.Allowlist) {
-		return false
-	}
-	for i := range a.Allowlist {
-		if a.Allowlist[i] != b.Allowlist[i] {
+	for i := range a {
+		if a[i] != b[i] {
 			return false
 		}
 	}
@@ -2401,6 +2629,7 @@ func forwardClientToChild(
 	clientWriter *frameWriter,
 	childIn io.WriteCloser,
 	in io.Reader,
+	channelStatus *channelStatusTracker,
 ) error {
 	reader := bufio.NewReader(in)
 	childWriter := bufio.NewWriter(childIn)
@@ -2421,40 +2650,54 @@ func forwardClientToChild(
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
+			channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 			return err
 		}
 
 		cfg, pe := state.Snapshot()
-		if !cfg.ChannelEnabled(model.ChannelLIPC) {
+		if !state.ChannelEnabled(model.ChannelLIPC) {
 			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
 			if err := childWriter.Flush(); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
+			channelStatus.MarkEvent(model.ChannelLIPC, time.Now())
+			channelStatus.ClearLastError(model.ChannelLIPC)
 			continue
 		}
 
 		inReq, err := parseInboundRequest(cfg.Protocol, payload)
 		if err != nil {
 			if cfg.ChannelFailStrategy(model.ChannelLIPC) == model.FailClosed {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return fmt.Errorf("decode request payload: %w", err)
 			}
 			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
 			if err := childWriter.Flush(); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
+			channelStatus.MarkEvent(model.ChannelLIPC, time.Now())
+			channelStatus.ClearLastError(model.ChannelLIPC)
 			continue
 		}
 		if inReq == nil || inReq.Call == nil {
 			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
 			if err := childWriter.Flush(); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
+			channelStatus.MarkEvent(model.ChannelLIPC, time.Now())
+			channelStatus.ClearLastError(model.ChannelLIPC)
 			continue
 		}
 
@@ -2469,6 +2712,7 @@ func forwardClientToChild(
 			call.Subject = subject
 			call.Identity = identity
 		}
+		ensureRepoIdentity(call, repoRoot)
 		call.RiskSignature = risk.BuildRiskSignature(call, "")
 		if adapterRegistry != nil {
 			nreq, normalizeErr := adapterRegistry.Normalize(call)
@@ -2501,21 +2745,10 @@ func forwardClientToChild(
 		observationMode := strings.EqualFold(cfg.Mode, "observation")
 
 		denyCurrent := func(reason string, latency time.Duration) error {
+			channelStatus.MarkEvent(model.ChannelLIPC, time.Now())
+			channelStatus.ClearLastError(model.ChannelLIPC)
 			metric.ObserveChannelDenied(call.Channel)
-			auditLogger.Log(model.AuditEvent{
-				Timestamp: time.Now(),
-				RequestID: call.RequestID,
-				SessionID: call.SessionID,
-				Subject:   call.Subject,
-				Identity:  call.Identity,
-				Method:    call.Method,
-				ToolName:  call.ToolName,
-				Channel:   call.Channel,
-				Direction: call.Direction,
-				Decision:  model.Deny,
-				Reason:    reason,
-				LatencyMs: latency.Milliseconds(),
-			})
+			auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, reason, latency))
 			ulog.Warn("tool_call_denied",
 				"request_id", call.RequestID,
 				"session_id", call.SessionID,
@@ -2531,7 +2764,11 @@ func forwardClientToChild(
 			if respProtocol == "" {
 				respProtocol = cfg.Protocol
 			}
-			return clientWriter.Write(denyPayload(respProtocol, inReq.ResponseID, reason))
+			if err := clientWriter.Write(denyPayload(respProtocol, inReq.ResponseID, reason)); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
+				return err
+			}
+			return nil
 		}
 
 		forwardAllowed := func(allowReason string, latency time.Duration) error {
@@ -2558,20 +2795,7 @@ func forwardClientToChild(
 				semanticEngine.Submit(call, sctx)
 			}
 
-			auditLogger.Log(model.AuditEvent{
-				Timestamp: time.Now(),
-				RequestID: call.RequestID,
-				SessionID: call.SessionID,
-				Subject:   call.Subject,
-				Identity:  call.Identity,
-				Method:    call.Method,
-				ToolName:  call.ToolName,
-				Channel:   call.Channel,
-				Direction: call.Direction,
-				Decision:  model.Allow,
-				Reason:    allowReason,
-				LatencyMs: latency.Milliseconds(),
-			})
+			auditLogger.Log(auditEventFromCall(cfg, call, model.Allow, allowReason, latency))
 			ulog.Info("tool_call_allowed",
 				"request_id", call.RequestID,
 				"session_id", call.SessionID,
@@ -2581,9 +2805,16 @@ func forwardClientToChild(
 				"latency_ms", latency.Milliseconds(),
 			)
 			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
-			return childWriter.Flush()
+			if err := childWriter.Flush(); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
+				return err
+			}
+			channelStatus.MarkEvent(model.ChannelLIPC, time.Now())
+			channelStatus.ClearLastError(model.ChannelLIPC)
+			return nil
 		}
 
 		if !observationMode {
@@ -2603,15 +2834,7 @@ func forwardClientToChild(
 					if errors.Is(scanErr, context.DeadlineExceeded) || errors.Is(scanErr, context.Canceled) {
 						timeoutState := guard.OnTimeout(now)
 						if timeoutState.EscalatedNow && auditLogger != nil {
-							auditLogger.Log(model.AuditEvent{
-								Timestamp: now,
-								RequestID: call.RequestID,
-								SessionID: call.SessionID,
-								Method:    call.Method,
-								ToolName:  call.ToolName,
-								Decision:  model.Deny,
-								Reason:    "PREFLIGHT_CIRCUIT_ESCALATED",
-							})
+							auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, "PREFLIGHT_CIRCUIT_ESCALATED", 0))
 						}
 						if timeoutState.Escalated {
 							if err := denyCurrent("PREFLIGHT_TIMEOUT_FAIL_CLOSED", 0); err != nil {
@@ -2620,15 +2843,7 @@ func forwardClientToChild(
 							continue
 						}
 						if auditLogger != nil {
-							auditLogger.Log(model.AuditEvent{
-								Timestamp: now,
-								RequestID: call.RequestID,
-								SessionID: call.SessionID,
-								Method:    call.Method,
-								ToolName:  call.ToolName,
-								Decision:  model.Allow,
-								Reason:    "PREFLIGHT_TIMEOUT_FAIL_OPEN",
-							})
+							auditLogger.Log(auditEventFromCall(cfg, call, model.Allow, "PREFLIGHT_TIMEOUT_FAIL_OPEN", 0))
 						}
 					} else {
 						guard.OnSuccess(now)
@@ -2701,20 +2916,7 @@ func forwardClientToChild(
 			if semanticEngine != nil {
 				semanticEngine.Submit(call, sctx)
 			}
-			auditLogger.Log(model.AuditEvent{
-				Timestamp: time.Now(),
-				RequestID: call.RequestID,
-				SessionID: call.SessionID,
-				Subject:   call.Subject,
-				Identity:  call.Identity,
-				Method:    call.Method,
-				ToolName:  call.ToolName,
-				Channel:   call.Channel,
-				Direction: call.Direction,
-				Decision:  decision,
-				Reason:    "OBSERVE:" + reason,
-				LatencyMs: latency.Milliseconds(),
-			})
+			auditLogger.Log(auditEventFromCall(cfg, call, decision, "OBSERVE:"+reason, latency))
 			ulog.Info("tool_call_observed",
 				"request_id", call.RequestID,
 				"session_id", call.SessionID,
@@ -2724,11 +2926,15 @@ func forwardClientToChild(
 				"latency_ms", latency.Milliseconds(),
 			)
 			if err := wireCodec.WritePayload(childWriter, payload); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
 			if err := childWriter.Flush(); err != nil {
+				channelStatus.SetLastError(model.ChannelLIPC, err.Error())
 				return err
 			}
+			channelStatus.MarkEvent(model.ChannelLIPC, time.Now())
+			channelStatus.ClearLastError(model.ChannelLIPC)
 			continue
 		}
 
@@ -2756,6 +2962,7 @@ func forwardClientToChild(
 				decision = model.Deny
 				reason = "SEC-HITL-ERR"
 			} else {
+				notifyApprovalWebhook(cfg, pending, call)
 				metric.Observe(metrics.EventPendingInc)
 				waitDecision, finalState, waitErr := approvals.Wait(pending.RequestID, cfg.ApprovalTimeout())
 				metric.Observe(metrics.EventPendingDec)

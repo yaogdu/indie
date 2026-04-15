@@ -454,6 +454,48 @@ const indexHTML = `<!doctype html>
       color: #a11f2d;
     }
 
+    .traffic-toolbar,
+    .audit-toolbar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .traffic-toolbar select,
+    .traffic-toolbar input,
+    .traffic-toolbar button,
+    .audit-toolbar select,
+    .audit-toolbar input,
+    .audit-toolbar button {
+      font: inherit;
+      font-size: 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 10px;
+      background: #f7fbfd;
+      color: #18324d;
+      min-width: 0;
+    }
+
+    .traffic-toolbar button,
+    .audit-toolbar button {
+      cursor: pointer;
+      font-weight: 700;
+      background: #ecf5fb;
+    }
+
+    .traffic-summary {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
     .settings-toolbar {
       display: flex;
       gap: 8px;
@@ -664,6 +706,14 @@ const indexHTML = `<!doctype html>
       .toolbar input {
         width: 100%;
       }
+      .traffic-toolbar,
+      .audit-toolbar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .traffic-toolbar button,
+      .audit-toolbar button {
+        width: 100%;
+      }
       .ops-grid {
         grid-template-columns: 1fr;
       }
@@ -682,6 +732,35 @@ const indexHTML = `<!doctype html>
       paused: false,
       filterDecision: 'ALL',
       filterKeyword: '',
+      trafficWindow: '24h',
+      trafficDecision: 'ALL',
+      trafficChannel: 'ALL',
+      trafficProtocol: 'ALL',
+      trafficProvider: 'ALL',
+      trafficRepo: 'ALL',
+      trafficSession: '',
+      trafficAPIKey: '',
+      trafficRequest: '',
+      trafficKeyword: '',
+      trafficItems: [],
+      trafficPage: 1,
+      trafficPageSize: 100,
+      costWindow: '24h',
+      costSessionID: '',
+      costRepo: '',
+      auditItems: [],
+      auditWindow: '24h',
+      auditDecision: 'ALL',
+      auditChannel: 'ALL',
+      auditProtocol: 'ALL',
+      auditProvider: 'ALL',
+      auditRepo: 'ALL',
+      auditSession: '',
+      auditAPIKey: '',
+      auditRequest: '',
+      auditKeyword: '',
+      auditPage: 1,
+      auditPageSize: 50,
       approvalHistoryStatus: 'ALL',
       approvalHistoryWindow: '24h',
       activePanel: 'overview',
@@ -870,8 +949,10 @@ const indexHTML = `<!doctype html>
       const items = [
         {id: 'overview', label: 'Overview'},
         {id: 'operations', label: 'Operations'},
+        {id: 'cost', label: 'Cost Analytics'},
         {id: 'approvals', label: 'Pending Approvals'},
         {id: 'audits', label: 'Audit Timeline'},
+        {id: 'traffic', label: 'Traffic Logs'},
         {id: 'semantic', label: 'Semantic Alerts'},
         {id: 'history', label: 'Approval History'},
         {id: 'settings', label: 'Settings'}
@@ -892,22 +973,417 @@ const indexHTML = `<!doctype html>
       }
     }
 
+    function applyAuditStateToControls() {
+      const map = {
+        audit_window: state.auditWindow,
+        audit_decision: state.auditDecision,
+        audit_channel: state.auditChannel,
+        audit_protocol: state.auditProtocol,
+        audit_provider: state.auditProvider,
+        audit_repo: state.auditRepo,
+        audit_session: state.auditSession,
+        audit_api_key: state.auditAPIKey,
+        audit_request: state.auditRequest,
+        audit_keyword: state.auditKeyword,
+      };
+      for (const key of Object.keys(map)) {
+        const node = document.getElementById(key);
+        if (!node) continue;
+        node.value = String(map[key] || '');
+      }
+    }
+
+    function syncAuditStateFromControls() {
+      const pick = function(id, fallback) {
+        const node = document.getElementById(id);
+        if (!node) return fallback;
+        return String(node.value == null ? '' : node.value);
+      };
+      state.auditWindow = pick('audit_window', '24h') || '24h';
+      state.auditDecision = pick('audit_decision', 'ALL') || 'ALL';
+      state.auditChannel = pick('audit_channel', 'ALL') || 'ALL';
+      state.auditProtocol = pick('audit_protocol', 'ALL') || 'ALL';
+      state.auditProvider = pick('audit_provider', 'ALL') || 'ALL';
+      state.auditRepo = pick('audit_repo', 'ALL') || 'ALL';
+      state.auditSession = pick('audit_session', '');
+      state.auditAPIKey = pick('audit_api_key', '');
+      state.auditRequest = pick('audit_request', '');
+      state.auditKeyword = pick('audit_keyword', '');
+    }
+
+    function resetAuditFilters() {
+      state.auditWindow = '24h';
+      state.auditDecision = 'ALL';
+      state.auditChannel = 'ALL';
+      state.auditProtocol = 'ALL';
+      state.auditProvider = 'ALL';
+      state.auditRepo = 'ALL';
+      state.auditSession = '';
+      state.auditAPIKey = '';
+      state.auditRequest = '';
+      state.auditKeyword = '';
+      state.auditPage = 1;
+      applyAuditStateToControls();
+      renderTables();
+    }
+
     function filterAudits(items) {
-      const keyword = state.filterKeyword.trim().toLowerCase();
-      let out = items.slice();
-      if (state.filterDecision !== 'ALL') {
-        out = out.filter(function(x) {
-          return String(x.decision || '').toUpperCase() === state.filterDecision;
-        });
+      const now = Date.now();
+      const windowMS = trafficWindowMillis(state.auditWindow);
+      const decision = String(state.auditDecision || 'ALL').toUpperCase();
+      const channel = String(state.auditChannel || 'ALL').toLowerCase();
+      const protocol = String(state.auditProtocol || 'ALL').toLowerCase();
+      const provider = String(state.auditProvider || 'ALL').toLowerCase();
+      const repo = String(state.auditRepo || 'ALL').toLowerCase();
+      const sessionNeedle = String(state.auditSession || '').trim().toLowerCase();
+      const apiKeyNeedle = String(state.auditAPIKey || '').trim().toLowerCase();
+      const requestNeedle = String(state.auditRequest || '').trim().toLowerCase();
+      const keyword = String(state.auditKeyword || '').trim().toLowerCase();
+      return (items || []).filter(function(item) {
+        const tsRaw = String(item && item.timestamp ? item.timestamp : '').trim();
+        if (windowMS > 0) {
+          const ts = new Date(tsRaw);
+          if (Number.isNaN(ts.getTime())) return false;
+          if ((now - ts.getTime()) > windowMS) return false;
+        }
+        const itemDecision = String(item && item.decision ? item.decision : '').toUpperCase();
+        if (decision !== 'ALL' && itemDecision !== decision) return false;
+        const itemChannel = String(item && item.channel ? item.channel : '').toLowerCase();
+        if (channel !== 'all' && itemChannel !== channel) return false;
+        const itemProtocol = String(item && item.protocol ? item.protocol : '').toLowerCase();
+        if (protocol !== 'all' && itemProtocol !== protocol) return false;
+        const itemProvider = String(item && item.provider ? item.provider : '').toLowerCase();
+        if (provider !== 'all' && itemProvider !== provider) return false;
+        const itemRepo = auditRepo(item).toLowerCase();
+        if (repo !== 'all' && itemRepo !== repo) return false;
+        const itemSession = String(item && item.session_id ? item.session_id : '').toLowerCase();
+        if (sessionNeedle && !itemSession.includes(sessionNeedle)) return false;
+        const itemAPIKey = apiKeyLabel(item && item.api_key).toLowerCase();
+        if (apiKeyNeedle && !itemAPIKey.includes(apiKeyNeedle)) return false;
+        const itemReq = String(item && item.request_id ? item.request_id : '').toLowerCase();
+        if (requestNeedle && !itemReq.includes(requestNeedle)) return false;
+        if (keyword) {
+          const fields = [
+            itemReq,
+            itemSession,
+            String(item && item.tool_name ? item.tool_name : '').toLowerCase(),
+            String(item && item.action ? item.action : '').toLowerCase(),
+            String(item && item.reason ? item.reason : '').toLowerCase(),
+            String(item && item.method ? item.method : '').toLowerCase(),
+            itemProtocol,
+            itemProvider,
+            itemRepo,
+            itemChannel,
+            itemAPIKey,
+          ];
+          if (!fields.some(function(x) { return x.includes(keyword); })) return false;
+        }
+        return true;
+      });
+    }
+
+    function paginateItems(items, page, pageSize) {
+      const total = Array.isArray(items) ? items.length : 0;
+      if (total === 0) {
+        return {total: 0, page: 1, pageSize: pageSize, pages: 1, items: []};
       }
-      if (keyword) {
-        out = out.filter(function(x) {
-          return String(x.request_id || '').toLowerCase().includes(keyword) ||
-            String(x.tool_name || '').toLowerCase().includes(keyword) ||
-            String(x.reason || '').toLowerCase().includes(keyword);
-        });
+      const size = Math.max(1, Number(pageSize) || 1);
+      const pages = Math.max(1, Math.ceil(total / size));
+      const cur = Math.min(Math.max(1, Number(page) || 1), pages);
+      const start = (cur - 1) * size;
+      const end = Math.min(total, start + size);
+      return {
+        total: total,
+        page: cur,
+        pageSize: size,
+        pages: pages,
+        items: items.slice(start, end)
+      };
+    }
+
+    function trafficWindowMillis(windowKey) {
+      const key = String(windowKey || 'all').toLowerCase();
+      if (key === '5m') return 5 * 60 * 1000;
+      if (key === '15m') return 15 * 60 * 1000;
+      if (key === '1h') return 60 * 60 * 1000;
+      if (key === '24h') return 24 * 60 * 60 * 1000;
+      if (key === '7d') return 7 * 24 * 60 * 60 * 1000;
+      return 0;
+    }
+
+    function costWindowMillis(windowKey) {
+      return trafficWindowMillis(windowKey);
+    }
+
+    function apiKeyLabel(value) {
+      const raw = String(value == null ? '' : value).trim();
+      return raw === '' ? 'N/A (not observable)' : raw;
+    }
+
+    function auditRepo(item) {
+      const topLevelRepo = String(item && item.repo ? item.repo : '').trim();
+      if (topLevelRepo) return topLevelRepo;
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      const repoPath = String(identity.repo_path || identity.repo_root || '').trim();
+      if (repoPath) return repoPath;
+      const repoRemote = String(identity.repo_remote || '').trim();
+      if (repoRemote) return repoRemote;
+      const subject = String(item && item.subject ? item.subject : '').trim();
+      if (subject && (subject.startsWith('/') || subject.includes('://') || subject.includes('.git'))) {
+        return subject;
       }
-      return out;
+      return '';
+    }
+
+    function syncCostStateFromControls() {
+      const pick = function(id, fallback) {
+        const node = document.getElementById(id);
+        if (!node) return fallback;
+        return String(node.value == null ? '' : node.value);
+      };
+      state.costWindow = pick('cost_window', '24h') || '24h';
+      state.costSessionID = pick('cost_session', '');
+      state.costRepo = pick('cost_repo', '');
+    }
+
+    function applyCostStateToControls() {
+      const map = {
+        cost_window: state.costWindow,
+        cost_session: state.costSessionID,
+        cost_repo: state.costRepo,
+      };
+      for (const key of Object.keys(map)) {
+        const node = document.getElementById(key);
+        if (!node) continue;
+        node.value = String(map[key] || '');
+      }
+    }
+
+    function resetCostFilters() {
+      state.costWindow = '24h';
+      state.costSessionID = '';
+      state.costRepo = '';
+      applyCostStateToControls();
+      renderCostAnalytics();
+    }
+
+    function auditTarget(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      const connectTarget = String(identity.connect_target || '').trim();
+      if (connectTarget) return connectTarget;
+      const host = String(identity.target_host || identity.connect_host || '').trim();
+      const path = String(identity.target_path || '').trim();
+      const query = String(identity.target_query || '').trim();
+      if (host || path) {
+        const pathPart = path ? path : '';
+        const queryPart = query ? ('?' + query) : '';
+        return host + pathPart + queryPart;
+      }
+      const reason = String(item && item.reason ? item.reason : '').trim();
+      if (reason.startsWith('C_HTTPS_UNKNOWN_EGRESS:')) {
+        const parts = reason.split(':');
+        if (parts.length >= 3) {
+          const maybeHost = String(parts[parts.length - 1] || '').trim();
+          if (maybeHost && maybeHost.includes('.')) return maybeHost;
+        }
+      }
+      return '';
+    }
+
+    function auditPath(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      const path = String(identity.target_path || '').trim();
+      const query = String(identity.target_query || '').trim();
+      if (path) {
+        return path + (query ? ('?' + query) : '');
+      }
+      const method = String(item && item.method ? item.method : '').toLowerCase();
+      if (method.includes('https/connect') || method.includes('http/connect')) {
+        return '(CONNECT no path)';
+      }
+      return '-';
+    }
+
+    function auditRequestPreview(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      return String(identity.request_preview || '').trim();
+    }
+
+    function auditResponsePreview(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      return String(identity.response_preview || '').trim();
+    }
+
+    function uniqueTrafficValues(items, key) {
+      const set = new Set();
+      for (const item of (items || [])) {
+        const value = String(item && item[key] ? item[key] : '').trim();
+        if (value) set.add(value);
+      }
+      return Array.from(set).sort(function(a, b) { return a.localeCompare(b); });
+    }
+
+    function uniqueTrafficRepoValues(items) {
+      const set = new Set();
+      for (const item of (items || [])) {
+        const value = auditRepo(item);
+        if (value) set.add(value);
+      }
+      return Array.from(set).sort(function(a, b) { return a.localeCompare(b); });
+    }
+
+    function refreshTrafficFilterOptions(items) {
+      const update = function(id, label, values, selected) {
+        const node = document.getElementById(id);
+        if (!node) return;
+        const known = ['ALL'].concat(values || []);
+        node.innerHTML = known.map(function(v) {
+          return '<option value="' + esc(v) + '">' + esc(v === 'ALL' ? label : v) + '</option>';
+        }).join('');
+        node.value = known.includes(selected) ? selected : 'ALL';
+      };
+      update('traffic_channel', 'Channel: ALL', uniqueTrafficValues(items, 'channel'), state.trafficChannel);
+      update('traffic_protocol', 'Protocol: ALL', uniqueTrafficValues(items, 'protocol'), state.trafficProtocol);
+      update('traffic_provider', 'Provider: ALL', uniqueTrafficValues(items, 'provider'), state.trafficProvider);
+      update('traffic_repo', 'Repo: ALL', uniqueTrafficRepoValues(items), state.trafficRepo);
+    }
+
+    function refreshAuditFilterOptions(items) {
+      const update = function(id, label, values, selected) {
+        const node = document.getElementById(id);
+        if (!node) return;
+        const known = ['ALL'].concat(values || []);
+        node.innerHTML = known.map(function(v) {
+          return '<option value="' + esc(v) + '">' + esc(v === 'ALL' ? label : v) + '</option>';
+        }).join('');
+        node.value = known.includes(selected) ? selected : 'ALL';
+      };
+      update('audit_channel', 'Channel: ALL', uniqueTrafficValues(items, 'channel'), state.auditChannel);
+      update('audit_protocol', 'Protocol: ALL', uniqueTrafficValues(items, 'protocol'), state.auditProtocol);
+      update('audit_provider', 'Provider: ALL', uniqueTrafficValues(items, 'provider'), state.auditProvider);
+      update('audit_repo', 'Repo: ALL', uniqueTrafficRepoValues(items), state.auditRepo);
+    }
+
+    function filterTraffic(items) {
+      const now = Date.now();
+      const windowMS = trafficWindowMillis(state.trafficWindow);
+      const decision = String(state.trafficDecision || 'ALL').toUpperCase();
+      const channel = String(state.trafficChannel || 'ALL').toLowerCase();
+      const protocol = String(state.trafficProtocol || 'ALL').toLowerCase();
+      const provider = String(state.trafficProvider || 'ALL').toLowerCase();
+      const repo = String(state.trafficRepo || 'ALL').toLowerCase();
+      const sessionNeedle = String(state.trafficSession || '').trim().toLowerCase();
+      const apiKeyNeedle = String(state.trafficAPIKey || '').trim().toLowerCase();
+      const requestNeedle = String(state.trafficRequest || '').trim().toLowerCase();
+      const keyword = String(state.trafficKeyword || '').trim().toLowerCase();
+      return (items || []).filter(function(item) {
+        const tsRaw = String(item && item.timestamp ? item.timestamp : '').trim();
+        if (windowMS > 0) {
+          const ts = new Date(tsRaw);
+          if (Number.isNaN(ts.getTime())) return false;
+          if ((now - ts.getTime()) > windowMS) return false;
+        }
+        const itemDecision = String(item && item.decision ? item.decision : '').toUpperCase();
+        if (decision !== 'ALL' && itemDecision !== decision) return false;
+        const itemChannel = String(item && item.channel ? item.channel : '').toLowerCase();
+        if (channel !== 'all' && itemChannel !== channel) return false;
+        const itemTarget = auditTarget(item).toLowerCase();
+        const itemReqPreview = auditRequestPreview(item).toLowerCase();
+        const itemRespPreview = auditResponsePreview(item).toLowerCase();
+        const itemProtocol = String(item && item.protocol ? item.protocol : '').toLowerCase();
+        if (protocol !== 'all' && itemProtocol !== protocol) return false;
+        const itemProvider = String(item && item.provider ? item.provider : '').toLowerCase();
+        if (provider !== 'all' && itemProvider !== provider) return false;
+        const itemRepo = auditRepo(item).toLowerCase();
+        if (repo !== 'all' && itemRepo !== repo) return false;
+        const itemSession = String(item && item.session_id ? item.session_id : '').toLowerCase();
+        if (sessionNeedle && !itemSession.includes(sessionNeedle)) return false;
+        const itemAPIKey = apiKeyLabel(item && item.api_key).toLowerCase();
+        if (apiKeyNeedle && !itemAPIKey.includes(apiKeyNeedle)) return false;
+        const itemReq = String(item && item.request_id ? item.request_id : '').toLowerCase();
+        if (requestNeedle && !itemReq.includes(requestNeedle)) return false;
+        if (keyword) {
+          const fields = [
+            itemReq,
+            itemSession,
+            String(item && item.tool_name ? item.tool_name : '').toLowerCase(),
+            String(item && item.action ? item.action : '').toLowerCase(),
+            String(item && item.reason ? item.reason : '').toLowerCase(),
+            String(item && item.method ? item.method : '').toLowerCase(),
+            itemProtocol,
+            itemProvider,
+            itemRepo,
+            itemTarget,
+            itemReqPreview,
+            itemRespPreview,
+            itemChannel,
+            itemAPIKey,
+          ];
+          if (!fields.some(function(x) { return x.includes(keyword); })) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderTrafficLogs() {
+      const tbody = document.getElementById('traffic_tbody');
+      if (!tbody) return;
+      let items = Array.isArray(state.trafficItems) ? state.trafficItems.slice() : [];
+      refreshTrafficFilterOptions(items);
+      syncTrafficStateFromControls();
+      let filtered = filterTraffic(items);
+      filtered = filtered.slice().sort(function(a, b) {
+        return new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime();
+      });
+      const pageData = paginateItems(filtered, state.trafficPage, state.trafficPageSize);
+      state.trafficPage = pageData.page;
+      const total = pageData.total;
+      const shown = pageData.items;
+      const summary = document.getElementById('traffic_summary');
+      if (summary) {
+        summary.innerHTML =
+          '<span>matched=' + esc(String(total)) + '</span>' +
+          '<span>showing=' + esc(String(shown.length)) + '</span>' +
+          '<span>source=' + esc(String(items.length)) + '</span>' +
+          '<span>page=' + esc(String(pageData.page)) + '/' + esc(String(pageData.pages)) + '</span>';
+      }
+      const pageState = document.getElementById('traffic_page_state');
+      if (pageState) pageState.innerText = 'Page ' + String(pageData.page) + ' / ' + String(pageData.pages);
+      const prevBtn = document.getElementById('btn_traffic_prev');
+      if (prevBtn) prevBtn.disabled = pageData.page <= 1;
+      const nextBtn = document.getElementById('btn_traffic_next');
+      if (nextBtn) nextBtn.disabled = pageData.page >= pageData.pages;
+      const sizeSel = document.getElementById('traffic_page_size');
+      if (sizeSel) sizeSel.value = String(state.trafficPageSize);
+      if (shown.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="16" style="color:#607186;">No traffic logs matched current filters.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = shown.map(function(item) {
+        const repo = auditRepo(item);
+        const target = auditTarget(item);
+        const path = auditPath(item);
+        const reqPreview = auditRequestPreview(item);
+        const respPreview = auditResponsePreview(item);
+        return '<tr>' +
+          '<td>' + esc(item.timestamp) + '</td>' +
+          '<td>' + esc(item.request_id) + '</td>' +
+          '<td>' + esc(item.session_id) + '</td>' +
+          '<td>' + esc(repo || '-') + '</td>' +
+          '<td>' + esc(target || '-') + '</td>' +
+          '<td>' + esc(path) + '</td>' +
+          '<td><span title="' + esc(reqPreview) + '">' + esc(reqPreview ? shortReason(reqPreview) : '-') + '</span></td>' +
+          '<td><span title="' + esc(respPreview) + '">' + esc(respPreview ? shortReason(respPreview) : '-') + '</span></td>' +
+          '<td>' + esc(item.protocol || '-') + '</td>' +
+          '<td>' + esc(item.provider || '-') + '</td>' +
+          '<td>' + esc(apiKeyLabel(item.api_key)) + '</td>' +
+          '<td>' + esc(item.channel) + '</td>' +
+          '<td>' + esc(item.action || item.method || '-') + '</td>' +
+          '<td>' + esc(item.tool_name) + '</td>' +
+          '<td>' + decisionBadge(item.decision) + '</td>' +
+          '<td><span title="' + esc(item.reason) + '">' + esc(shortReason(item.reason)) + '</span></td>' +
+          '</tr>';
+      }).join('');
     }
 
     function decisionBadge(value) {
@@ -921,6 +1397,7 @@ const indexHTML = `<!doctype html>
     function renderCell(item, col, tableID) {
       const value = getPath(item, col.key);
       const kind = String(col.type || 'text');
+      if (col.key === 'api_key') return esc(apiKeyLabel(value));
       if (kind === 'decision_badge') return decisionBadge(value);
       if (kind === 'reason_short') return '<span title="' + esc(value) + '">' + esc(shortReason(value)) + '</span>';
       if (kind === 'approval_actions') {
@@ -942,10 +1419,34 @@ const indexHTML = `<!doctype html>
       let items = getPath(state.overview, table.item_path);
       if (!Array.isArray(items)) items = [];
       if (table.id === 'audits') {
+        items = Array.isArray(state.auditItems) ? state.auditItems.slice() : [];
+        refreshAuditFilterOptions(items);
+        syncAuditStateFromControls();
+        const sourceCount = items.length;
         items = filterAudits(items);
         items = items.slice().sort(function(a, b) {
           return new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime();
         });
+        const pageData = paginateItems(items, state.auditPage, state.auditPageSize);
+        state.auditPage = pageData.page;
+        const total = pageData.total;
+        const pageState = document.getElementById('audit_page_state');
+        if (pageState) pageState.innerText = 'Page ' + String(pageData.page) + ' / ' + String(pageData.pages);
+        const summary = document.getElementById('audit_summary');
+        if (summary) {
+          summary.innerHTML =
+            '<span>matched=' + esc(String(total)) + '</span>' +
+            '<span>showing=' + esc(String(pageData.items.length)) + '</span>' +
+            '<span>source=' + esc(String(sourceCount)) + '</span>' +
+            '<span>page=' + esc(String(pageData.page)) + '/' + esc(String(pageData.pages)) + '</span>';
+        }
+        const prevBtn = document.getElementById('btn_audit_prev');
+        if (prevBtn) prevBtn.disabled = pageData.page <= 1;
+        const nextBtn = document.getElementById('btn_audit_next');
+        if (nextBtn) nextBtn.disabled = pageData.page >= pageData.pages;
+        const sizeSel = document.getElementById('audit_page_size');
+        if (sizeSel) sizeSel.value = String(state.auditPageSize);
+        items = pageData.items;
       }
       if (table.id === 'approvals') {
         items = items.slice().sort(function(a, b) {
@@ -988,7 +1489,7 @@ const indexHTML = `<!doctype html>
     function renderFreshness() {
       const el = document.getElementById('freshness');
       if (!el) return;
-      const items = getPath(state.overview, 'audits.items');
+      const items = Array.isArray(state.auditItems) ? state.auditItems : [];
       if (!Array.isArray(items) || items.length === 0) {
         el.innerHTML = '<span class="warn">No audit events yet</span>';
         return;
@@ -1016,6 +1517,8 @@ const indexHTML = `<!doctype html>
         ['L-HTTP', values['channels.l_http.enabled']],
         ['C-HTTPS', values['channels.c_https.enabled']],
         ['MITM', values['channels.c_https.mitm_enabled']],
+        ['Host Guard', values['host_guard.enabled']],
+        ['Host Mode', values['host_guard.mode']],
         ['Cost Guard', values['cost.enabled']],
         ['Semantic', values['semantic.enabled']]
       ];
@@ -1062,32 +1565,59 @@ const indexHTML = `<!doctype html>
       const lhttpEnabled = settingBool('channels.l_http.enabled', false);
       const chttpsEnabled = settingBool('channels.c_https.enabled', false);
       const mitmEnabled = settingBool('channels.c_https.mitm_enabled', false);
+      const hostGuardEnabled = settingBool('host_guard.enabled', false);
+      const hostMode = String(((state.settings && state.settings.values) || {})['host_guard.mode'] || 'enforce');
 
       const lipc = channelSnapshot('L-IPC');
       const lhttp = channelSnapshot('L-HTTP');
       const chttps = channelSnapshot('C-HTTPS');
+      const hostGuard = channelSnapshot('HOST-GUARD');
+      const channelSystem = getPath(state.overview, 'system.channels') || {};
+      const lipcSystem = channelSystem.l_ipc || {};
+      const lhttpSystem = channelSystem.l_http || {};
+      const chttpsSystem = channelSystem.c_https || {};
+      const hostGuardSystem = channelSystem.host_guard || {};
+      const hostSystem = getPath(state.overview, 'system.host_guard') || {};
       const tail =
         '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;display:grid;gap:6px;">' +
           '<div class="ops-row"><span class="k">L-IPC Control</span><span class="v">' + toggleButton('channels.l_ipc.enabled', lipcEnabled, 'L-IPC') + '</span></div>' +
           '<div class="ops-row"><span class="k">L-HTTP Control</span><span class="v">' + toggleButton('channels.l_http.enabled', lhttpEnabled, 'L-HTTP') + '</span></div>' +
           '<div class="ops-row"><span class="k">C-HTTPS Control</span><span class="v">' + toggleButton('channels.c_https.enabled', chttpsEnabled, 'C-HTTPS') + '</span></div>' +
           '<div class="ops-row"><span class="k">MITM Control</span><span class="v">' + toggleButton('channels.c_https.mitm_enabled', mitmEnabled, 'MITM') + '</span></div>' +
-          '<div style="color:var(--warn);font-size:11px;">gateway channel changes are restart-required</div>' +
+          '<div class="ops-row"><span class="k">Host Guard Control</span><span class="v">' + toggleButton('host_guard.enabled', hostGuardEnabled, 'Host Guard') + '</span></div>' +
+          '<div style="color:var(--muted);font-size:11px;">channel toggles are applied live when runtime whitelist allows it</div>' +
         '</div>';
       renderOpsRows('ops_channels', [
         ['L-IPC enabled', lipcEnabled],
         ['L-IPC qps', formatValue(lipc.qps || 0, 'number:2')],
         ['L-IPC deny_rate', formatValue(lipc.deny_rate || 0, 'percent:2')],
         ['L-IPC processed_24h', formatValue(lipc.processed_24h || 0, 'int')],
+        ['L-IPC status', String(lipcSystem.runtime_status || '-')],
+        ['L-IPC last_error', String(lipcSystem.last_error || '-')],
         ['L-HTTP enabled', lhttpEnabled],
         ['L-HTTP qps', formatValue(lhttp.qps || 0, 'number:2')],
         ['L-HTTP deny_rate', formatValue(lhttp.deny_rate || 0, 'percent:2')],
         ['L-HTTP processed_24h', formatValue(lhttp.processed_24h || 0, 'int')],
+        ['L-HTTP status', String(lhttpSystem.runtime_status || '-')],
+        ['L-HTTP last_error', String(lhttpSystem.last_error || '-')],
         ['C-HTTPS enabled', chttpsEnabled],
         ['C-HTTPS qps', formatValue(chttps.qps || 0, 'number:2')],
         ['C-HTTPS deny_rate', formatValue(chttps.deny_rate || 0, 'percent:2')],
         ['C-HTTPS processed_24h', formatValue(chttps.processed_24h || 0, 'int')],
-        ['MITM enabled', mitmEnabled]
+        ['C-HTTPS status', String(chttpsSystem.runtime_status || '-')],
+        ['C-HTTPS last_error', String(chttpsSystem.last_error || '-')],
+        ['MITM enabled', mitmEnabled],
+        ['Host Guard enabled', hostGuardEnabled],
+        ['Host Guard mode', hostMode],
+        ['Host Guard qps', formatValue(hostGuard.qps || 0, 'number:2')],
+        ['Host Guard deny_rate', formatValue(hostGuard.deny_rate || 0, 'percent:2')],
+        ['Host Guard processed_24h', formatValue(hostGuard.processed_24h || 0, 'int')],
+        ['Host Guard status', String(hostGuardSystem.runtime_status || '-')],
+        ['Host Guard last_error(channel)', String(hostGuardSystem.last_error || '-')],
+        ['Host Guard coverage', String(hostSystem.coverage || '-')],
+        ['Host Guard privileged', String(!!hostSystem.privileged)],
+        ['Host Guard last_event', fmtTime(hostSystem.last_event_at)],
+        ['Host Guard last_error', String(hostSystem.last_error || '-')]
       ], tail);
     }
 
@@ -1106,7 +1636,15 @@ const indexHTML = `<!doctype html>
         renderRuntimeSnapshot();
         renderSettingsResult(result);
         await refreshAll(true);
-        renderStatus(label + ' set to ' + String(nextValue) + '. Restart required to take effect.');
+        const applied = Array.isArray(result && result.applied_runtime_fields) ? result.applied_runtime_fields : [];
+        const restart = Array.isArray(result && result.restart_required_fields) ? result.restart_required_fields : [];
+        if (applied.includes(key)) {
+          renderStatus(label + ' set to ' + String(nextValue) + ' (live applied).');
+        } else if (restart.includes(key)) {
+          renderStatus(label + ' set to ' + String(nextValue) + ' (restart required).', 'warn');
+        } else {
+          renderStatus(label + ' set to ' + String(nextValue) + '.');
+        }
       } catch (err) {
         renderStatus('Toggle failed for ' + label + ': ' + (err && err.message ? err.message : err), 'warn');
       }
@@ -1128,7 +1666,10 @@ const indexHTML = `<!doctype html>
         ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;">' +
             costSessions.slice(0, 30).map(function(item) {
               const sid = String(item && item.session_id || '-');
+              const repo = String(item && item.repo_path || '-');
               const proto = String(item && item.protocol || 'other');
+              const provider = String(item && item.provider || '-');
+              const apiKey = String(item && item.api_key || '-');
               const blocked = !!(item && item.blocked);
               const input = Number(item && item.input_tokens || 0);
               const output = Number(item && item.output_tokens || 0);
@@ -1136,7 +1677,7 @@ const indexHTML = `<!doctype html>
               const model = String(item && item.model || '-');
               const stateLabel = blocked ? ' BLOCKED' : '';
               const left = sid + ' [' + proto + ']' + stateLabel;
-              const right = '$' + total.toFixed(4) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output) + ' model:' + model;
+              const right = '$' + total.toFixed(4) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output) + ' model:' + model + ' provider:' + provider + ' key:' + apiKey + ' repo:' + repo;
               return '<div class="ops-row"><span class="k">' + esc(left) + '</span><span class="v">' + esc(right) + '</span></div>';
             }).join('') +
             (costSessions.length > 30 ? '<div style="color:var(--muted);">... showing top 30 sessions by cost</div>' : '') +
@@ -1149,6 +1690,65 @@ const indexHTML = `<!doctype html>
         ['active_sessions', cost.active_sessions || 0],
         ['blocked_sessions', cost.blocked_sessions || 0]
       ], costTail);
+      const costRepos = Array.isArray(cost.repos) ? cost.repos.slice() : [];
+      costRepos.sort(function(a, b) {
+        const x = Number(a && a.total_usd ? a.total_usd : 0);
+        const y = Number(b && b.total_usd ? b.total_usd : 0);
+        if (x === y) {
+          return String(b && b.last_seen || '').localeCompare(String(a && a.last_seen || ''));
+        }
+        return y - x;
+      });
+      const repoTail = costRepos.length
+        ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;">' +
+            costRepos.slice(0, 20).map(function(item) {
+              const repo = String(item && item.repo_path || '-');
+              const sessions = Number(item && item.sessions || 0);
+              const blockedSessions = Number(item && item.blocked_sessions || 0);
+              const input = Number(item && item.input_tokens || 0);
+              const output = Number(item && item.output_tokens || 0);
+              const total = Number(item && item.total_usd || 0);
+              const left = repo;
+              const right = '$' + total.toFixed(4) + ' sessions:' + Math.trunc(sessions) + ' blocked:' + Math.trunc(blockedSessions) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output);
+              return '<div class="ops-row"><span class="k">' + esc(left) + '</span><span class="v">' + esc(right) + '</span></div>';
+            }).join('') +
+            (costRepos.length > 20 ? '<div style="color:var(--muted);">... showing top 20 repos by cost</div>' : '') +
+          '</div>'
+        : '<div style="margin-top:6px;color:var(--muted);">no repo cost records yet</div>';
+      renderOpsRows('ops_cost_repos', [
+        ['active_repos', cost.active_repos || 0]
+      ], repoTail);
+      const costKeys = Array.isArray(cost.api_keys) ? cost.api_keys.slice() : [];
+      costKeys.sort(function(a, b) {
+        const x = Number(a && a.total_usd ? a.total_usd : 0);
+        const y = Number(b && b.total_usd ? b.total_usd : 0);
+        if (x === y) {
+          return String(b && b.last_seen || '').localeCompare(String(a && a.last_seen || ''));
+        }
+        return y - x;
+      });
+      const keyTail = costKeys.length
+        ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;">' +
+            costKeys.slice(0, 30).map(function(item) {
+              const provider = String(item && item.provider || 'unknown');
+              const key = String(item && item.api_key || '-');
+              const blocked = !!(item && item.blocked);
+              const input = Number(item && item.input_tokens || 0);
+              const output = Number(item && item.output_tokens || 0);
+              const total = Number(item && item.total_usd || 0);
+              const sessions = Number(item && item.sessions || 0);
+              const stateLabel = blocked ? ' BLOCKED' : '';
+              const left = provider + ' :: ' + key + stateLabel;
+              const right = '$' + total.toFixed(4) + ' sessions:' + Math.trunc(sessions) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output);
+              return '<div class="ops-row"><span class="k">' + esc(left) + '</span><span class="v">' + esc(right) + '</span></div>';
+            }).join('') +
+            (costKeys.length > 30 ? '<div style="color:var(--muted);">... showing top 30 api keys by cost</div>' : '') +
+          '</div>'
+        : '<div style="margin-top:6px;color:var(--muted);">no api key cost records yet</div>';
+      renderOpsRows('ops_cost_keys', [
+        ['active_api_keys', cost.active_api_keys || 0],
+        ['blocked_api_keys', cost.blocked_api_keys || 0]
+      ], keyTail);
 
       const system = (state.overview && state.overview.system) || {};
       const pricing = system.pricing || {};
@@ -1236,6 +1836,95 @@ const indexHTML = `<!doctype html>
         ['last_result_action', sse.last_result_action || '-'],
         ['last_result_reason', sse.last_result_reason || '-']
       ], '');
+    }
+
+    function renderCostAnalytics() {
+      const cost = (state.overview && state.overview.cost) || {};
+      const sessions = Array.isArray(cost.sessions) ? cost.sessions.slice() : [];
+      const repos = Array.isArray(cost.repos) ? cost.repos.slice() : [];
+      const now = Date.now();
+      const windowMS = costWindowMillis(state.costWindow);
+      const sessionNeedle = String(state.costSessionID || '').trim().toLowerCase();
+      const repoNeedle = String(state.costRepo || '').trim().toLowerCase();
+
+      const inWindow = function(lastSeen) {
+        if (windowMS <= 0) return true;
+        const ts = new Date(String(lastSeen || ''));
+        if (Number.isNaN(ts.getTime())) return false;
+        return (now - ts.getTime()) <= windowMS;
+      };
+
+      const filteredSessions = sessions.filter(function(item) {
+        if (!inWindow(item && item.last_seen)) return false;
+        const sid = String(item && item.session_id || '').toLowerCase();
+        const repo = String(item && item.repo_path || '').toLowerCase();
+        if (sessionNeedle && !sid.includes(sessionNeedle)) return false;
+        if (repoNeedle && !repo.includes(repoNeedle)) return false;
+        return true;
+      }).sort(function(a, b) {
+        return Number(b && b.total_usd || 0) - Number(a && a.total_usd || 0);
+      });
+
+      const filteredRepos = repos.filter(function(item) {
+        if (!inWindow(item && item.last_seen)) return false;
+        const repo = String(item && item.repo_path || '').toLowerCase();
+        if (repoNeedle && !repo.includes(repoNeedle)) return false;
+        return true;
+      }).sort(function(a, b) {
+        return Number(b && b.total_usd || 0) - Number(a && a.total_usd || 0);
+      });
+
+      const summary = document.getElementById('cost_summary');
+      if (summary) {
+        summary.innerHTML =
+          '<span>sessions=' + esc(String(filteredSessions.length)) + '</span>' +
+          '<span>repos=' + esc(String(filteredRepos.length)) + '</span>' +
+          '<span>window=' + esc(String(state.costWindow || '24h')) + '</span>' +
+          '<span>budget_usd=' + esc(formatValue(cost.budget_usd || 0, 'number:4')) + '</span>' +
+          '<span>total_usd=' + esc(formatValue(cost.total_usd || 0, 'number:4')) + '</span>';
+      }
+
+      const sessionBody = document.getElementById('cost_session_tbody');
+      if (sessionBody) {
+        if (filteredSessions.length === 0) {
+          sessionBody.innerHTML = '<tr><td colspan="10" style="color:#607186;">No session cost records matched current filters.</td></tr>';
+        } else {
+          sessionBody.innerHTML = filteredSessions.map(function(item) {
+            return '<tr>' +
+              '<td>' + esc(String(item.session_id || '-')) + '</td>' +
+              '<td>' + esc(String(item.repo_path || '-')) + '</td>' +
+              '<td>' + esc(String(item.protocol || '-')) + '</td>' +
+              '<td>' + esc(String(item.provider || '-')) + '</td>' +
+              '<td>' + esc(apiKeyLabel(item.api_key)) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.input_tokens || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.output_tokens || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.requests || 0)))) + '</td>' +
+              '<td>' + esc(Number(item.total_usd || 0).toFixed(4)) + '</td>' +
+              '<td>' + esc(fmtTime(item.last_seen)) + '</td>' +
+              '</tr>';
+          }).join('');
+        }
+      }
+
+      const repoBody = document.getElementById('cost_repo_tbody');
+      if (repoBody) {
+        if (filteredRepos.length === 0) {
+          repoBody.innerHTML = '<tr><td colspan="8" style="color:#607186;">No repo cost records matched current filters.</td></tr>';
+        } else {
+          repoBody.innerHTML = filteredRepos.map(function(item) {
+            return '<tr>' +
+              '<td>' + esc(String(item.repo_path || '-')) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.sessions || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.blocked_sessions || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.input_tokens || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.output_tokens || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.requests || 0)))) + '</td>' +
+              '<td>' + esc(Number(item.total_usd || 0).toFixed(4)) + '</td>' +
+              '<td>' + esc(fmtTime(item.last_seen)) + '</td>' +
+              '</tr>';
+          }).join('');
+        }
+      }
     }
 
     function inputIDForKey(key) {
@@ -1534,6 +2223,60 @@ const indexHTML = `<!doctype html>
       renderStatus(state.paused ? 'Auto refresh paused' : 'Auto refresh resumed');
     }
 
+    function applyTrafficStateToControls() {
+      const map = {
+        traffic_window: state.trafficWindow,
+        traffic_decision: state.trafficDecision,
+        traffic_channel: state.trafficChannel,
+        traffic_protocol: state.trafficProtocol,
+        traffic_provider: state.trafficProvider,
+        traffic_repo: state.trafficRepo,
+        traffic_session: state.trafficSession,
+        traffic_api_key: state.trafficAPIKey,
+        traffic_request: state.trafficRequest,
+        traffic_keyword: state.trafficKeyword,
+      };
+      for (const key of Object.keys(map)) {
+        const node = document.getElementById(key);
+        if (!node) continue;
+        node.value = String(map[key] || '');
+      }
+    }
+
+    function syncTrafficStateFromControls() {
+      const pick = function(id, fallback) {
+        const node = document.getElementById(id);
+        if (!node) return fallback;
+        return String(node.value == null ? '' : node.value);
+      };
+      state.trafficWindow = pick('traffic_window', '24h') || '24h';
+      state.trafficDecision = pick('traffic_decision', 'ALL') || 'ALL';
+      state.trafficChannel = pick('traffic_channel', 'ALL') || 'ALL';
+      state.trafficProtocol = pick('traffic_protocol', 'ALL') || 'ALL';
+      state.trafficProvider = pick('traffic_provider', 'ALL') || 'ALL';
+      state.trafficRepo = pick('traffic_repo', 'ALL') || 'ALL';
+      state.trafficSession = pick('traffic_session', '');
+      state.trafficAPIKey = pick('traffic_api_key', '');
+      state.trafficRequest = pick('traffic_request', '');
+      state.trafficKeyword = pick('traffic_keyword', '');
+    }
+
+    function resetTrafficFilters() {
+      state.trafficWindow = '24h';
+      state.trafficDecision = 'ALL';
+      state.trafficChannel = 'ALL';
+      state.trafficProtocol = 'ALL';
+      state.trafficProvider = 'ALL';
+      state.trafficRepo = 'ALL';
+      state.trafficSession = '';
+      state.trafficAPIKey = '';
+      state.trafficRequest = '';
+      state.trafficKeyword = '';
+      state.trafficPage = 1;
+      applyTrafficStateToControls();
+      renderTrafficLogs();
+    }
+
     function bindControls() {
       if (state.controlsBound) return;
       state.controlsBound = true;
@@ -1552,10 +2295,16 @@ const indexHTML = `<!doctype html>
       };
       document.getElementById('filter_decision').onchange = function(e) {
         state.filterDecision = e.target.value || 'ALL';
+        state.auditDecision = state.filterDecision;
+        applyAuditStateToControls();
+        state.auditPage = 1;
         renderTables();
       };
       document.getElementById('filter_keyword').oninput = function(e) {
         state.filterKeyword = e.target.value || '';
+        state.auditKeyword = state.filterKeyword;
+        applyAuditStateToControls();
+        state.auditPage = 1;
         renderTables();
       };
       document.getElementById('history_status').onchange = function(e) {
@@ -1566,6 +2315,127 @@ const indexHTML = `<!doctype html>
         state.approvalHistoryWindow = e.target.value || 'all';
         refreshAll(true);
       };
+      const trafficInputs = [
+        'traffic_window',
+        'traffic_decision',
+        'traffic_channel',
+        'traffic_protocol',
+        'traffic_provider',
+        'traffic_repo',
+        'traffic_session',
+        'traffic_api_key',
+        'traffic_request',
+        'traffic_keyword',
+      ];
+      for (const id of trafficInputs) {
+        const node = document.getElementById(id);
+        if (!node) continue;
+        const handler = function() {
+          syncTrafficStateFromControls();
+          state.trafficPage = 1;
+          renderTrafficLogs();
+        };
+        node.onchange = handler;
+        node.oninput = handler;
+      }
+      const clearTraffic = document.getElementById('btn_traffic_clear');
+      if (clearTraffic) {
+        clearTraffic.onclick = function() {
+          resetTrafficFilters();
+        };
+      }
+      const trafficPrev = document.getElementById('btn_traffic_prev');
+      if (trafficPrev) {
+        trafficPrev.onclick = function() {
+          state.trafficPage = Math.max(1, Number(state.trafficPage || 1) - 1);
+          renderTrafficLogs();
+        };
+      }
+      const trafficNext = document.getElementById('btn_traffic_next');
+      if (trafficNext) {
+        trafficNext.onclick = function() {
+          state.trafficPage = Number(state.trafficPage || 1) + 1;
+          renderTrafficLogs();
+        };
+      }
+      const trafficSize = document.getElementById('traffic_page_size');
+      if (trafficSize) {
+        trafficSize.onchange = function(e) {
+          const n = Number((e && e.target && e.target.value) || 100);
+          state.trafficPageSize = Number.isFinite(n) && n > 0 ? Math.trunc(n) : 100;
+          state.trafficPage = 1;
+          renderTrafficLogs();
+        };
+      }
+      const costInputs = ['cost_window', 'cost_session', 'cost_repo'];
+      for (const id of costInputs) {
+        const node = document.getElementById(id);
+        if (!node) continue;
+        const handler = function() {
+          syncCostStateFromControls();
+          renderCostAnalytics();
+        };
+        node.onchange = handler;
+        node.oninput = handler;
+      }
+      const clearCost = document.getElementById('btn_cost_clear');
+      if (clearCost) {
+        clearCost.onclick = function() {
+          resetCostFilters();
+        };
+      }
+      const auditPrev = document.getElementById('btn_audit_prev');
+      if (auditPrev) {
+        auditPrev.onclick = function() {
+          state.auditPage = Math.max(1, Number(state.auditPage || 1) - 1);
+          renderTables();
+        };
+      }
+      const auditNext = document.getElementById('btn_audit_next');
+      if (auditNext) {
+        auditNext.onclick = function() {
+          state.auditPage = Number(state.auditPage || 1) + 1;
+          renderTables();
+        };
+      }
+      const auditSize = document.getElementById('audit_page_size');
+      if (auditSize) {
+        auditSize.onchange = function(e) {
+          const n = Number((e && e.target && e.target.value) || 50);
+          state.auditPageSize = Number.isFinite(n) && n > 0 ? Math.trunc(n) : 50;
+          state.auditPage = 1;
+          renderTables();
+        };
+      }
+      const auditInputs = [
+        'audit_window',
+        'audit_decision',
+        'audit_channel',
+        'audit_protocol',
+        'audit_provider',
+        'audit_repo',
+        'audit_session',
+        'audit_api_key',
+        'audit_request',
+        'audit_keyword',
+      ];
+      for (const id of auditInputs) {
+        const node = document.getElementById(id);
+        if (!node) continue;
+        const handler = function() {
+          syncAuditStateFromControls();
+          state.auditPage = 1;
+          renderTables();
+        };
+        node.onchange = handler;
+        node.oninput = handler;
+      }
+      const clearAudit = document.getElementById('btn_audit_clear');
+      if (clearAudit) {
+        clearAudit.onclick = function() {
+          resetAuditFilters();
+        };
+      }
 
       document.addEventListener('click', function(evt) {
         const menu = evt.target.closest('button[data-panel]');
@@ -1611,6 +2481,9 @@ const indexHTML = `<!doctype html>
       state.autoRefreshMs = Number(opts[0]) || 2000;
       select.value = String(state.autoRefreshMs);
 
+      applyTrafficStateToControls();
+      applyAuditStateToControls();
+      applyCostStateToControls();
       showPanel(state.activePanel || 'overview');
     }
 
@@ -1622,12 +2495,18 @@ const indexHTML = `<!doctype html>
         if (state.approvalHistoryWindow && state.approvalHistoryWindow !== 'all') query.approvals_history_window = state.approvalHistoryWindow;
 
         const overviewURL = buildURLWithQuery(state.schema.endpoints.overview, query);
-        const [overview, settings] = await Promise.all([
+        const auditsURL = buildURLWithQuery(state.schema.endpoints.audits || '/api/audits', {mode: 'timeline', source_limit: 5000});
+        const trafficURL = buildURLWithQuery(state.schema.endpoints.traffic || '/api/traffic', {mode: 'traffic', source_limit: 5000});
+        const [overview, settings, audits, traffic] = await Promise.all([
           fetchJSON(overviewURL),
-          fetchJSON(state.schema.endpoints.settings || '/api/settings')
+          fetchJSON(state.schema.endpoints.settings || '/api/settings'),
+          fetchJSON(auditsURL),
+          fetchJSON(trafficURL)
         ]);
 
         state.overview = overview || {};
+        state.auditItems = Array.isArray(audits && audits.items) ? audits.items : [];
+        state.trafficItems = Array.isArray(traffic && traffic.items) ? traffic.items : [];
         if (!state.settingsDirty || force) {
           state.settings = settings || {values: {}, fields: []};
           renderSettingsForm();
@@ -1636,7 +2515,9 @@ const indexHTML = `<!doctype html>
 
         updateCards();
         renderTables();
+        renderTrafficLogs();
         renderOperations();
+        renderCostAnalytics();
         renderFreshness();
         renderStatus('Live data updated');
       } catch (err) {
@@ -1749,9 +2630,131 @@ const indexHTML = `<!doctype html>
       <section id="panel_audits" class="panel">
         <div class="panel-head">
           <h2>Audit Timeline</h2>
-          <p class="hint">Filter by decision/keyword from the top toolbar.</p>
+          <p class="hint">Decision/channel/session/repo/time-range filters for policy decision timeline.</p>
+        </div>
+        <div class="audit-toolbar">
+          <select id="audit_window">
+            <option value="24h" selected>Window: 24h</option>
+            <option value="1h">Window: 1h</option>
+            <option value="15m">Window: 15m</option>
+            <option value="5m">Window: 5m</option>
+            <option value="7d">Window: 7d</option>
+            <option value="all">Window: ALL</option>
+          </select>
+          <select id="audit_decision">
+            <option value="ALL" selected>Decision: ALL</option>
+            <option value="ALLOW">ALLOW</option>
+            <option value="DENY">DENY</option>
+            <option value="APPROVE">APPROVE</option>
+          </select>
+          <select id="audit_channel">
+            <option value="ALL" selected>Channel: ALL</option>
+          </select>
+          <select id="audit_protocol">
+            <option value="ALL" selected>Protocol: ALL</option>
+          </select>
+          <select id="audit_provider">
+            <option value="ALL" selected>Provider: ALL</option>
+          </select>
+          <select id="audit_repo">
+            <option value="ALL" selected>Repo: ALL</option>
+          </select>
+          <input id="audit_session" placeholder="Session contains..." />
+          <input id="audit_api_key" placeholder="API key contains..." />
+          <input id="audit_request" placeholder="Request ID contains..." />
+          <input id="audit_keyword" placeholder="Keyword (tool/reason/method)..." />
+          <button id="btn_audit_clear">Clear Filters</button>
+        </div>
+        <div class="traffic-summary">
+          <span id="audit_summary"></span>
+          <select id="audit_page_size">
+            <option value="20">Audit Page Size: 20</option>
+            <option value="50" selected>Audit Page Size: 50</option>
+            <option value="100">Audit Page Size: 100</option>
+            <option value="200">Audit Page Size: 200</option>
+          </select>
+          <button id="btn_audit_prev">Prev</button>
+          <button id="btn_audit_next">Next</button>
+          <span id="audit_page_state">Page 1 / 1</span>
         </div>
         <div id="panel_audits_tables"></div>
+      </section>
+
+      <section id="panel_traffic" class="panel">
+        <div class="panel-head">
+          <h2>Traffic Logs</h2>
+          <p class="hint">Session/provider/api key/channel filters for runtime traffic records.</p>
+        </div>
+        <div class="traffic-toolbar">
+          <select id="traffic_window">
+            <option value="24h" selected>Window: 24h</option>
+            <option value="1h">Window: 1h</option>
+            <option value="15m">Window: 15m</option>
+            <option value="5m">Window: 5m</option>
+            <option value="7d">Window: 7d</option>
+            <option value="all">Window: ALL</option>
+          </select>
+          <select id="traffic_decision">
+            <option value="ALL" selected>Decision: ALL</option>
+            <option value="ALLOW">ALLOW</option>
+            <option value="DENY">DENY</option>
+            <option value="APPROVE">APPROVE</option>
+          </select>
+          <select id="traffic_channel">
+            <option value="ALL" selected>Channel: ALL</option>
+          </select>
+          <select id="traffic_protocol">
+            <option value="ALL" selected>Protocol: ALL</option>
+          </select>
+          <select id="traffic_provider">
+            <option value="ALL" selected>Provider: ALL</option>
+          </select>
+          <select id="traffic_repo">
+            <option value="ALL" selected>Repo: ALL</option>
+          </select>
+          <input id="traffic_session" placeholder="Session ID contains..." />
+          <input id="traffic_api_key" placeholder="API key contains..." />
+          <input id="traffic_request" placeholder="Request ID contains..." />
+          <input id="traffic_keyword" placeholder="Keyword: tool/reason/method..." />
+          <button id="btn_traffic_clear">Clear Filters</button>
+        </div>
+        <div id="traffic_summary" class="traffic-summary"></div>
+        <div class="traffic-summary">
+          <select id="traffic_page_size">
+            <option value="50">Traffic Page Size: 50</option>
+            <option value="100" selected>Traffic Page Size: 100</option>
+            <option value="200">Traffic Page Size: 200</option>
+            <option value="500">Traffic Page Size: 500</option>
+          </select>
+          <button id="btn_traffic_prev">Prev</button>
+          <button id="btn_traffic_next">Next</button>
+          <span id="traffic_page_state">Page 1 / 1</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Request ID</th>
+                <th>Session ID</th>
+                <th>Repo</th>
+                <th>Target</th>
+                <th>Path</th>
+                <th>Request Preview</th>
+                <th>Response Preview</th>
+                <th>Protocol</th>
+                <th>Provider</th>
+                <th>API Key</th>
+                <th>Channel</th>
+                <th>Action</th>
+                <th>Tool</th>
+                <th>Decision</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody id="traffic_tbody"></tbody>
+          </table>
+        </div>
       </section>
 
       <section id="panel_semantic" class="panel">
@@ -1785,6 +2788,14 @@ const indexHTML = `<!doctype html>
             <div class="ops-body" id="ops_cost_sessions"></div>
           </section>
           <section class="ops-card">
+            <h3>Cost API Keys</h3>
+            <div class="ops-body" id="ops_cost_keys"></div>
+          </section>
+          <section class="ops-card">
+            <h3>Cost Repos</h3>
+            <div class="ops-body" id="ops_cost_repos"></div>
+          </section>
+          <section class="ops-card">
             <h3>Pricing Sync</h3>
             <div class="ops-body" id="ops_pricing"></div>
           </section>
@@ -1805,6 +2816,71 @@ const indexHTML = `<!doctype html>
             <div class="ops-body" id="ops_sse"></div>
           </section>
         </div>
+      </section>
+
+      <section id="panel_cost" class="panel">
+        <div class="panel-head">
+          <h2>Cost Analytics</h2>
+          <p class="hint">Filterable cost view by session_id, repo, and time window.</p>
+        </div>
+        <div class="traffic-toolbar">
+          <select id="cost_window">
+            <option value="24h" selected>Window: 24h</option>
+            <option value="1h">Window: 1h</option>
+            <option value="15m">Window: 15m</option>
+            <option value="5m">Window: 5m</option>
+            <option value="7d">Window: 7d</option>
+            <option value="all">Window: ALL</option>
+          </select>
+          <input id="cost_session" placeholder="Session ID contains..." />
+          <input id="cost_repo" placeholder="Repo contains..." />
+          <button id="btn_cost_clear">Clear Filters</button>
+        </div>
+        <div id="cost_summary" class="traffic-summary"></div>
+
+        <section class="table-section">
+          <h3 class="table-title">By Session ID</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Session ID</th>
+                  <th>Repo</th>
+                  <th>Protocol</th>
+                  <th>Provider</th>
+                  <th>API Key</th>
+                  <th>Input</th>
+                  <th>Output</th>
+                  <th>Requests</th>
+                  <th>Total USD</th>
+                  <th>Last Seen</th>
+                </tr>
+              </thead>
+              <tbody id="cost_session_tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="table-section">
+          <h3 class="table-title">By Repo</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Repo</th>
+                  <th>Sessions</th>
+                  <th>Blocked Sessions</th>
+                  <th>Input</th>
+                  <th>Output</th>
+                  <th>Requests</th>
+                  <th>Total USD</th>
+                  <th>Last Seen</th>
+                </tr>
+              </thead>
+              <tbody id="cost_repo_tbody"></tbody>
+            </table>
+          </div>
+        </section>
       </section>
 
       <section id="panel_settings" class="panel">

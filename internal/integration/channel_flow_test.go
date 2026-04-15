@@ -38,6 +38,9 @@ type channelConfigOptions struct {
 	caCertPath               string
 	caKeyPath                string
 	leafTTL                  int
+
+	hostGuardEnabled bool
+	hostGuardListen  string
 }
 
 func TestLIPCEndToEndFlow(t *testing.T) {
@@ -161,6 +164,61 @@ func TestCHTTPSEndToEndConnectFlow(t *testing.T) {
 	}
 }
 
+func TestHostGuardEndToEndInterceptionFlow(t *testing.T) {
+	root := repoRoot(t)
+	hostGuardAddr := reserveLocalAddr(t)
+	tmp := t.TempDir()
+
+	cfg := buildChannelConfigYAML(channelConfigOptions{
+		mode:             "strict",
+		policyPath:       filepath.Join(root, "policy.default.yaml"),
+		pricingPath:      filepath.Join(root, "pricing.json"),
+		auditPath:        filepath.Join(tmp, "host-guard-audit.db"),
+		approvalTimeout:  1,
+		hostGuardEnabled: true,
+		hostGuardListen:  hostGuardAddr,
+	})
+	proc := startSidecar(t, cfg)
+	defer proc.Close(t)
+
+	waitHTTPReady(t, "http://"+hostGuardAddr+"/healthz")
+
+	allowStatus, allowResp := postJSON(t, "http://"+hostGuardAddr+"/v1/host-guard/event", map[string]any{
+		"request_id": "hg-allow-1",
+		"session_id": "hg-s1",
+		"tool_name":  "shell_exec",
+		"action":     "EXEC",
+		"arguments":  map[string]any{"cmd": "ls -la"},
+	})
+	if allowStatus != http.StatusOK {
+		t.Fatalf("expected allow status 200, got %d: %+v", allowStatus, allowResp)
+	}
+	if got := strings.ToUpper(fmt.Sprint(allowResp["decision"])); got != "ALLOW" {
+		t.Fatalf("expected ALLOW decision, got %s", got)
+	}
+	if got := fmt.Sprint(allowResp["channel"]); got != "HOST-GUARD" {
+		t.Fatalf("expected HOST-GUARD channel, got %s", got)
+	}
+
+	denyStatus, denyResp := postJSON(t, "http://"+hostGuardAddr+"/v1/host-guard/event", map[string]any{
+		"request_id": "hg-deny-1",
+		"session_id": "hg-s1",
+		"tool_name":  "shell_exec",
+		"action":     "EXEC",
+		"arguments":  map[string]any{"cmd": "rm -rf /tmp/indie-host-guard-test"},
+	})
+	if denyStatus != http.StatusForbidden {
+		t.Fatalf("expected deny status 403, got %d: %+v", denyStatus, denyResp)
+	}
+	if got := strings.ToUpper(fmt.Sprint(denyResp["decision"])); got != "DENY" {
+		t.Fatalf("expected DENY decision, got %s", got)
+	}
+	reason := fmt.Sprint(denyResp["reason"])
+	if !strings.Contains(reason, "SEC-P0-RM-RF") && !strings.Contains(reason, "SEC-001") {
+		t.Fatalf("expected deny reason to contain SEC-P0-RM-RF or SEC-001, got %s", reason)
+	}
+}
+
 func TestCHTTPSMITMBodyMaskAndUnmask(t *testing.T) {
 	var upstreamSeen atomic.Value
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -270,6 +328,9 @@ func buildChannelConfigYAML(opts channelConfigOptions) string {
 	if strings.TrimSpace(opts.chttpsFail) == "" {
 		opts.chttpsFail = "fail_closed"
 	}
+	if strings.TrimSpace(opts.hostGuardListen) == "" {
+		opts.hostGuardListen = "127.0.0.1:17782"
+	}
 	allowlist := ""
 	if len(opts.allowlist) == 0 {
 		allowlist = "      - api.openai.com\n"
@@ -305,6 +366,15 @@ channels:
     ca_cert_path: %s
     ca_key_path: %s
     leaf_ttl_seconds: %d
+
+host_guard:
+  enabled: %t
+  listen: %s
+  mode: enforce
+  tier: auto
+  probe_backend: noop
+  poll_interval_seconds: 2
+  fail_strategy: fail_closed
 
 audit:
   sqlite_path: %s
@@ -373,6 +443,8 @@ sse:
 		yamlQuoted(opts.caCertPath),
 		yamlQuoted(opts.caKeyPath),
 		opts.leafTTL,
+		opts.hostGuardEnabled,
+		yamlQuoted(opts.hostGuardListen),
 		yamlQuoted(opts.auditPath),
 		yamlQuoted(opts.pricingPath),
 		opts.approvalTimeout,

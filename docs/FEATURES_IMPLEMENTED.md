@@ -9,7 +9,7 @@
 - 二进制 sidecar：`indie exec --config ... -- <child command>`。
 - 子进程生命周期托管：退出联动终止下游进程（进程组级）。
 - 协议适配：`auto`（单实例混合识别 OpenAI-compatible + Claude Code）、`openai_compatible`、`claude_code`。
-- 通道支持：`L-IPC`（stdio）、`L-HTTP`（`/rpc`、`/v1/tools/call`）、`C-HTTPS`（CONNECT，可选 MITM）。
+- 通道支持：`L-IPC`（stdio）、`L-HTTP`（`/rpc`、`/v1/tools/call`）、`C-HTTPS`（CONNECT，可选 MITM）、`HOST-GUARD`（`/v1/host-guard/event`）。
 
 ## 2. 策略与拦截引擎
 
@@ -73,11 +73,19 @@
 ## 9. Dashboard 能力
 
 - 鉴权模型：登录页输入 token（`POST /api/auth/login`）后写入 HttpOnly cookie；兼容 `?token=` 引导。
-- 左侧菜单：`Overview`、`Operations`、`Pending Approvals`、`Audit Timeline`、`Semantic Alerts`、`Approval History`、`Settings`。
+- 左侧菜单：`Overview`、`Operations`、`Pending Approvals`、`Audit Timeline`、`Traffic Logs`、`Semantic Alerts`、`Approval History`、`Settings`。
 - `Operations` 可视项：Pricing Sync、Egress Trust Store、Symbol Maps（内存+SQLite）、Process/Reload、SSE 计数器。
 - `Operations/Gateway Channels` 支持 `L-IPC`、`L-HTTP`、`C-HTTPS`、`MITM` 的启停操作（写回配置，重启生效）。
-- 通道级观测：`L-IPC/L-HTTP/C-HTTPS` 的 `qps`、`deny_rate`、`processed_24h`。
-- `Operations/Cost Sessions` 支持 `session_id` 级成本可视，包含 `protocol(openai_compatible/claude_code/other)`、tokens 与金额。
+- 通道级观测：`L-IPC/L-HTTP/C-HTTPS/HOST-GUARD` 的 `qps`、`deny_rate`、`processed_24h` 与 `last_error`。
+- `Operations/Cost Sessions` 支持 `session_id` 级成本可视，包含 `protocol(openai_compatible/claude_code/other)`、provider、api_key、tokens 与金额。
+- `Operations/Cost API Keys` 支持 `api_key` 级成本可视，包含 provider、sessions、tokens 与金额。
+- provider 归类支持多信号：显式 provider header、API key 前缀、模型名前缀与协议信号；不要求必须使用官方 `openai.com/anthropic.com` 域名。
+- `Audit Timeline` 现已包含 `session_id + protocol + provider + api_key + channel + decision`，用于按会话和供应商追踪拦截/放行行为。
+- `Traffic Logs` 独立页面：支持 `window/decision/channel/protocol/provider/repo/session_id/api_key/request_id/keyword` 筛选；`api_key` 不可观测时显示 `N/A (not observable)`。
+- `Traffic Logs` 增加 `Target` 列：CONNECT 级别显示 `host:port`，MITM 场景显示 `host/path?query`。
+- `Traffic Logs` 增加 `Request Preview / Response Preview` 列（截断+脱敏预览，不展示全量 body）。
+- C-HTTPS 接入观测日志：`c_https_connect_received`（request_id/session_id/target/host/port/header keys），用于排查“为什么看不到 path/provider”。
+- 新增 `Cost Analytics` 页面：按 `session_id/repo/时间窗口` 过滤，提供 `By Session ID` 与 `By Repo` 两张统计表。
 - 顶部工具栏支持 `Restart Service`（触发受鉴权的服务重启接口）。
 - 审计与审批历史支持筛选与 NDJSON 导出。
 - Prometheus 指标接口：`/metrics`（需要 token）。
@@ -98,6 +106,14 @@
 - 故障注入脚本：`scripts/fault_missing_policy.sh`、`scripts/fault_malformed_pricing.sh`。
 - 烟测脚本：`scripts/smoke_m2.sh`、`scripts/smoke_m3.sh`、`scripts/smoke_claude.sh`。
 - 可选本地 SLM 烟测：`scripts/smoke_slm.sh`（端点不可达时 `SKIP` 属预期）。
+- 运维脚本：
+  - `scripts/indie_start.sh`：默认单实例（同 config）；`--replace` 可替换旧实例；`--allow-multi` 才允许多实例。
+  - `scripts/indie_stop.sh --all`：清理同 config 的所有实例，避免端口分裂。
+  - `scripts/indie_restart.sh`：内部先 `stop --all`，再启动。
+  - `scripts/codex_via_indie.sh`：一键注入代理环境并启动 codex，支持 allowlist 诊断。
+- `scripts/macos_proxy_on.sh` / `scripts/macos_proxy_off.sh`：macOS 系统级代理开关（全局网络服务）。
+- `scripts/linux_proxy_on.sh` / `scripts/linux_proxy_off.sh`：Linux 代理接入与回滚脚本（支持 readiness 检查）。
+- `scripts/host_guard_exec.sh`：Host-guard 非侵入命令包装脚本（命令级事件上报 + 决策执行）。
 
 ## 12. Dashboard 可视覆盖矩阵（简版）
 
@@ -118,6 +134,8 @@
 ## 13. 当前未完成/未产品化项（边界）
 
 - 集群化与多实例 HA（当前为单机版本）。
+- 虽支持脚本级 `--allow-multi`，但仅是本机多进程并行，不属于集群或高可用能力。
+- Windows 不在 Host-guard 与透明接入范围内（当前明确 out of scope）。
 - 类 Nginx 的“零中断双进程接力重载”（当前为进程内热更 + 静态项重启）。
 - Dashboard 直接操作 egress 临时/持久放行（底层 store 能力已在，UI/API 操作入口未完整产品化）。
 - 企业级鉴权（SSO/RBAC/多租户控制面）。

@@ -20,6 +20,7 @@ type Config struct {
 	Protocol     string             `yaml:"protocol"`
 	PolicyFile   string             `yaml:"policy_file"`
 	Channels     ChannelsConfig     `yaml:"channels"`
+	HostGuard    HostGuardConfig    `yaml:"host_guard"`
 	Audit        AuditConfig        `yaml:"audit"`
 	Console      ConsoleConfig      `yaml:"console"`
 	Sessions     SessionConfig      `yaml:"sessions"`
@@ -62,7 +63,9 @@ type PricingConfig struct {
 }
 
 type ApprovalConfig struct {
-	TimeoutSeconds int `yaml:"timeout_seconds"`
+	TimeoutSeconds        int    `yaml:"timeout_seconds"`
+	WebhookURL            string `yaml:"webhook_url"`
+	WebhookTimeoutSeconds int    `yaml:"webhook_timeout_seconds"`
 }
 
 type CostConfig struct {
@@ -167,6 +170,16 @@ type ChannelsConfig struct {
 	CHTTPS ChannelConfig `yaml:"c_https"`
 }
 
+type HostGuardConfig struct {
+	Enabled             bool               `yaml:"enabled"`
+	Listen              string             `yaml:"listen"`
+	Mode                string             `yaml:"mode"`
+	Tier                string             `yaml:"tier"`
+	ProbeBackend        string             `yaml:"probe_backend"`
+	PollIntervalSeconds int                `yaml:"poll_interval_seconds"`
+	FailStrategy        model.FailStrategy `yaml:"fail_strategy"`
+}
+
 type ChannelConfig struct {
 	Enabled                    bool               `yaml:"enabled"`
 	Listen                     string             `yaml:"listen"`
@@ -207,12 +220,22 @@ func Default() Config {
 				MITMEnabled:  false,
 				Allowlist: []string{
 					"api.openai.com",
+					"auth.openai.com",
 					"api.anthropic.com",
 				},
 				CACertPath:     "./certs/indie_ca.crt",
 				CAKeyPath:      "./certs/indie_ca.key",
 				LeafTTLSeconds: 600,
 			},
+		},
+		HostGuard: HostGuardConfig{
+			Enabled:             false,
+			Listen:              "127.0.0.1:17782",
+			Mode:                "enforce",
+			Tier:                "auto",
+			ProbeBackend:        "noop",
+			PollIntervalSeconds: 2,
+			FailStrategy:        model.FailClosed,
 		},
 		Audit: AuditConfig{
 			SQLitePath:    "./audit.db",
@@ -238,7 +261,8 @@ func Default() Config {
 			SignatureHeader:       "X-Price-Signature",
 		},
 		Approval: ApprovalConfig{
-			TimeoutSeconds: 60,
+			TimeoutSeconds:        60,
+			WebhookTimeoutSeconds: 3,
 		},
 		Cost: CostConfig{
 			Enabled:            true,
@@ -388,6 +412,31 @@ func (c Config) Validate() error {
 			return fmt.Errorf("%s.mitm_enabled is only supported for channels.c_https", key)
 		}
 	}
+	if c.HostGuard.FailStrategy != "" {
+		switch c.HostGuard.FailStrategy {
+		case model.FailClosed, model.FailOpen:
+		default:
+			return fmt.Errorf("invalid host_guard.fail_strategy %q", c.HostGuard.FailStrategy)
+		}
+	}
+	if c.HostGuard.Enabled {
+		if strings.TrimSpace(c.HostGuard.Listen) == "" {
+			return errors.New("host_guard.listen is required when host_guard.enabled=true")
+		}
+		switch strings.ToLower(strings.TrimSpace(c.HostGuard.Mode)) {
+		case "", "enforce", "observe_only":
+		default:
+			return fmt.Errorf("invalid host_guard.mode %q", c.HostGuard.Mode)
+		}
+		switch strings.ToLower(strings.TrimSpace(c.HostGuard.Tier)) {
+		case "", "auto", "tier_a", "tier_b":
+		default:
+			return fmt.Errorf("invalid host_guard.tier %q", c.HostGuard.Tier)
+		}
+		if c.HostGuard.PollIntervalSeconds <= 0 {
+			return errors.New("host_guard.poll_interval_seconds must be > 0 when host_guard.enabled=true")
+		}
+	}
 
 	if c.PolicyFile == "" {
 		return errors.New("policy_file is required")
@@ -412,6 +461,9 @@ func (c Config) Validate() error {
 	}
 	if c.Approval.TimeoutSeconds < 0 {
 		return errors.New("approval.timeout_seconds must be >= 0")
+	}
+	if c.Approval.WebhookTimeoutSeconds < 0 {
+		return errors.New("approval.webhook_timeout_seconds must be >= 0")
 	}
 	if c.Cost.TaskBudgetUSD < 0 {
 		return errors.New("cost.task_budget_usd must be >= 0")
@@ -662,6 +714,8 @@ func (c Config) ChannelFailStrategy(channel model.TrafficChannel) model.FailStra
 		strategy = c.Channels.LHTTP.FailStrategy
 	case model.ChannelCHTTPS:
 		strategy = c.Channels.CHTTPS.FailStrategy
+	case model.ChannelHostGuard:
+		strategy = c.HostGuard.FailStrategy
 	default:
 		strategy = c.Channels.LIPC.FailStrategy
 	}
@@ -677,6 +731,8 @@ func (c Config) ChannelEnabled(channel model.TrafficChannel) bool {
 		return c.Channels.LHTTP.Enabled
 	case model.ChannelCHTTPS:
 		return c.Channels.CHTTPS.Enabled
+	case model.ChannelHostGuard:
+		return c.HostGuard.Enabled
 	default:
 		return c.Channels.LIPC.Enabled
 	}

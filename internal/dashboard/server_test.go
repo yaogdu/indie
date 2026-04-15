@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"indie/internal/approval"
+	"indie/internal/cost"
 	"indie/internal/model"
 )
 
@@ -259,7 +261,7 @@ func TestHandleRestartInvokesHook(t *testing.T) {
 	}
 }
 
-func TestUISchemaAuditColumnsIncludeChannelAndMaskStatus(t *testing.T) {
+func TestUISchemaAuditColumnsIncludeExpectedSecurityAndIdentityFields(t *testing.T) {
 	schema := defaultUISchema()
 	var audits uiTable
 	found := false
@@ -274,6 +276,9 @@ func TestUISchemaAuditColumnsIncludeChannelAndMaskStatus(t *testing.T) {
 		t.Fatalf("audits table not found in UI schema")
 	}
 	required := map[string]bool{
+		"protocol":      false,
+		"provider":      false,
+		"api_key":       false,
 		"channel":       false,
 		"direction":     false,
 		"mask_status":   false,
@@ -288,6 +293,45 @@ func TestUISchemaAuditColumnsIncludeChannelAndMaskStatus(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected audits schema to contain column %s", key)
 		}
+	}
+}
+
+func TestEnrichAuditEventsWithCost(t *testing.T) {
+	in := []model.AuditEvent{
+		{
+			RequestID: "r1",
+			SessionID: "s1",
+			Method:    "http/request",
+			ToolName:  "fs_read",
+		},
+		{
+			RequestID: "r2",
+			SessionID: "s2",
+			Method:    "claude_code/tool_use",
+			ToolName:  "shell_exec",
+		},
+	}
+
+	snap := cost.Snapshot{
+		Sessions: []cost.SessionSnapshot{
+			{
+				SessionID: "s1",
+				Protocol:  "openai_compatible",
+				Provider:  "openai",
+				APIKey:    "sk-openai-1",
+			},
+		},
+	}
+
+	got := enrichAuditEventsWithCost(in, snap)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(got))
+	}
+	if got[0].Protocol != "openai_compatible" || got[0].Provider != "openai" || got[0].APIKey != "sk-openai-1" {
+		t.Fatalf("unexpected enriched item: %#v", got[0])
+	}
+	if got[1].Protocol != "claude_code" {
+		t.Fatalf("expected fallback protocol claude_code, got %q", got[1].Protocol)
 	}
 }
 
@@ -404,4 +448,146 @@ func mustCreateResolvedApproval(t *testing.T, store *approval.Store, requestID s
 		t.Fatalf("resolve approval %s: %v", requestID, err)
 	}
 	return resolved
+}
+
+func TestFilterAuditEventsByQuery(t *testing.T) {
+	now := time.Now().UTC()
+	items := []model.AuditEvent{
+		{
+			Timestamp: now.Add(-2 * time.Minute),
+			RequestID: "r-1",
+			SessionID: "s-openai",
+			Protocol:  "openai_compatible",
+			Provider:  "openai",
+			Method:    "http/request",
+			ToolName:  "https_connect",
+			Channel:   model.ChannelCHTTPS,
+			Decision:  model.Deny,
+			Reason:    "C_HTTPS_UNKNOWN_EGRESS:DOMAIN_NOT_ALLOWLISTED:bad.example.com",
+		},
+		{
+			Timestamp: now.Add(-1 * time.Minute),
+			RequestID: "r-2",
+			SessionID: "s-claude",
+			Protocol:  "claude_code",
+			Provider:  "claude",
+			Method:    "tools/call",
+			ToolName:  "read_file",
+			Channel:   model.ChannelLIPC,
+			Decision:  model.Allow,
+			Reason:    "SEC-ALLOW-000",
+		},
+	}
+
+	values := url.Values{
+		"channel":  []string{"C-HTTPS"},
+		"decision": []string{"DENY"},
+	}
+	filtered, err := filterAuditEventsByQuery(items, values)
+	if err != nil {
+		t.Fatalf("filter by channel+decision: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].RequestID != "r-1" {
+		t.Fatalf("unexpected filtered result: %#v", filtered)
+	}
+
+	values = url.Values{
+		"provider": []string{"claude"},
+		"window":   []string{"10m"},
+	}
+	filtered, err = filterAuditEventsByQuery(items, values)
+	if err != nil {
+		t.Fatalf("filter by provider+window: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].RequestID != "r-2" {
+		t.Fatalf("unexpected provider filter result: %#v", filtered)
+	}
+
+	if _, err := filterAuditEventsByQuery(items, url.Values{"window": []string{"bad-window"}}); err == nil {
+		t.Fatalf("expected invalid window to return error")
+	}
+}
+
+func TestPaginateAuditEventsHighVolumeStability(t *testing.T) {
+	base := time.Now().UTC()
+	items := make([]model.AuditEvent, 0, 10000)
+	for i := 0; i < 10000; i++ {
+		items = append(items, model.AuditEvent{
+			Timestamp: base.Add(time.Duration(i) * time.Second),
+			RequestID: fmt.Sprintf("req-%05d", i),
+			SessionID: fmt.Sprintf("s-%02d", i%37),
+			Channel:   model.ChannelCHTTPS,
+			Decision:  model.Allow,
+			Method:    "https/connect",
+			ToolName:  "https_connect",
+		})
+	}
+
+	page1, total1, hasMore1 := paginateAuditEvents(items, 1, 128)
+	page2, total2, hasMore2 := paginateAuditEvents(items, 2, 128)
+	lastPage, totalLast, hasMoreLast := paginateAuditEvents(items, 79, 128)
+
+	if total1 != 10000 || total2 != 10000 || totalLast != 10000 {
+		t.Fatalf("unexpected totals: %d/%d/%d", total1, total2, totalLast)
+	}
+	if len(page1) != 128 || len(page2) != 128 {
+		t.Fatalf("unexpected page lengths: %d/%d", len(page1), len(page2))
+	}
+	if !hasMore1 || !hasMore2 {
+		t.Fatalf("expected has_more=true on first pages")
+	}
+	if hasMoreLast {
+		t.Fatalf("expected last page has_more=false")
+	}
+	if len(lastPage) != 16 {
+		t.Fatalf("expected tail page length=16, got %d", len(lastPage))
+	}
+
+	seen := make(map[string]struct{}, len(page1)+len(page2))
+	for _, item := range append(page1, page2...) {
+		if _, ok := seen[item.RequestID]; ok {
+			t.Fatalf("duplicate request id across pages: %s", item.RequestID)
+		}
+		seen[item.RequestID] = struct{}{}
+	}
+}
+
+func TestPaginateTrafficEventsHighVolumeStability(t *testing.T) {
+	base := time.Now().UTC()
+	items := make([]model.AuditEvent, 0, 12000)
+	for i := 0; i < 12000; i++ {
+		items = append(items, model.AuditEvent{
+			Timestamp: base.Add(time.Duration(i) * time.Second),
+			RequestID: fmt.Sprintf("traffic-%05d", i),
+			SessionID: fmt.Sprintf("ts-%02d", i%51),
+			Channel:   model.ChannelCHTTPS,
+			Decision:  model.Allow,
+			Method:    "https/connect",
+			ToolName:  "https_connect",
+		})
+	}
+
+	traffic := filterTrafficAuditEvents(items)
+	page1, total1, hasMore1 := paginateAuditEvents(traffic, 1, 200)
+	page2, total2, hasMore2 := paginateAuditEvents(traffic, 2, 200)
+	lastPage, totalLast, hasMoreLast := paginateAuditEvents(traffic, 60, 200)
+
+	if total1 != 12000 || total2 != 12000 || totalLast != 12000 {
+		t.Fatalf("unexpected totals: %d/%d/%d", total1, total2, totalLast)
+	}
+	if len(page1) != 200 || len(page2) != 200 {
+		t.Fatalf("unexpected page lengths: %d/%d", len(page1), len(page2))
+	}
+	if !hasMore1 || !hasMore2 {
+		t.Fatalf("expected has_more=true on early traffic pages")
+	}
+	if hasMoreLast {
+		t.Fatalf("expected last traffic page has_more=false")
+	}
+	if len(lastPage) != 200 {
+		t.Fatalf("expected tail page length=200, got %d", len(lastPage))
+	}
+	if page1[0].RequestID == page2[0].RequestID {
+		t.Fatalf("expected different page slices, got duplicate request %s", page1[0].RequestID)
+	}
 }

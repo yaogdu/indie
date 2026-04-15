@@ -1,13 +1,77 @@
 {
-  "last_updated": "2026-04-10T00:00:00Z",
+  "last_updated": "2026-04-14T00:00:00Z",
   "default": {
-    "input_per_1k_usd": 0.0015,
-    "output_per_1k_usd": 0.006
+    "input_per_1k_usd": 0.0025,
+    "output_per_1k_usd": 0.015
   },
   "models": {
+    "gpt-5.4": {
+      "input_per_1k_usd": 0.0025,
+      "output_per_1k_usd": 0.015
+    },
+    "gpt-5.4-mini": {
+      "input_per_1k_usd": 0.00075,
+      "output_per_1k_usd": 0.0045
+    },
+    "gpt-5.4-nano": {
+      "input_per_1k_usd": 0.0002,
+      "output_per_1k_usd": 0.00125
+    },
+    "gpt-5.3-codex": {
+      "input_per_1k_usd": 0.00175,
+      "output_per_1k_usd": 0.014
+    },
+    "gpt-5.4-codex": {
+      "input_per_1k_usd": 0.0025,
+      "output_per_1k_usd": 0.015
+    },
+    "codex-5.3": {
+      "input_per_1k_usd": 0.00175,
+      "output_per_1k_usd": 0.014
+    },
+    "codex-5.4": {
+      "input_per_1k_usd": 0.0025,
+      "output_per_1k_usd": 0.015
+    },
+    "claude-sonnet-4-6": {
+      "input_per_1k_usd": 0.003,
+      "output_per_1k_usd": 0.015
+    },
+    "claude-sonnet-4.6": {
+      "input_per_1k_usd": 0.003,
+      "output_per_1k_usd": 0.015
+    },
+    "claude-4.6": {
+      "input_per_1k_usd": 0.003,
+      "output_per_1k_usd": 0.015
+    },
+    "claude-opus-4-6": {
+      "input_per_1k_usd": 0.005,
+      "output_per_1k_usd": 0.025
+    },
+    "claude-opus-4.6": {
+      "input_per_1k_usd": 0.005,
+      "output_per_1k_usd": 0.025
+    },
+    "claude-haiku-4-5": {
+      "input_per_1k_usd": 0.001,
+      "output_per_1k_usd": 0.005
+    },
+    "claude-haiku-4.5": {
+      "input_per_1k_usd": 0.001,
+      "output_per_1k_usd": 0.005
+    },
     "gpt-4.1": {
       "input_per_1k_usd": 0.002,
       "output_per_1k_usd": 0.008
+    },
+    "gpt-4o": {
+      "input_per_1k_usd": 0.0025,
+      "output_per_1k_usd": 0.01
+    },
+    "gpt-4o-mini": {
+      "input_per_1k_usd": 0.00015,
+      "output_per_1k_usd": 0.0006
     }
   }
 }

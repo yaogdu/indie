@@ -26,6 +26,7 @@ func NewRegistry() *Registry {
 	r.Register(passthroughAdapter{channel: model.ChannelLIPC})
 	r.Register(passthroughAdapter{channel: model.ChannelLHTTP})
 	r.Register(passthroughAdapter{channel: model.ChannelCHTTPS})
+	r.Register(passthroughAdapter{channel: model.ChannelHostGuard})
 	return r
 }
 

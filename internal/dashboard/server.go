@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -39,6 +40,7 @@ type Server struct {
 	settingsSet func(map[string]any) (map[string]any, error)
 	systemFn    func() map[string]any
 	restartFn   func(string) error
+	startHook   func()
 
 	metric    *metrics.Engine
 	audit     *audit.Logger
@@ -118,6 +120,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/overview", s.withAuth(s.handleOverview))
 	mux.HandleFunc("/api/system", s.withAuth(s.handleSystem))
 	mux.HandleFunc("/api/audits", s.withAuth(s.handleAudits))
+	mux.HandleFunc("/api/traffic", s.withAuth(s.handleTraffic))
 	mux.HandleFunc("/api/audits/export", s.withAuth(s.handleAuditsExport))
 	mux.HandleFunc("/api/audits/verify", s.withAuth(s.handleAuditsVerify))
 	mux.HandleFunc("/api/approvals", s.withAuth(s.handleApprovals))
@@ -137,13 +140,23 @@ func (s *Server) Start(ctx context.Context) error {
 		Handler:           s.withRequestLog(mux),
 		ReadHeaderTimeout: 2 * time.Second,
 	}
+	ln, err := net.Listen("tcp", s.addr)
+	if err != nil {
+		return err
+	}
 
 	go func() {
 		<-ctx.Done()
 		_ = server.Shutdown(context.Background())
 	}()
+	s.tokenMu.RLock()
+	hook := s.startHook
+	s.tokenMu.RUnlock()
+	if hook != nil {
+		hook()
+	}
 
-	err := server.ListenAndServe()
+	err = server.Serve(ln)
 	if err == http.ErrServerClosed {
 		return nil
 	}
@@ -280,6 +293,12 @@ func (s *Server) SetRestartHook(hook func(string) error) {
 	s.tokenMu.Unlock()
 }
 
+func (s *Server) SetStartHook(hook func()) {
+	s.tokenMu.Lock()
+	s.startHook = hook
+	s.tokenMu.Unlock()
+}
+
 func (s *Server) handleLive(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true,
@@ -341,8 +360,10 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var costSnapshot any = map[string]any{"enabled": false}
+	var costSnap cost.Snapshot
 	if s.cost != nil {
-		costSnapshot = s.cost.Snapshot()
+		costSnap = s.cost.Snapshot()
+		costSnapshot = costSnap
 	}
 
 	semanticPayload := map[string]any{
@@ -363,7 +384,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		audits = items
+		audits = filterTimelineAuditEvents(enrichAuditEventsWithCost(items, costSnap))
 	}
 
 	approvals := []approval.Pending{}
@@ -579,18 +600,487 @@ func (s *Server) handleCost(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleAudits(w http.ResponseWriter, r *http.Request) {
-	limit := 100
+	sourceLimit := intQuery(r.URL.Query().Get("source_limit"), 3000, 1, 50000)
 	if raw := r.URL.Query().Get("limit"); raw != "" {
+		// Backward-compatible alias for source_limit.
 		if n, err := strconv.Atoi(raw); err == nil {
-			limit = n
+			sourceLimit = intQuery(strconv.Itoa(n), sourceLimit, 1, 50000)
 		}
 	}
-	items, err := s.audit.ListRecent(limit)
+	hasPage := strings.TrimSpace(r.URL.Query().Get("page")) != ""
+	hasPageSize := strings.TrimSpace(r.URL.Query().Get("page_size")) != ""
+	page := intQuery(r.URL.Query().Get("page"), 1, 1, 1000000)
+	pageSize := intQuery(r.URL.Query().Get("page_size"), 100, 1, 1000)
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode == "" {
+		mode = "all"
+	}
+	if s.audit == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"items":      []model.AuditEvent{},
+			"total":      0,
+			"page":       page,
+			"page_size":  pageSize,
+			"has_more":   false,
+			"mode":       mode,
+			"source":     0,
+			"source_cap": sourceLimit,
+		})
+		return
+	}
+	items, err := s.audit.ListRecent(sourceLimit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	costSnap := cost.Snapshot{}
+	if s.cost != nil {
+		costSnap = s.cost.Snapshot()
+	}
+	items = enrichAuditEventsWithCost(items, costSnap)
+	switch mode {
+	case "timeline":
+		items = filterTimelineAuditEvents(items)
+	case "traffic":
+		items = filterTrafficAuditEvents(items)
+	}
+	filtered, err := filterAuditEventsByQuery(items, r.URL.Query())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	items = filtered
+	paged := items
+	total := len(items)
+	hasMore := false
+	if hasPage || hasPageSize {
+		paged, total, hasMore = paginateAuditEvents(items, page, pageSize)
+	} else {
+		page = 1
+		pageSize = len(items)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":      paged,
+		"total":      total,
+		"page":       page,
+		"page_size":  pageSize,
+		"has_more":   hasMore,
+		"mode":       mode,
+		"source":     len(items),
+		"source_cap": sourceLimit,
+	})
+}
+
+func (s *Server) handleTraffic(w http.ResponseWriter, r *http.Request) {
+	values := r.URL.Query()
+	// Keep parity with /api/audits so UI can share pagination contracts.
+	q := values
+	if q.Get("mode") == "" {
+		q = cloneValues(values)
+		q.Set("mode", "traffic")
+	}
+	r2 := *r
+	r2.URL = cloneURL(r.URL)
+	r2.URL.RawQuery = q.Encode()
+	s.handleAudits(w, &r2)
+}
+
+func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]model.AuditEvent, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
+	decision := strings.ToUpper(strings.TrimSpace(values.Get("decision")))
+	channel := strings.ToUpper(strings.TrimSpace(values.Get("channel")))
+	protocol := strings.ToLower(strings.TrimSpace(values.Get("protocol")))
+	provider := strings.ToLower(strings.TrimSpace(values.Get("provider")))
+	repo := strings.ToLower(strings.TrimSpace(values.Get("repo")))
+	sessionNeedle := strings.ToLower(strings.TrimSpace(values.Get("session")))
+	requestNeedle := strings.ToLower(strings.TrimSpace(values.Get("request_id")))
+	apiKeyNeedle := strings.ToLower(strings.TrimSpace(values.Get("api_key")))
+	keyword := strings.ToLower(strings.TrimSpace(values.Get("keyword")))
+
+	var (
+		from time.Time
+		to   time.Time
+	)
+	if raw := strings.TrimSpace(values.Get("window")); raw != "" {
+		start, end, err := parseTimeWindow(raw, time.Now())
+		if err != nil {
+			return nil, fmt.Errorf("invalid window: %w", err)
+		}
+		from = start
+		to = end
+	}
+	if raw := strings.TrimSpace(values.Get("from")); raw != "" {
+		parsed, err := parseTimestamp(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid from: %w", err)
+		}
+		from = parsed
+	}
+	if raw := strings.TrimSpace(values.Get("to")); raw != "" {
+		parsed, err := parseTimestamp(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid to: %w", err)
+		}
+		to = parsed
+	}
+	if !from.IsZero() && !to.IsZero() && to.Before(from) {
+		return nil, errors.New("to must be >= from")
+	}
+
+	out := make([]model.AuditEvent, 0, len(items))
+	for _, item := range items {
+		if decision != "" && decision != "ALL" && strings.ToUpper(strings.TrimSpace(string(item.Decision))) != decision {
+			continue
+		}
+		if channel != "" && channel != "ALL" && strings.ToUpper(strings.TrimSpace(string(item.Channel))) != channel {
+			continue
+		}
+		if protocol != "" && protocol != "all" {
+			itemProtocol := strings.ToLower(strings.TrimSpace(inferAuditProtocol(item)))
+			if itemProtocol != protocol {
+				continue
+			}
+		}
+		if provider != "" && provider != "all" {
+			itemProvider := strings.ToLower(strings.TrimSpace(inferAuditProvider(item)))
+			if itemProvider != provider {
+				continue
+			}
+		}
+		itemRepo := strings.ToLower(strings.TrimSpace(auditRepoFromEvent(item)))
+		if repo != "" && repo != "all" && itemRepo != repo {
+			continue
+		}
+		if sessionNeedle != "" && !strings.Contains(strings.ToLower(item.SessionID), sessionNeedle) {
+			continue
+		}
+		if requestNeedle != "" && !strings.Contains(strings.ToLower(item.RequestID), requestNeedle) {
+			continue
+		}
+		if apiKeyNeedle != "" {
+			apiKey := strings.ToLower(strings.TrimSpace(item.APIKey))
+			if !strings.Contains(apiKey, apiKeyNeedle) {
+				continue
+			}
+		}
+		if !from.IsZero() && item.Timestamp.Before(from) {
+			continue
+		}
+		if !to.IsZero() && item.Timestamp.After(to) {
+			continue
+		}
+		if keyword != "" {
+			fields := []string{
+				strings.ToLower(item.RequestID),
+				strings.ToLower(item.SessionID),
+				strings.ToLower(item.ToolName),
+				strings.ToLower(item.Method),
+				strings.ToLower(item.Reason),
+				strings.ToLower(string(item.Channel)),
+				strings.ToLower(string(item.Decision)),
+				itemRepo,
+				strings.ToLower(item.Protocol),
+				strings.ToLower(item.Provider),
+				strings.ToLower(item.APIKey),
+			}
+			hit := false
+			for _, field := range fields {
+				if strings.Contains(field, keyword) {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func filterTimelineAuditEvents(items []model.AuditEvent) []model.AuditEvent {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]model.AuditEvent, 0, len(items))
+	for _, item := range items {
+		if strings.EqualFold(strings.TrimSpace(string(item.Decision)), string(model.Allow)) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func filterTrafficAuditEvents(items []model.AuditEvent) []model.AuditEvent {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]model.AuditEvent, 0, len(items))
+	for _, item := range items {
+		if strings.TrimSpace(string(item.Channel)) == "" {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func paginateAuditEvents(items []model.AuditEvent, page, pageSize int) ([]model.AuditEvent, int, bool) {
+	total := len(items)
+	if total == 0 {
+		return []model.AuditEvent{}, 0, false
+	}
+	start := (page - 1) * pageSize
+	if start >= total {
+		return []model.AuditEvent{}, total, false
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	paged := make([]model.AuditEvent, end-start)
+	copy(paged, items[start:end])
+	return paged, total, end < total
+}
+
+func cloneValues(src url.Values) url.Values {
+	out := make(url.Values, len(src))
+	for k, v := range src {
+		cp := make([]string, len(v))
+		copy(cp, v)
+		out[k] = cp
+	}
+	return out
+}
+
+func cloneURL(src *url.URL) *url.URL {
+	if src == nil {
+		return &url.URL{}
+	}
+	dst := *src
+	return &dst
+}
+
+func enrichAuditEventsWithCost(items []model.AuditEvent, snap cost.Snapshot) []model.AuditEvent {
+	if len(items) == 0 {
+		return items
+	}
+	sessionsByID := make(map[string]cost.SessionSnapshot, len(snap.Sessions))
+	for _, session := range snap.Sessions {
+		sid := strings.TrimSpace(session.SessionID)
+		if sid == "" {
+			continue
+		}
+		sessionsByID[sid] = session
+	}
+	out := make([]model.AuditEvent, len(items))
+	copy(out, items)
+	for i := range out {
+		enrichAuditRepoIdentity(&out[i])
+		if session, ok := sessionsByID[strings.TrimSpace(out[i].SessionID)]; ok {
+			if out[i].Protocol == "" {
+				out[i].Protocol = strings.TrimSpace(session.Protocol)
+			}
+			if out[i].Provider == "" {
+				out[i].Provider = strings.TrimSpace(session.Provider)
+			}
+			if out[i].APIKey == "" {
+				out[i].APIKey = strings.TrimSpace(session.APIKey)
+			}
+		}
+		out[i].Protocol = inferAuditProtocol(out[i])
+		if strings.TrimSpace(out[i].Provider) == "" {
+			out[i].Provider = inferAuditProvider(out[i])
+		}
+		if strings.TrimSpace(out[i].Action) == "" {
+			out[i].Action = strings.TrimSpace(out[i].Method)
+		}
+	}
+	return out
+}
+
+func enrichAuditRepoIdentity(item *model.AuditEvent) {
+	if item == nil {
+		return
+	}
+	repo := strings.TrimSpace(auditRepoFromEvent(*item))
+	if repo == "" {
+		return
+	}
+	item.Repo = repo
+	if item.Identity == nil {
+		item.Identity = make(map[string]string, 1)
+	}
+	if strings.TrimSpace(item.Identity["repo_path"]) == "" && looksLikeRepoPath(repo) {
+		item.Identity["repo_path"] = repo
+	}
+	if strings.TrimSpace(item.Identity["repo_remote"]) == "" && looksLikeRepoRemote(repo) {
+		item.Identity["repo_remote"] = repo
+	}
+}
+
+func inferAuditProtocol(item model.AuditEvent) string {
+	protocol := strings.ToLower(strings.TrimSpace(item.Protocol))
+	if protocol != "" && protocol != "other" {
+		return protocol
+	}
+	provider := strings.ToLower(strings.TrimSpace(item.Provider))
+	if provider == "" {
+		provider = inferProviderFromAPIKey(item.APIKey)
+	}
+	if provider == "claude" || provider == "anthropic" {
+		return "claude_code"
+	}
+	channel := strings.ToLower(strings.TrimSpace(string(item.Channel)))
+	if channel == strings.ToLower(string(model.ChannelHostGuard)) {
+		return "host_guard"
+	}
+	if channel == strings.ToLower(string(model.ChannelLHTTP)) || channel == strings.ToLower(string(model.ChannelCHTTPS)) {
+		return "openai_compatible"
+	}
+	if strings.Contains(channel, "https") || strings.Contains(channel, "http") {
+		return "openai_compatible"
+	}
+	m := strings.ToLower(strings.TrimSpace(item.Method))
+	switch {
+	case strings.Contains(m, "claude"):
+		return "claude_code"
+	case m == "tools/call", m == "call_tool", m == "tool.call":
+		return "openai_compatible"
+	case strings.HasPrefix(m, "https/"), strings.HasPrefix(m, "http/"), strings.HasPrefix(m, "https_"), strings.HasPrefix(m, "http_"):
+		return "openai_compatible"
+	default:
+		return "other"
+	}
+}
+
+func inferAuditProvider(item model.AuditEvent) string {
+	provider := strings.ToLower(strings.TrimSpace(item.Provider))
+	if provider != "" {
+		return provider
+	}
+	if keyProvider := inferProviderFromAPIKey(item.APIKey); keyProvider != "" {
+		return keyProvider
+	}
+	protocol := strings.ToLower(strings.TrimSpace(item.Protocol))
+	if protocol == "" || protocol == "other" {
+		protocol = inferAuditProtocol(item)
+	}
+	switch protocol {
+	case "claude_code":
+		return "claude"
+	case "openai_compatible":
+		return "openai"
+	}
+	if reasonProvider := inferProviderFromReason(item.Reason); reasonProvider != "" {
+		return reasonProvider
+	}
+	m := strings.ToLower(strings.TrimSpace(item.Method))
+	switch {
+	case strings.Contains(m, "claude"):
+		return "claude"
+	case strings.Contains(m, "openai"), strings.Contains(m, "responses"):
+		return "openai"
+	default:
+		return ""
+	}
+}
+
+func inferProviderFromAPIKey(raw string) string {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case strings.HasPrefix(key, "sk-ant-"):
+		return "claude"
+	case strings.HasPrefix(key, "sk-"):
+		return "openai"
+	default:
+		return ""
+	}
+}
+
+func inferProviderFromReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return ""
+	}
+	parts := strings.Split(reason, ":")
+	if len(parts) == 0 {
+		return ""
+	}
+	host := strings.TrimSpace(parts[len(parts)-1])
+	if strings.Contains(host, ":") {
+		if h, p, err := net.SplitHostPort(host); err == nil && h != "" && p != "" {
+			host = h
+		} else if i := strings.LastIndex(host, ":"); i > 0 {
+			host = host[:i]
+		}
+	}
+	if strings.Contains(host, " ") || !strings.Contains(host, ".") {
+		return ""
+	}
+	return inferProviderFromHost(host)
+}
+
+func inferProviderFromHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimPrefix(host, "*.")
+	host = strings.TrimSuffix(host, ".")
+	switch {
+	case host == "":
+		return ""
+	case strings.Contains(host, "anthropic.com"):
+		return "claude"
+	case strings.Contains(host, "openai.com"), strings.Contains(host, "openai.azure.com"):
+		return "openai"
+	case strings.Contains(host, "openrouter.ai"):
+		return "openrouter"
+	case strings.Contains(host, "deepseek.com"):
+		return "deepseek"
+	case strings.Contains(host, "x.ai"), strings.Contains(host, "grok"):
+		return "xai"
+	case strings.Contains(host, "gemini"), strings.Contains(host, "googleapis.com"):
+		return "google"
+	default:
+		return ""
+	}
+}
+
+func looksLikeRepoPath(value string) bool {
+	value = strings.TrimSpace(value)
+	return strings.HasPrefix(value, "/") || strings.HasPrefix(value, "./") || strings.Contains(value, "/")
+}
+
+func looksLikeRepoRemote(value string) bool {
+	value = strings.TrimSpace(value)
+	return strings.Contains(value, "://") || strings.HasSuffix(value, ".git")
+}
+
+func auditRepoFromEvent(item model.AuditEvent) string {
+	if repo := strings.TrimSpace(item.Repo); repo != "" {
+		return repo
+	}
+	if item.Identity != nil {
+		if repoPath := strings.TrimSpace(item.Identity["repo_path"]); repoPath != "" {
+			return repoPath
+		}
+		if repoRoot := strings.TrimSpace(item.Identity["repo_root"]); repoRoot != "" {
+			return repoRoot
+		}
+		if repoRemote := strings.TrimSpace(item.Identity["repo_remote"]); repoRemote != "" {
+			return repoRemote
+		}
+	}
+	subject := strings.TrimSpace(item.Subject)
+	if subject != "" {
+		if strings.HasPrefix(subject, "/") || strings.Contains(subject, "://") || strings.HasSuffix(subject, ".git") {
+			return subject
+		}
+	}
+	return ""
 }
 
 func (s *Server) handleAuditsExport(w http.ResponseWriter, r *http.Request) {
@@ -951,6 +1441,8 @@ func defaultUISchema() uiSchema {
 			"readyz":                   "/readyz",
 			"overview":                 "/api/overview",
 			"system":                   "/api/system",
+			"audits":                   "/api/audits",
+			"traffic":                  "/api/traffic",
 			"settings":                 "/api/settings",
 			"restart_service":          "/api/restart",
 			"approvals_history":        "/api/approvals/history",
@@ -978,6 +1470,10 @@ func defaultUISchema() uiSchema {
 					{Key: "timestamp", Label: "Timestamp", Type: "text"},
 					{Key: "request_id", Label: "Request ID", Type: "text"},
 					{Key: "session_id", Label: "Session", Type: "text"},
+					{Key: "protocol", Label: "Protocol", Type: "text"},
+					{Key: "provider", Label: "Provider", Type: "text"},
+					{Key: "api_key", Label: "API Key", Type: "text"},
+					{Key: "action", Label: "Action", Type: "text"},
 					{Key: "tool_name", Label: "Tool", Type: "text"},
 					{Key: "channel", Label: "Channel", Type: "text"},
 					{Key: "direction", Label: "Direction", Type: "text"},

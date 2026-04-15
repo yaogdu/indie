@@ -16,9 +16,10 @@ const (
 type TrafficChannel string
 
 const (
-	ChannelLIPC   TrafficChannel = "L-IPC"
-	ChannelLHTTP  TrafficChannel = "L-HTTP"
-	ChannelCHTTPS TrafficChannel = "C-HTTPS"
+	ChannelLIPC      TrafficChannel = "L-IPC"
+	ChannelLHTTP     TrafficChannel = "L-HTTP"
+	ChannelCHTTPS    TrafficChannel = "C-HTTPS"
+	ChannelHostGuard TrafficChannel = "HOST-GUARD"
 )
 
 type TrafficDirection string
@@ -40,6 +41,8 @@ type ToolCall struct {
 	SessionID     string
 	Subject       string
 	Identity      map[string]string
+	Provider      string
+	APIKey        string
 	Method        string
 	ToolName      string
 	Resource      string
@@ -50,6 +53,12 @@ type ToolCall struct {
 	Direction     TrafficDirection
 	RiskSignature string
 }
+
+const (
+	ActionExec   = "EXEC"
+	ActionWrite  = "WRITE"
+	ActionEgress = "EGRESS"
+)
 
 type NormalizedRequest struct {
 	RequestID     string           `json:"request_id"`
@@ -92,9 +101,14 @@ type AuditEvent struct {
 	RecordID     int64             `json:"record_id,omitempty"`
 	RequestID    string            `json:"request_id"`
 	SessionID    string            `json:"session_id"`
+	Repo         string            `json:"repo,omitempty"`
+	Protocol     string            `json:"protocol,omitempty"`
+	Provider     string            `json:"provider,omitempty"`
+	APIKey       string            `json:"api_key,omitempty"`
 	Subject      string            `json:"subject,omitempty"`
 	Identity     map[string]string `json:"identity,omitempty"`
 	Method       string            `json:"method"`
+	Action       string            `json:"action,omitempty"`
 	ToolName     string            `json:"tool_name"`
 	Channel      TrafficChannel    `json:"channel,omitempty"`
 	Direction    TrafficDirection  `json:"direction,omitempty"`

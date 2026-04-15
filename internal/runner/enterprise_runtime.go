@@ -120,6 +120,7 @@ func startEnterpriseRuntime(
 		state.SetEnterpriseIdentity(identity.Subject(), map[string]string{
 			"user_email":  identity.UserEmail,
 			"device_uuid": identity.DeviceUUID,
+			"repo_path":   repoRoot,
 			"repo_remote": identity.RepoRemote,
 			"agent_hash":  identity.AgentHash,
 			"agent_name":  identity.AgentName,

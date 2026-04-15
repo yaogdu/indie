@@ -143,6 +143,7 @@ func TestAuditRoundTripIncludesChannelAndMaskFields(t *testing.T) {
 		RequestID:    "m1",
 		SessionID:    "s1",
 		Method:       "https/connect",
+		Action:       "EGRESS",
 		ToolName:     "https_connect",
 		Channel:      model.ChannelCHTTPS,
 		Direction:    model.DirectionRequest,
@@ -166,6 +167,9 @@ func TestAuditRoundTripIncludesChannelAndMaskFields(t *testing.T) {
 	got := items[0]
 	if got.Channel != model.ChannelCHTTPS || got.Direction != model.DirectionRequest {
 		t.Fatalf("expected channel/direction roundtrip, got %s/%s", got.Channel, got.Direction)
+	}
+	if got.Action != "EGRESS" {
+		t.Fatalf("expected action roundtrip, got %s", got.Action)
 	}
 	if got.MaskStatus != "MASKED" || got.UnmaskStatus != "RESTORED" {
 		t.Fatalf("unexpected mask statuses: %s/%s", got.MaskStatus, got.UnmaskStatus)

@@ -44,6 +44,52 @@ go build -o ./bin/demo-mcp ./cmd/demo-mcp
 ./bin/indie exec --config ./indie.yaml --protocol auto -- <your-mcp-server> [args...]
 ```
 
+也可直接用脚本快捷启动：
+
+```bash
+bash ./scripts/indie_start.sh --wait-ready 10 -- ./bin/demo-mcp
+```
+
+脚本启动成功后会直接打印：
+
+- `Dashboard token: <token>`
+
+默认最多等待 3 秒读取 token 文件，可用 `--token-wait <sec>` 调整。
+
+`fish-shell` 用户同样使用这套命令，前缀保持 `bash` 即可。
+
+停止/重启/状态/日志：
+
+```bash
+bash ./scripts/indie_stop.sh --all
+bash ./scripts/indie_restart.sh --wait-ready 10 -- ./bin/demo-mcp
+bash ./scripts/indie_status.sh
+bash ./scripts/indie_logs.sh
+```
+
+codex 通过 indie 代理启动（推荐）：
+
+```bash
+bash ./scripts/codex_via_indie.sh
+```
+
+说明：当 `channels.c_https.mitm_enabled=true` 时，脚本会自动设置 `NODE_EXTRA_CA_CERTS=<ca_cert_path>`，降低 Node 客户端 TLS 断流概率。
+
+macOS 系统级代理开关（可选）：
+
+```bash
+bash ./scripts/macos_proxy_on.sh
+bash ./scripts/macos_proxy_off.sh
+```
+
+脚本语义：
+
+- 默认单实例：同一份 `--config` 已有实例时，不重复拉起。
+- `--replace`：替换同 config 旧实例。
+- `--allow-multi`：显式允许多实例（高级模式，仅在你明确需要时使用）。
+- 多实例不是集群/HA，只是本机多个独立进程。
+- `C-HTTPS` 当前是显式 CONNECT 代理，不是透明 TLS 捕获；要采集 codex 流量，仍需代理接入（环境变量或系统代理）。
+
 ## 步骤 2：登录 Dashboard
 
 当 `console.auto_generate_token=true` 时，读取 token：
@@ -51,6 +97,8 @@ go build -o ./bin/demo-mcp ./cmd/demo-mcp
 ```bash
 cat ./.indie_dashboard_token
 ```
+
+说明：仅在 Dashboard 监听成功后才会写入该文件；在 Dashboard 点击 `Rotate Access Token` 后，该文件会同步更新为新 token。
 
 浏览器访问：
 
@@ -61,6 +109,7 @@ http://127.0.0.1:17800/
 在登录页输入 token 进入控制台。
 
 可选：点击顶部 `Restart Service` 按钮可在 Dashboard 内触发服务重启，无需回终端手动重启。
+注意：该按钮只重启“当前实例”，不会自动清理同 config 的其他残留实例。
 
 ## 步骤 3：完成一次基础使用验证
 
@@ -70,6 +119,7 @@ http://127.0.0.1:17800/
 - `Operations`
 - `Pending Approvals`
 - `Audit Timeline`
+- `Traffic Logs`
 - `Semantic Alerts`
 - `Approval History`
 - `Settings`
@@ -127,8 +177,60 @@ curl -s -H "Authorization: Bearer <ACCESS_TOKEN>" \
 
 - `session_id`
 - `protocol`（`openai_compatible` / `claude_code` / `other`）
+- `provider`
+- `api_key`
 - `input/output tokens`
 - `total_usd`
+
+同时确认存在 `Cost API Keys` 卡片，并可看到：
+
+- `provider`
+- `api_key`
+- `sessions`
+- `input/output tokens`
+- `total_usd`
+
+说明：`provider` 识别并不只依赖目标 URL。当前会综合 `X-LLM-Provider/X-Provider`、`Authorization/API key` 前缀、模型名（如 `codex-*` / `gpt-*` / `claude-*`）与协议信号进行归类；因此自定义网关域名同样可统计。
+
+## 步骤 3.2：验证 Host-Guard 与三通道共存（macOS/Linux）
+
+平台范围：
+
+- 支持：macOS / Linux
+- Windows：当前版本不支持（会显示 `HOST-GUARD unsupported`）
+
+1. 打开 host-guard（可在 Settings 改 `host_guard.enabled=true`，或直接改配置）：
+
+```yaml
+host_guard:
+  enabled: true
+  listen: 127.0.0.1:17782
+  mode: enforce
+  tier: auto
+```
+
+2. 触发 host-guard 事件（同时保留 L-IPC/L-HTTP/C-HTTPS 均为 enabled）：
+
+```bash
+bash ./scripts/host_guard_exec.sh --session-id coexist-s1 -- ls
+bash ./scripts/host_guard_exec.sh --session-id coexist-s1 -- rm -rf ./tmp/indie-host-guard-check
+```
+
+3. 验证共存可视：
+
+- `Operations > Gateway Channels` 显示 `L-IPC/L-HTTP/C-HTTPS/HOST-GUARD` 独立状态
+- `Traffic Logs` 可筛选 `channel=HOST-GUARD`
+- `Audit Timeline` 可筛选 `channel=HOST-GUARD` 且看到 `ALLOW/DENY` 决策
+- 不应影响 L-HTTP/C-HTTPS 的已有流量接入
+
+4. 快速回滚 host-guard（保留网关三通道）：
+
+```bash
+# Settings: host_guard.enabled=false
+# 如启用系统代理，按平台关闭
+bash ./scripts/macos_proxy_off.sh      # macOS
+bash ./scripts/linux_proxy_off.sh      # Linux
+```
 
 ## 步骤 4：执行验收
 
@@ -152,8 +254,22 @@ make walkthrough-p0
 
 补充：可再执行一次 Dashboard 层面验收
 
-- 在 `Audit Timeline` 表确认 `channel` 列存在。
+- 在 `Audit Timeline` 表确认列存在：`session_id`、`protocol`、`provider`、`api_key`、`channel`、`decision`。
+- 在 `Traffic Logs` 页验证多条件筛选：`window/decision/channel/protocol/provider/repo/session/api_key/request/keyword`。
+- `Traffic Logs` 的 `API Key` 为空时应显示 `N/A (not observable)`（表示该请求无法观测到 key）。
+- `Traffic Logs` 应显示 `Target` 列：
+  - `CONNECT` 请求显示 `host:port`（协议层本身没有 HTTP path）。
+  - MITM 请求显示 `host/path?query`（可观测到上层 HTTP 路径时）。
+- `Traffic Logs` 应显示 `Request Preview / Response Preview` 列（截断预览，不是全量 body）。
 - 触发不同通道请求后，`channel` 字段可区分 `L-IPC`、`L-HTTP`、`C-HTTPS`。
+- 若使用自定义 LLM URL，仍应在 `Audit Timeline` / `Operations` 列表看到正确 `provider`（来自 header/key/model 协同识别）。
+- 在 `Cost Analytics` 页验证支持按 `session_id`、`repo`、时间窗口筛选，并可看到 `By Session ID / By Repo` 统计表。
+
+如需排查 CONNECT 原始可观测字段，可直接看日志事件 `c_https_connect_received`：
+
+```bash
+bash ./scripts/indie_logs.sh | rg c_https_connect_received
+```
 
 ## 步骤 5：手工拦截验证
 
@@ -208,6 +324,13 @@ bash ./scripts/fault_control_disconnect.sh
 
 - 原因：已有进程占用 Dashboard 端口
 - 处理：`lsof` 找 PID 后 `kill`
+
+若你看到 `17780/17781/17800` 分别被不同 PID 占用，说明已有多实例并存，先清理再重启：
+
+```bash
+bash ./scripts/indie_stop.sh --all
+bash ./scripts/indie_start.sh --build --replace --wait-ready 10 -- ./bin/demo-mcp
+```
 
 `mktemp ... File exists`（macOS）
 

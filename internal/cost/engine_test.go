@@ -127,6 +127,262 @@ func TestSnapshotIncludesSessionProtocol(t *testing.T) {
 	}
 }
 
+func TestSnapshotIncludesAPIKeyAggregation(t *testing.T) {
+	e := NewEngine(Options{
+		Config: Config{
+			Enabled:       true,
+			TaskBudgetUSD: 100,
+		},
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 100,
+		Rates: pricing.Rates{
+			Default: pricing.ModelRate{
+				InputPer1KUSD:  0.01,
+				OutputPer1KUSD: 0.01,
+			},
+			Models: map[string]pricing.ModelRate{},
+		},
+	})
+	defer e.Close()
+
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s1",
+		Method:    "tools/call",
+		Provider:  "openai",
+		APIKey:    "sk-openai-1",
+		Params:    mustJSON(map[string]any{"model": "gpt-4o-mini", "input_tokens": 100, "output_tokens": 20}),
+		Channel:   model.ChannelLIPC,
+	})
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s2",
+		Method:    "claude_code/tool_use",
+		Provider:  "claude",
+		APIKey:    "sk-ant-1",
+		Params:    mustJSON(map[string]any{"model": "claude-3-7-sonnet", "input_tokens": 80, "output_tokens": 10}),
+		Channel:   model.ChannelLIPC,
+	})
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s1",
+		Method:    "tools/call",
+		Provider:  "openai",
+		APIKey:    "sk-openai-1",
+		Params:    mustJSON(map[string]any{"model": "gpt-4o-mini", "input_tokens": 50, "output_tokens": 5}),
+		Channel:   model.ChannelLIPC,
+	})
+
+	snap := e.Snapshot()
+	if len(snap.APIKeys) != 2 {
+		t.Fatalf("expected 2 api key snapshots, got %d", len(snap.APIKeys))
+	}
+
+	byKey := map[string]APIKeySnapshot{}
+	for _, item := range snap.APIKeys {
+		byKey[item.APIKey] = item
+	}
+
+	openaiItem, ok := byKey["sk-openai-1"]
+	if !ok {
+		t.Fatalf("missing openai api key snapshot")
+	}
+	if openaiItem.Provider != "openai" {
+		t.Fatalf("expected openai provider, got %q", openaiItem.Provider)
+	}
+	if openaiItem.InputTokens != 150 || openaiItem.OutputTokens != 25 {
+		t.Fatalf("unexpected openai tokens: in=%d out=%d", openaiItem.InputTokens, openaiItem.OutputTokens)
+	}
+	if openaiItem.Sessions != 1 {
+		t.Fatalf("expected openai sessions=1, got %d", openaiItem.Sessions)
+	}
+	if openaiItem.TotalUSD <= 0 {
+		t.Fatalf("expected openai cost > 0")
+	}
+
+	claudeItem, ok := byKey["sk-ant-1"]
+	if !ok {
+		t.Fatalf("missing claude api key snapshot")
+	}
+	if claudeItem.Provider != "claude" {
+		t.Fatalf("expected claude provider, got %q", claudeItem.Provider)
+	}
+	if claudeItem.Sessions != 1 {
+		t.Fatalf("expected claude sessions=1, got %d", claudeItem.Sessions)
+	}
+}
+
+func TestProviderDetectionWithoutOfficialHost(t *testing.T) {
+	e := NewEngine(Options{
+		Config: Config{
+			Enabled:       true,
+			TaskBudgetUSD: 100,
+		},
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 100,
+		Rates: pricing.Rates{
+			Default: pricing.ModelRate{
+				InputPer1KUSD:  0.01,
+				OutputPer1KUSD: 0.01,
+			},
+			Models: map[string]pricing.ModelRate{},
+		},
+	})
+	defer e.Close()
+
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-custom-codex",
+		Method:    "http/request",
+		Params:    mustJSON(map[string]any{"model": "codex-5.4", "input_tokens": 20, "output_tokens": 5}),
+		Channel:   model.ChannelLHTTP,
+	})
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-custom-claude",
+		Method:    "http/request",
+		APIKey:    "sk-ant-proxy-123",
+		Params:    mustJSON(map[string]any{"input_tokens": 10, "output_tokens": 2}),
+		Channel:   model.ChannelLHTTP,
+	})
+
+	snap := e.Snapshot()
+	bySession := map[string]SessionSnapshot{}
+	for _, item := range snap.Sessions {
+		bySession[item.SessionID] = item
+	}
+
+	if got := bySession["s-custom-codex"].Provider; got != "openai" {
+		t.Fatalf("expected codex model to map provider=openai, got %q", got)
+	}
+	if got := bySession["s-custom-claude"].Provider; got != "claude" {
+		t.Fatalf("expected sk-ant key to map provider=claude, got %q", got)
+	}
+}
+
+func TestSnapshotIncludesRepoAggregation(t *testing.T) {
+	e := NewEngine(Options{
+		Config: Config{
+			Enabled:       true,
+			TaskBudgetUSD: 100,
+		},
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 100,
+		Rates: pricing.Rates{
+			Default: pricing.ModelRate{
+				InputPer1KUSD:  0.01,
+				OutputPer1KUSD: 0.01,
+			},
+			Models: map[string]pricing.ModelRate{},
+		},
+	})
+	defer e.Close()
+
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-r1",
+		Method:    "tools/call",
+		Channel:   model.ChannelLIPC,
+		Identity:  map[string]string{"repo_path": "/repo/a"},
+		Params:    mustJSON(map[string]any{"input_tokens": 100, "output_tokens": 10}),
+	})
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-r2",
+		Method:    "tools/call",
+		Channel:   model.ChannelLIPC,
+		Identity:  map[string]string{"repo_path": "/repo/a"},
+		Params:    mustJSON(map[string]any{"input_tokens": 50, "output_tokens": 5}),
+	})
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-r3",
+		Method:    "tools/call",
+		Channel:   model.ChannelLIPC,
+		Identity:  map[string]string{"repo_path": "/repo/b"},
+		Params:    mustJSON(map[string]any{"input_tokens": 20, "output_tokens": 2}),
+	})
+
+	snap := e.Snapshot()
+	if snap.ActiveRepos != 2 {
+		t.Fatalf("expected active repos=2, got %d", snap.ActiveRepos)
+	}
+	if len(snap.Repos) != 2 {
+		t.Fatalf("expected 2 repo snapshots, got %d", len(snap.Repos))
+	}
+	byRepo := map[string]RepoSnapshot{}
+	for _, item := range snap.Repos {
+		byRepo[item.RepoPath] = item
+	}
+	if got := byRepo["/repo/a"].Sessions; got != 2 {
+		t.Fatalf("expected /repo/a sessions=2, got %d", got)
+	}
+	if got := byRepo["/repo/b"].Sessions; got != 1 {
+		t.Fatalf("expected /repo/b sessions=1, got %d", got)
+	}
+}
+
+func TestSkipConnectTransportCost(t *testing.T) {
+	e := NewEngine(Options{
+		Config: Config{
+			Enabled:       true,
+			TaskBudgetUSD: 100,
+		},
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 100,
+		Rates: pricing.Rates{
+			Default: pricing.ModelRate{
+				InputPer1KUSD:  0.01,
+				OutputPer1KUSD: 0.01,
+			},
+			Models: map[string]pricing.ModelRate{},
+		},
+	})
+	defer e.Close()
+
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "http-abcd",
+		Method:    "https/connect",
+		ToolName:  "https_connect",
+		Channel:   model.ChannelCHTTPS,
+		Params:    mustJSON(map[string]any{"target": "example.com:443"}),
+	})
+
+	snap := e.Snapshot()
+	if snap.ActiveSessions != 0 {
+		t.Fatalf("expected connect transport call to be skipped from cost snapshot, got sessions=%d", snap.ActiveSessions)
+	}
+}
+
+func TestCollectModelFromJSONStringBody(t *testing.T) {
+	e := NewEngine(Options{
+		Config: Config{
+			Enabled:       true,
+			TaskBudgetUSD: 100,
+		},
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 100,
+		Rates: pricing.Rates{
+			Default: pricing.ModelRate{
+				InputPer1KUSD:  0.01,
+				OutputPer1KUSD: 0.01,
+			},
+			Models: map[string]pricing.ModelRate{},
+		},
+	})
+	defer e.Close()
+
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-json-body",
+		Method:    "https/mitm_request",
+		ToolName:  "https_request",
+		Channel:   model.ChannelCHTTPS,
+		Params: mustJSON(map[string]any{
+			"body": "{\"model\":\"gpt-5.3-codex\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+		}),
+	})
+
+	snap := e.Snapshot()
+	if len(snap.Sessions) != 1 {
+		t.Fatalf("expected one session snapshot, got %d", len(snap.Sessions))
+	}
+	if got := snap.Sessions[0].Model; got != "gpt-5.3-codex" {
+		t.Fatalf("expected model from json body, got %q", got)
+	}
+}
+
 func mustJSON(v any) json.RawMessage {
 	raw, err := json.Marshal(v)
 	if err != nil {

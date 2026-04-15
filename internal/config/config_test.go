@@ -46,6 +46,9 @@ func TestDefaultChannelFlags(t *testing.T) {
 	if cfg.ChannelEnabled("C-HTTPS") {
 		t.Fatalf("expected C-HTTPS channel to be disabled by default")
 	}
+	if cfg.ChannelEnabled("HOST-GUARD") {
+		t.Fatalf("expected HOST-GUARD channel to be disabled by default")
+	}
 }
 
 func TestChannelFailStrategyFallbackToGlobal(t *testing.T) {
@@ -114,6 +117,30 @@ func TestMITMFlagOnlySupportedForCHTTPS(t *testing.T) {
 		t.Fatalf("expected l_http.mitm_enabled to fail validation")
 	}
 	if !strings.Contains(err.Error(), "channels.l_http.mitm_enabled") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestHostGuardValidationWhenEnabled(t *testing.T) {
+	cfg := Default()
+	cfg.HostGuard.Enabled = true
+	cfg.HostGuard.Listen = ""
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected host_guard enabled without listen to fail")
+	}
+	if !strings.Contains(err.Error(), "host_guard.listen") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cfg = Default()
+	cfg.HostGuard.Enabled = true
+	cfg.HostGuard.Mode = "invalid"
+	err = cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected invalid host_guard.mode to fail")
+	}
+	if !strings.Contains(err.Error(), "host_guard.mode") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

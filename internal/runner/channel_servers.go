@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +25,7 @@ import (
 	"indie/internal/channel"
 	"indie/internal/cost"
 	"indie/internal/egress"
+	"indie/internal/hostguard"
 	"indie/internal/metrics"
 	"indie/internal/model"
 	"indie/internal/obfuscator"
@@ -51,11 +55,17 @@ func startChannelIngressServers(
 	obfuscationEngine *obfuscator.Engine,
 	egressStore *egress.Store,
 	terminateChild func(),
+	hostGuardStatus *hostGuardStatusTracker,
+	channelStatus *channelStatusTracker,
 ) (func(), error) {
 	cfg := state.Config()
-	servers := make([]*http.Server, 0, 2)
+	type channelServer struct {
+		channel model.TrafficChannel
+		server  *http.Server
+	}
+	servers := make([]channelServer, 0, 3)
 
-	if cfg.ChannelEnabled(model.ChannelLHTTP) {
+	if strings.TrimSpace(cfg.Channels.LHTTP.Listen) != "" {
 		srv, err := newLHTTPServer(
 			cfg.Channels.LHTTP.Listen,
 			state,
@@ -69,14 +79,16 @@ func startChannelIngressServers(
 			approvalCache,
 			repoRoot,
 			terminateChild,
+			channelStatus,
 		)
 		if err != nil {
 			return nil, err
 		}
-		servers = append(servers, srv)
+		channelStatus.MarkReady(model.ChannelLHTTP, true)
+		servers = append(servers, channelServer{channel: model.ChannelLHTTP, server: srv})
 	}
 
-	if cfg.ChannelEnabled(model.ChannelCHTTPS) {
+	if strings.TrimSpace(cfg.Channels.CHTTPS.Listen) != "" {
 		srv, err := newCHTTPSServer(
 			cfg.Channels.CHTTPS.Listen,
 			state,
@@ -93,35 +105,70 @@ func startChannelIngressServers(
 			obfuscationEngine,
 			egressStore,
 			terminateChild,
+			channelStatus,
 		)
 		if err != nil {
 			return nil, err
 		}
-		servers = append(servers, srv)
+		channelStatus.MarkReady(model.ChannelCHTTPS, true)
+		servers = append(servers, channelServer{channel: model.ChannelCHTTPS, server: srv})
 	}
 
-	for _, srv := range servers {
-		srv := srv
+	if strings.TrimSpace(cfg.HostGuard.Listen) != "" {
+		supported := hostguard.IsSupportedRuntime()
+		if cfg.HostGuard.Enabled && !supported {
+			if hostGuardStatus != nil {
+				hostGuardStatus.SetLastError("host_guard unsupported on this platform")
+			}
+			channelStatus.SetLastError(model.ChannelHostGuard, "host_guard unsupported on this platform")
+		} else if supported {
+			srv, err := newHostGuardServer(
+				cfg.HostGuard.Listen,
+				state,
+				ss,
+				metric,
+				auditLogger,
+				approvals,
+				costEngine,
+				semanticEngine,
+				adapterRegistry,
+				approvalCache,
+				repoRoot,
+				terminateChild,
+				hostGuardStatus,
+				channelStatus,
+			)
+			if err != nil {
+				return nil, err
+			}
+			channelStatus.MarkReady(model.ChannelHostGuard, true)
+			servers = append(servers, channelServer{channel: model.ChannelHostGuard, server: srv})
+		}
+	}
+
+	for _, item := range servers {
+		item := item
 		go func() {
-			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				ulog.Error("channel_server_error", "listen", srv.Addr, "error", err.Error())
+			if err := item.server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				ulog.Error("channel_server_error", "listen", item.server.Addr, "error", err.Error())
+				channelStatus.SetLastError(item.channel, err.Error())
 			}
 		}()
 	}
 
 	go func() {
 		<-ctx.Done()
-		for _, srv := range servers {
+		for _, item := range servers {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = srv.Shutdown(shutdownCtx)
+			_ = item.server.Shutdown(shutdownCtx)
 			cancel()
 		}
 	}()
 
 	return func() {
-		for _, srv := range servers {
+		for _, item := range servers {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = srv.Shutdown(shutdownCtx)
+			_ = item.server.Shutdown(shutdownCtx)
 			cancel()
 		}
 	}, nil
@@ -140,6 +187,7 @@ func newLHTTPServer(
 	approvalCache *approval.Cache,
 	repoRoot string,
 	terminateChild func(),
+	channelStatus *channelStatusTracker,
 ) (*http.Server, error) {
 	listen = strings.TrimSpace(listen)
 	if listen == "" {
@@ -150,6 +198,15 @@ func newLHTTPServer(
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeChannelJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			channelStatus.SetLastError(model.ChannelLHTTP, "method not allowed")
+			return
+		}
+		if !state.ChannelEnabled(model.ChannelLHTTP) {
+			writeChannelJSON(w, http.StatusOK, map[string]any{
+				"decision": model.Allow,
+				"reason":   "CHANNEL_DISABLED:L-HTTP",
+				"channel":  model.ChannelLHTTP,
+			})
 			return
 		}
 		cfg := state.Config()
@@ -160,6 +217,7 @@ func newLHTTPServer(
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
 			writeChannelJSON(w, http.StatusBadRequest, map[string]any{"error": "read request body failed"})
+			channelStatus.SetLastError(model.ChannelLHTTP, err.Error())
 			return
 		}
 		call, err := parseLHTTPToolCall(cfg.Protocol, body)
@@ -169,13 +227,17 @@ func newLHTTPServer(
 					"decision": model.Allow,
 					"reason":   "LHTTP_DECODE_FAIL_OPEN",
 				})
+				channelStatus.MarkEvent(model.ChannelLHTTP, time.Now())
+				channelStatus.ClearLastError(model.ChannelLHTTP)
 				return
 			}
 			writeChannelJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid tool call payload"})
+			channelStatus.SetLastError(model.ChannelLHTTP, err.Error())
 			return
 		}
 		call.Channel = model.ChannelLHTTP
 		call.Direction = model.DirectionRequest
+		attachProviderAndAPIKey(call, r.Header, "")
 
 		decision, reason, evalErr := evaluateChannelCall(
 			r.Context(),
@@ -192,11 +254,15 @@ func newLHTTPServer(
 			terminateChild,
 			call,
 			body,
+			channelStatus,
 		)
 		if evalErr != nil {
 			writeChannelJSON(w, http.StatusInternalServerError, map[string]any{"error": evalErr.Error()})
+			channelStatus.SetLastError(model.ChannelLHTTP, evalErr.Error())
 			return
 		}
+		channelStatus.MarkEvent(model.ChannelLHTTP, time.Now())
+		channelStatus.ClearLastError(model.ChannelLHTTP)
 
 		status := http.StatusOK
 		if decision != model.Allow {
@@ -239,27 +305,49 @@ func newCHTTPSServer(
 	obfuscationEngine *obfuscator.Engine,
 	egressStore *egress.Store,
 	terminateChild func(),
+	channelStatus *channelStatusTracker,
 ) (*http.Server, error) {
 	listen = strings.TrimSpace(listen)
 	if listen == "" {
 		return nil, errors.New("channels.c_https.listen is required")
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Avoid ServeMux canonical redirects on CONNECT authority-form targets.
+		// Keep a direct handler so CONNECT requests are evaluated by indie rather than 301-redirected.
+		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
+			writeChannelJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
 		if r.Method != http.MethodConnect {
+			channelStatus.SetLastError(model.ChannelCHTTPS, "CONNECT required")
 			writeChannelJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "CONNECT required"})
 			return
 		}
 		target := strings.TrimSpace(r.Host)
 		host, port := splitTarget(target)
 		if host == "" {
+			channelStatus.SetLastError(model.ChannelCHTTPS, "invalid CONNECT target")
 			writeChannelJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid CONNECT target"})
+			return
+		}
+		if !state.ChannelEnabled(model.ChannelCHTTPS) {
+			if err := tunnelConnect(w, target); err != nil {
+				channelStatus.SetLastError(model.ChannelCHTTPS, err.Error())
+				writeChannelJSON(w, http.StatusBadGateway, map[string]any{
+					"decision": model.Deny,
+					"reason":   "CONNECT_TUNNEL_ERROR",
+					"error":    err.Error(),
+				})
+				return
+			}
+			channelStatus.MarkEvent(model.ChannelCHTTPS, time.Now())
+			channelStatus.ClearLastError(model.ChannelCHTTPS)
 			return
 		}
 		call := &model.ToolCall{
 			RequestID: requestIDFromHTTP(r),
-			SessionID: sessionIDFromHTTP(r),
+			SessionID: sessionIDFromHTTP(r, host),
 			Method:    "https/connect",
 			ToolName:  "https_connect",
 			Resource:  host,
@@ -267,8 +355,33 @@ func newCHTTPSServer(
 			Channel:   model.ChannelCHTTPS,
 			Direction: model.DirectionRequest,
 		}
+		attachProviderAndAPIKey(call, r.Header, host)
+		if subject, identity := state.EnterpriseIdentity(); subject != "" || len(identity) > 0 {
+			call.Subject = subject
+			call.Identity = identity
+		}
+		if call.Identity == nil {
+			call.Identity = make(map[string]string, 6)
+		}
+		call.Identity["connect_target"] = target
+		call.Identity["connect_host"] = host
+		call.Identity["connect_port"] = port
+		ensureRepoIdentity(call, repoRoot)
 
 		cfg := state.Config()
+		ulog.Info("c_https_connect_received",
+			"request_id", call.RequestID,
+			"session_id", call.SessionID,
+			"target", target,
+			"host", host,
+			"port", port,
+			"user_agent", strings.TrimSpace(r.UserAgent()),
+			"url_path", strings.TrimSpace(r.URL.Path),
+			"url_raw", strings.TrimSpace(r.URL.String()),
+			"authorization_present", strings.TrimSpace(r.Header.Get("Authorization")) != "",
+			"proxy_authorization_present", strings.TrimSpace(r.Header.Get("Proxy-Authorization")) != "",
+			"header_keys", strings.Join(headerKeys(r.Header), ","),
+		)
 		verdict := egress.Verdict{
 			Unknown: true,
 			Reason:  "DOMAIN_NOT_ALLOWLISTED",
@@ -287,30 +400,23 @@ func newCHTTPSServer(
 			metric.ObserveChannelCall(call.Channel)
 			metric.ObserveChannelDenied(call.Channel)
 			if auditLogger != nil {
-				auditLogger.Log(model.AuditEvent{
-					Timestamp: time.Now(),
-					RequestID: call.RequestID,
-					SessionID: call.SessionID,
-					Method:    call.Method,
-					ToolName:  call.ToolName,
-					Channel:   call.Channel,
-					Direction: call.Direction,
-					Decision:  model.Deny,
-					Reason:    "C_HTTPS_UNKNOWN_EGRESS:" + verdict.Reason,
-				})
+				auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, "C_HTTPS_UNKNOWN_EGRESS:"+verdict.Reason+":"+host, 0))
 			}
 			writeChannelJSON(w, http.StatusForbidden, map[string]any{
 				"decision": model.Deny,
-				"reason":   "C_HTTPS_UNKNOWN_EGRESS:" + verdict.Reason,
+				"reason":   "C_HTTPS_UNKNOWN_EGRESS:" + verdict.Reason + ":" + host,
 				"trust":    verdict.Source,
 				"target":   target,
 			})
+			channelStatus.MarkEvent(model.ChannelCHTTPS, time.Now())
+			channelStatus.ClearLastError(model.ChannelCHTTPS)
 			return
 		}
 		call.Params = json.RawMessage(fmt.Sprintf(`{"target":%q,"host":%q,"port":%q,"trust_source":%q}`, target, host, port, verdict.Source))
 		call.Arguments = call.Params
 		if caManager != nil {
 			if _, err := caManager.LeafForHost(host); err != nil {
+				channelStatus.SetLastError(model.ChannelCHTTPS, err.Error())
 				writeChannelJSON(w, http.StatusBadGateway, map[string]any{
 					"decision": model.Deny,
 					"reason":   "C_HTTPS_CA_LEAF_ERROR",
@@ -335,8 +441,10 @@ func newCHTTPSServer(
 			terminateChild,
 			call,
 			call.Params,
+			channelStatus,
 		)
 		if err != nil {
+			channelStatus.SetLastError(model.ChannelCHTTPS, err.Error())
 			writeChannelJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
@@ -347,6 +455,8 @@ func newCHTTPSServer(
 				"trust":    verdict.Source,
 				"target":   target,
 			})
+			channelStatus.MarkEvent(model.ChannelCHTTPS, time.Now())
+			channelStatus.ClearLastError(model.ChannelCHTTPS)
 			return
 		}
 		if cfg.Channels.CHTTPS.MITMEnabled && caManager != nil {
@@ -370,12 +480,16 @@ func newCHTTPSServer(
 				approvalCache,
 				repoRoot,
 				terminateChild,
+				channelStatus,
 			); err != nil {
 				ulog.Warn("c_https_mitm_error", "target", target, "error", err.Error())
+				channelStatus.SetLastError(model.ChannelCHTTPS, err.Error())
 			}
+			channelStatus.MarkEvent(model.ChannelCHTTPS, time.Now())
 			return
 		}
 		if err := tunnelConnect(w, target); err != nil {
+			channelStatus.SetLastError(model.ChannelCHTTPS, err.Error())
 			writeChannelJSON(w, http.StatusBadGateway, map[string]any{
 				"decision": model.Deny,
 				"reason":   "CONNECT_TUNNEL_ERROR",
@@ -384,16 +498,195 @@ func newCHTTPSServer(
 			})
 			return
 		}
+		channelStatus.MarkEvent(model.ChannelCHTTPS, time.Now())
+		channelStatus.ClearLastError(model.ChannelCHTTPS)
 	})
+
+	return &http.Server{
+		Addr:              listen,
+		Handler:           handler,
+		ReadHeaderTimeout: 2 * time.Second,
+	}, nil
+}
+
+func newHostGuardServer(
+	listen string,
+	state *runtimeState,
+	ss *session.Store,
+	metric *metrics.Engine,
+	auditLogger *audit.Logger,
+	approvals *approval.Store,
+	costEngine *cost.Engine,
+	semanticEngine *semantic.Engine,
+	adapterRegistry *channel.Registry,
+	approvalCache *approval.Cache,
+	repoRoot string,
+	terminateChild func(),
+	hostStatus *hostGuardStatusTracker,
+	channelStatus *channelStatusTracker,
+) (*http.Server, error) {
+	listen = strings.TrimSpace(listen)
+	if listen == "" {
+		return nil, errors.New("host_guard.listen is required")
+	}
+
+	mux := http.NewServeMux()
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeChannelJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+			channelStatus.SetLastError(model.ChannelHostGuard, "method not allowed")
+			return
+		}
+		if !state.ChannelEnabled(model.ChannelHostGuard) {
+			writeChannelJSON(w, http.StatusOK, map[string]any{
+				"decision": model.Allow,
+				"reason":   "CHANNEL_DISABLED:HOST-GUARD",
+				"channel":  model.ChannelHostGuard,
+			})
+			channelStatus.MarkEvent(model.ChannelHostGuard, time.Now())
+			channelStatus.ClearLastError(model.ChannelHostGuard)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			writeChannelJSON(w, http.StatusBadRequest, map[string]any{"error": "read request body failed"})
+			channelStatus.SetLastError(model.ChannelHostGuard, err.Error())
+			return
+		}
+		ev, err := hostguard.ParseEvent(body)
+		if err != nil {
+			writeChannelJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid host-guard event payload"})
+			if hostStatus != nil {
+				hostStatus.SetLastError(err.Error())
+			}
+			channelStatus.SetLastError(model.ChannelHostGuard, err.Error())
+			return
+		}
+		call := hostguard.BuildToolCall(ev)
+		if call == nil {
+			writeChannelJSON(w, http.StatusBadRequest, map[string]any{"error": "empty host-guard event"})
+			channelStatus.SetLastError(model.ChannelHostGuard, "empty host-guard event")
+			return
+		}
+		if subject, identity := state.EnterpriseIdentity(); subject != "" || len(identity) > 0 {
+			if strings.TrimSpace(call.Subject) == "" {
+				call.Subject = subject
+			}
+			if call.Identity == nil {
+				call.Identity = map[string]string{}
+			}
+			for k, v := range identity {
+				key := strings.TrimSpace(k)
+				if key == "" {
+					continue
+				}
+				if strings.TrimSpace(call.Identity[key]) == "" {
+					call.Identity[key] = strings.TrimSpace(v)
+				}
+			}
+		}
+		ensureRepoIdentity(call, repoRoot)
+		enrichHostGuardIdentity(call, hostStatus)
+
+		decision, reason, evalErr := evaluateChannelCall(
+			r.Context(),
+			state,
+			ss,
+			metric,
+			auditLogger,
+			approvals,
+			costEngine,
+			semanticEngine,
+			adapterRegistry,
+			approvalCache,
+			repoRoot,
+			terminateChild,
+			call,
+			body,
+			channelStatus,
+		)
+		if evalErr != nil {
+			writeChannelJSON(w, http.StatusInternalServerError, map[string]any{"error": evalErr.Error()})
+			if hostStatus != nil {
+				hostStatus.SetLastError(evalErr.Error())
+			}
+			channelStatus.SetLastError(model.ChannelHostGuard, evalErr.Error())
+			return
+		}
+		if hostStatus != nil {
+			hostStatus.MarkEvent(time.Now())
+			hostStatus.ClearLastError()
+		}
+		channelStatus.MarkEvent(model.ChannelHostGuard, time.Now())
+		channelStatus.ClearLastError(model.ChannelHostGuard)
+		status := http.StatusOK
+		if decision != model.Allow {
+			status = http.StatusForbidden
+		}
+		writeChannelJSON(w, status, map[string]any{
+			"decision":   decision,
+			"reason":     reason,
+			"request_id": call.RequestID,
+			"session_id": call.SessionID,
+			"channel":    call.Channel,
+		})
+	}
+
+	mux.HandleFunc("/v1/host-guard/event", handler)
+	mux.HandleFunc("/v1/host-guard/events", handler)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeChannelJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
-
 	return &http.Server{
 		Addr:              listen,
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,
 	}, nil
+}
+
+func enrichHostGuardIdentity(call *model.ToolCall, hostStatus *hostGuardStatusTracker) {
+	if call == nil || hostStatus == nil {
+		return
+	}
+	snap := hostStatus.Snapshot()
+	if len(snap) == 0 {
+		return
+	}
+	if call.Identity == nil {
+		call.Identity = make(map[string]string, 8)
+	}
+	setIdentityFromSnapshot(call.Identity, "host_guard_coverage", snap["coverage"])
+	setIdentityFromSnapshot(call.Identity, "host_guard_mode", snap["mode"])
+	setIdentityFromSnapshot(call.Identity, "host_guard_tier", snap["tier"])
+	setIdentityFromSnapshot(call.Identity, "host_guard_runtime_status", snap["runtime_status"])
+	setIdentityFromSnapshot(call.Identity, "host_guard_supported", snap["supported"])
+	setIdentityFromSnapshot(call.Identity, "host_guard_privileged", snap["privileged"])
+}
+
+func setIdentityFromSnapshot(identity map[string]string, key string, value any) {
+	if identity == nil || strings.TrimSpace(key) == "" || value == nil {
+		return
+	}
+	if strings.TrimSpace(identity[key]) != "" {
+		return
+	}
+	switch x := value.(type) {
+	case string:
+		if strings.TrimSpace(x) != "" {
+			identity[key] = strings.TrimSpace(x)
+		}
+	case bool:
+		if x {
+			identity[key] = "true"
+		} else {
+			identity[key] = "false"
+		}
+	default:
+		raw := strings.TrimSpace(fmt.Sprint(value))
+		if raw != "" {
+			identity[key] = raw
+		}
+	}
 }
 
 func parseLHTTPToolCall(protocol string, payload []byte) (*model.ToolCall, error) {
@@ -460,6 +753,7 @@ func evaluateChannelCall(
 	terminateChild func(),
 	call *model.ToolCall,
 	payload []byte,
+	channelStatus *channelStatusTracker,
 ) (model.Decision, string, error) {
 	if call == nil {
 		return model.Deny, "SEC-ENGINE-000", errors.New("nil tool call")
@@ -467,9 +761,25 @@ func evaluateChannelCall(
 
 	cfg, pe := state.Snapshot()
 	if subject, identity := state.EnterpriseIdentity(); subject != "" || len(identity) > 0 {
-		call.Subject = subject
-		call.Identity = identity
+		if strings.TrimSpace(call.Subject) == "" {
+			call.Subject = subject
+		}
+		if len(identity) > 0 {
+			if call.Identity == nil {
+				call.Identity = make(map[string]string, len(identity))
+			}
+			for k, v := range identity {
+				key := strings.TrimSpace(k)
+				if key == "" {
+					continue
+				}
+				if strings.TrimSpace(call.Identity[key]) == "" {
+					call.Identity[key] = strings.TrimSpace(v)
+				}
+			}
+		}
 	}
+	ensureRepoIdentity(call, repoRoot)
 	if call.Direction == "" {
 		call.Direction = model.DirectionRequest
 	}
@@ -504,22 +814,11 @@ func evaluateChannelCall(
 	observationMode := strings.EqualFold(cfg.Mode, "observation")
 
 	logDeny := func(reason string, latency time.Duration) (model.Decision, string) {
+		channelStatus.MarkEvent(call.Channel, time.Now())
+		channelStatus.ClearLastError(call.Channel)
 		metric.ObserveChannelDenied(call.Channel)
 		if auditLogger != nil {
-			auditLogger.Log(model.AuditEvent{
-				Timestamp: time.Now(),
-				RequestID: call.RequestID,
-				SessionID: call.SessionID,
-				Subject:   call.Subject,
-				Identity:  call.Identity,
-				Method:    call.Method,
-				ToolName:  call.ToolName,
-				Channel:   call.Channel,
-				Direction: call.Direction,
-				Decision:  model.Deny,
-				Reason:    reason,
-				LatencyMs: latency.Milliseconds(),
-			})
+			auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, reason, latency))
 		}
 		return model.Deny, reason
 	}
@@ -547,21 +846,10 @@ func evaluateChannelCall(
 			semanticEngine.Submit(call, sctx)
 		}
 		if auditLogger != nil {
-			auditLogger.Log(model.AuditEvent{
-				Timestamp: time.Now(),
-				RequestID: call.RequestID,
-				SessionID: call.SessionID,
-				Subject:   call.Subject,
-				Identity:  call.Identity,
-				Method:    call.Method,
-				ToolName:  call.ToolName,
-				Channel:   call.Channel,
-				Direction: call.Direction,
-				Decision:  model.Allow,
-				Reason:    reason,
-				LatencyMs: latency.Milliseconds(),
-			})
+			auditLogger.Log(auditEventFromCall(cfg, call, model.Allow, reason, latency))
 		}
+		channelStatus.MarkEvent(call.Channel, time.Now())
+		channelStatus.ClearLastError(call.Channel)
 		return model.Allow, reason
 	}
 
@@ -580,30 +868,14 @@ func evaluateChannelCall(
 				if errors.Is(scanErr, context.DeadlineExceeded) || errors.Is(scanErr, context.Canceled) {
 					timeoutState := guard.OnTimeout(now)
 					if timeoutState.EscalatedNow && auditLogger != nil {
-						auditLogger.Log(model.AuditEvent{
-							Timestamp: now,
-							RequestID: call.RequestID,
-							SessionID: call.SessionID,
-							Method:    call.Method,
-							ToolName:  call.ToolName,
-							Decision:  model.Deny,
-							Reason:    "PREFLIGHT_CIRCUIT_ESCALATED",
-						})
+						auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, "PREFLIGHT_CIRCUIT_ESCALATED", 0))
 					}
 					if timeoutState.Escalated {
 						d, rs := logDeny("PREFLIGHT_TIMEOUT_FAIL_CLOSED", 0)
 						return d, rs, nil
 					}
 					if auditLogger != nil {
-						auditLogger.Log(model.AuditEvent{
-							Timestamp: now,
-							RequestID: call.RequestID,
-							SessionID: call.SessionID,
-							Method:    call.Method,
-							ToolName:  call.ToolName,
-							Decision:  model.Allow,
-							Reason:    "PREFLIGHT_TIMEOUT_FAIL_OPEN",
-						})
+						auditLogger.Log(auditEventFromCall(cfg, call, model.Allow, "PREFLIGHT_TIMEOUT_FAIL_OPEN", 0))
 					}
 				} else {
 					guard.OnSuccess(now)
@@ -652,6 +924,7 @@ func evaluateChannelCall(
 	latency := time.Since(start)
 
 	if evalErr != nil {
+		channelStatus.SetLastError(call.Channel, evalErr.Error())
 		if cfg.ChannelFailStrategy(call.Channel) == model.FailOpen {
 			decision = model.Allow
 			reason = "SEC-FAIL-OPEN"
@@ -669,20 +942,7 @@ func evaluateChannelCall(
 			semanticEngine.Submit(call, sctx)
 		}
 		if auditLogger != nil {
-			auditLogger.Log(model.AuditEvent{
-				Timestamp: time.Now(),
-				RequestID: call.RequestID,
-				SessionID: call.SessionID,
-				Subject:   call.Subject,
-				Identity:  call.Identity,
-				Method:    call.Method,
-				ToolName:  call.ToolName,
-				Channel:   call.Channel,
-				Direction: call.Direction,
-				Decision:  decision,
-				Reason:    "OBSERVE:" + reason,
-				LatencyMs: latency.Milliseconds(),
-			})
+			auditLogger.Log(auditEventFromCall(cfg, call, decision, "OBSERVE:"+reason, latency))
 		}
 		return model.Allow, "OBSERVE:" + reason, nil
 	}
@@ -707,6 +967,7 @@ func evaluateChannelCall(
 			decision = model.Deny
 			reason = "SEC-HITL-ERR"
 		} else {
+			notifyApprovalWebhook(cfg, pending, call)
 			metric.Observe(metrics.EventPendingInc)
 			waitDecision, finalState, waitErr := approvals.Wait(pending.RequestID, cfg.ApprovalTimeout())
 			metric.Observe(metrics.EventPendingDec)
@@ -794,6 +1055,7 @@ func mitmConnect(
 	approvalCache *approval.Cache,
 	repoRoot string,
 	terminateChild func(),
+	channelStatus *channelStatusTracker,
 ) error {
 	if caManager == nil {
 		return errors.New("mitm requires ca manager")
@@ -874,7 +1136,7 @@ func mitmConnect(
 			return nil
 		}
 		scopeID := req.Method + ":" + req.URL.Path
-		sessionID := sessionIDFromHeaders(req.Header)
+		sessionID := sessionIDFromHeaders(req.Header, host)
 		requestID := requestIDFromHeaders(req.Header)
 		symbols := extractSensitiveSymbols(reqBody)
 		maskedPayload := reqBody
@@ -909,6 +1171,16 @@ func mitmConnect(
 			Channel:   model.ChannelCHTTPS,
 			Direction: model.DirectionRequest,
 		}
+		call.Identity = map[string]string{
+			"connect_target":  targetAddr,
+			"connect_host":    host,
+			"connect_port":    port,
+			"target_host":     host,
+			"target_path":     req.URL.Path,
+			"target_query":    req.URL.RawQuery,
+			"request_preview": previewPayload(reqBody, 512),
+		}
+		attachProviderAndAPIKey(call, req.Header, host)
 		decision, reason, evalErr := evaluateChannelCall(
 			ctx,
 			state,
@@ -924,6 +1196,7 @@ func mitmConnect(
 			terminateChild,
 			call,
 			reqBody,
+			channelStatus,
 		)
 		if evalErr != nil {
 			_ = writeMITMJSONResponse(clientTLS, http.StatusInternalServerError, "MITM_EVAL_ERROR")
@@ -995,21 +1268,30 @@ func mitmConnect(
 		}
 
 		if auditLogger != nil {
-			auditLogger.Log(model.AuditEvent{
-				Timestamp:    time.Now(),
-				RequestID:    requestID,
-				SessionID:    sessionID,
-				Method:       "https/mitm_response",
-				ToolName:     "https_response",
-				Channel:      model.ChannelCHTTPS,
-				Direction:    model.DirectionResponse,
-				Decision:     model.Allow,
-				Reason:       "C_HTTPS_MITM_ALLOW",
-				LatencyMs:    0,
-				MaskStatus:   maskStatus,
-				UnmaskStatus: unmaskStatus,
-				MappingRefs:  mappingRefs,
-			})
+			cfg := state.Config()
+			respCall := &model.ToolCall{
+				RequestID: requestID,
+				SessionID: sessionID,
+				Method:    "https/mitm_response",
+				ToolName:  "https_response",
+				Resource:  host + req.URL.Path,
+				Received:  time.Now(),
+				Channel:   model.ChannelCHTTPS,
+				Direction: model.DirectionResponse,
+				Subject:   call.Subject,
+				Provider:  call.Provider,
+				APIKey:    call.APIKey,
+				Identity:  cloneIdentity(call.Identity),
+			}
+			if respCall.Identity == nil {
+				respCall.Identity = make(map[string]string, 1)
+			}
+			respCall.Identity["response_preview"] = previewPayload(unmaskedPayload, 512)
+			event := auditEventFromCall(cfg, respCall, model.Allow, "C_HTTPS_MITM_ALLOW", 0)
+			event.MaskStatus = maskStatus
+			event.UnmaskStatus = unmaskStatus
+			event.MappingRefs = mappingRefs
+			auditLogger.Log(event)
 		}
 		if req.Close || resp.Close {
 			return nil
@@ -1060,14 +1342,22 @@ func requestIDFromHeaders(h http.Header) string {
 	return strconv.FormatInt(time.Now().UnixNano(), 10)
 }
 
-func sessionIDFromHeaders(h http.Header) string {
+func sessionIDFromHeaders(h http.Header, hostHint string) string {
 	for _, key := range []string{"X-Session-ID", "X-Session", "X-Trace-ID"} {
 		v := strings.TrimSpace(h.Get(key))
 		if v != "" {
 			return v
 		}
 	}
-	return "https-mitm-session"
+	provider, key := providerAndAPIKey(h, hostHint)
+	if strings.TrimSpace(key) != "" {
+		return stableSessionID("https", provider, key)
+	}
+	userAgent := strings.TrimSpace(h.Get("User-Agent"))
+	if userAgent != "" || strings.TrimSpace(hostHint) != "" {
+		return stableSessionID("https", hostHint, userAgent)
+	}
+	return stableSessionID("https", hostHint, strconv.FormatInt(time.Now().UnixNano(), 10))
 }
 
 func extractSensitiveSymbols(body []byte) []string {
@@ -1106,6 +1396,22 @@ func truncateUTF8(raw string, max int) string {
 		return raw
 	}
 	return raw[:max]
+}
+
+func previewPayload(body []byte, max int) string {
+	if len(body) == 0 {
+		return ""
+	}
+	text := string(body)
+	text = strings.ReplaceAll(text, "\r", " ")
+	text = strings.ReplaceAll(text, "\n", " ")
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	// Redact token-like strings in preview output.
+	text = mitmSecretTokenPattern.ReplaceAllString(text, "[REDACTED]")
+	return truncateUTF8(text, max)
 }
 
 func tunnelConnect(w http.ResponseWriter, target string) error {
@@ -1153,14 +1459,224 @@ func requestIDFromHTTP(r *http.Request) string {
 	return strconv.FormatInt(time.Now().UnixNano(), 10)
 }
 
-func sessionIDFromHTTP(r *http.Request) string {
+func sessionIDFromHTTP(r *http.Request, hostHint string) string {
 	for _, key := range []string{"X-Session-ID", "X-Session", "X-Trace-ID"} {
 		v := strings.TrimSpace(r.Header.Get(key))
 		if v != "" {
 			return v
 		}
 	}
-	return "http-session"
+	provider, key := providerAndAPIKey(r.Header, hostHint)
+	if strings.TrimSpace(key) != "" {
+		return stableSessionID("http", provider, key)
+	}
+	remote := strings.TrimSpace(r.RemoteAddr)
+	userAgent := strings.TrimSpace(r.UserAgent())
+	if remote != "" || userAgent != "" || strings.TrimSpace(hostHint) != "" {
+		return stableSessionID("http", remote, hostHint, userAgent)
+	}
+	return stableSessionID("http", strconv.FormatInt(time.Now().UnixNano(), 10))
+}
+
+func stableSessionID(prefix string, parts ...string) string {
+	buf := make([]string, 0, len(parts))
+	for _, p := range parts {
+		v := strings.TrimSpace(p)
+		if v == "" {
+			continue
+		}
+		buf = append(buf, v)
+	}
+	if len(buf) == 0 {
+		buf = append(buf, strconv.FormatInt(time.Now().UnixNano(), 10))
+	}
+	sum := sha256.Sum256([]byte(strings.Join(buf, "|")))
+	return prefix + "-" + hex.EncodeToString(sum[:6])
+}
+
+func attachProviderAndAPIKey(call *model.ToolCall, header http.Header, hostHint string) {
+	if call == nil {
+		return
+	}
+	provider, key := providerAndAPIKey(header, hostHint)
+	if provider != "" {
+		call.Provider = provider
+	}
+	if key != "" {
+		call.APIKey = key
+	}
+}
+
+func providerAndAPIKey(header http.Header, hostHint string) (provider string, key string) {
+	key = apiKeyFromHeader(header)
+	provider = providerFromExplicitHeader(header)
+	if provider == "" {
+		provider = providerFromHost(hostHint)
+	}
+
+	if provider == "" {
+		provider = providerFromSignalHeaders(header)
+	}
+
+	if provider == "" {
+		provider = providerFromAPIKey(key)
+	}
+	return strings.TrimSpace(strings.ToLower(provider)), strings.TrimSpace(key)
+}
+
+func providerFromExplicitHeader(header http.Header) string {
+	for _, k := range []string{
+		"X-Provider",
+		"X-LLM-Provider",
+		"X-Model-Provider",
+		"X-AI-Provider",
+	} {
+		if v := normalizeProviderHint(header.Get(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func providerFromSignalHeaders(header http.Header) string {
+	switch {
+	case strings.TrimSpace(header.Get("Anthropic-Version")) != "",
+		strings.TrimSpace(header.Get("X-Anthropic-Version")) != "",
+		strings.TrimSpace(header.Get("Anthropic-Beta")) != "":
+		return "claude"
+	case strings.TrimSpace(header.Get("OpenAI-Organization")) != "",
+		strings.TrimSpace(header.Get("X-OpenAI-Client-User-Agent")) != "":
+		return "openai"
+	default:
+		return ""
+	}
+}
+
+func providerFromAPIKey(key string) string {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	switch {
+	case strings.HasPrefix(lower, "sk-ant-"):
+		return "claude"
+	case strings.HasPrefix(lower, "sk-or-"):
+		return "openrouter"
+	case strings.HasPrefix(lower, "sk-"):
+		return "openai"
+	default:
+		return ""
+	}
+}
+
+func normalizeProviderHint(raw string) string {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	switch p {
+	case "":
+		return ""
+	case "anthropic", "claude", "claude_code":
+		return "claude"
+	case "openai", "openai_compatible", "codex":
+		return "openai"
+	case "openrouter":
+		return "openrouter"
+	case "google", "gemini":
+		return "google"
+	case "deepseek":
+		return "deepseek"
+	case "xai", "grok":
+		return "xai"
+	case "cohere":
+		return "cohere"
+	case "qwen", "dashscope":
+		return "qwen"
+	default:
+		return p
+	}
+}
+
+func apiKeyFromHeader(header http.Header) string {
+	for _, k := range []string{
+		"X-API-Key",
+		"Api-Key",
+		"Authorization",
+		"Proxy-Authorization",
+		"Anthropic-Api-Key",
+		"X-Anthropic-Api-Key",
+		"OpenAI-Api-Key",
+	} {
+		v := strings.TrimSpace(header.Get(k))
+		if v == "" {
+			continue
+		}
+		if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "Proxy-Authorization") {
+			lv := strings.ToLower(v)
+			if strings.HasPrefix(lv, "bearer ") {
+				return strings.TrimSpace(v[len("Bearer "):])
+			}
+			return v
+		}
+		return v
+	}
+	return ""
+}
+
+func providerFromHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimSuffix(host, ".")
+	if host == "" {
+		return ""
+	}
+	switch {
+	case strings.Contains(host, "anthropic.com"):
+		return "claude"
+	case strings.Contains(host, "openai.com"), strings.Contains(host, "openai.azure.com"), strings.Contains(host, "azure.com/openai"):
+		return "openai"
+	case strings.Contains(host, "openrouter.ai"):
+		return "openrouter"
+	case strings.Contains(host, "googleapis.com"), strings.Contains(host, "generativelanguage"), strings.Contains(host, "gemini"):
+		return "google"
+	case strings.Contains(host, "deepseek.com"):
+		return "deepseek"
+	case strings.Contains(host, "x.ai"):
+		return "xai"
+	case strings.Contains(host, "groq.com"):
+		return "groq"
+	case strings.Contains(host, "cohere.ai"):
+		return "cohere"
+	case strings.Contains(host, "dashscope"), strings.Contains(host, "qwen"):
+		return "qwen"
+	default:
+		return ""
+	}
+}
+
+func headerKeys(header http.Header) []string {
+	if len(header) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(header))
+	for k := range header {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func cloneIdentity(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		out[key] = strings.TrimSpace(v)
+	}
+	return out
 }
 
 func writeChannelJSON(w http.ResponseWriter, code int, body map[string]any) {

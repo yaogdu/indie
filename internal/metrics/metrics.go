@@ -61,9 +61,10 @@ func NewEngine() *Engine {
 		approveCnt: newSlidingCounter(900), // 15m
 		approveMs:  newSlidingCounter(900),
 		channels: map[model.TrafficChannel]*channelCounters{
-			model.ChannelLIPC:   newChannelCounters(),
-			model.ChannelLHTTP:  newChannelCounters(),
-			model.ChannelCHTTPS: newChannelCounters(),
+			model.ChannelLIPC:      newChannelCounters(),
+			model.ChannelLHTTP:     newChannelCounters(),
+			model.ChannelCHTTPS:    newChannelCounters(),
+			model.ChannelHostGuard: newChannelCounters(),
 		},
 	}
 }

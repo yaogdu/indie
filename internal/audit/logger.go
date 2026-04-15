@@ -135,9 +135,9 @@ func (l *Logger) ListRecent(limit int) ([]model.AuditEvent, error) {
 		limit = 100
 	}
 	rows, err := l.db.Query(`
-SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
+SELECT id, ts_unix, request_id, session_id, repo, protocol, provider, api_key, subject, identity_json, method, action, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
 FROM (
-  SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
+  SELECT id, ts_unix, request_id, session_id, repo, protocol, provider, api_key, subject, identity_json, method, action, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
   FROM audit_events
   ORDER BY id DESC
   LIMIT ?
@@ -162,9 +162,14 @@ ORDER BY id ASC`, limit)
 			&ts,
 			&e.RequestID,
 			&e.SessionID,
+			&e.Repo,
+			&e.Protocol,
+			&e.Provider,
+			&e.APIKey,
 			&e.Subject,
 			&identityJSON,
 			&e.Method,
+			&e.Action,
 			&e.ToolName,
 			&channel,
 			&direction,
@@ -183,7 +188,12 @@ ORDER BY id ASC`, limit)
 		e.Decision = model.Decision(decision)
 		e.Channel = model.TrafficChannel(channel)
 		e.Direction = model.TrafficDirection(direction)
+		e.Action = strings.TrimSpace(e.Action)
+		if e.Action == "" {
+			e.Action = strings.TrimSpace(e.Method)
+		}
 		e.Identity = decodeIdentity(identityJSON)
+		e.Repo = firstNonEmpty(strings.TrimSpace(e.Repo), repoFromIdentity(e.Identity))
 		e.MappingRefs = decodeMappingRefs(mappingRefs)
 		out = append(out, e)
 	}
@@ -195,7 +205,7 @@ func (l *Logger) ExportNDJSON(w io.Writer, limit int) error {
 		limit = 10000
 	}
 	rows, err := l.db.Query(`
-SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
+SELECT id, ts_unix, request_id, session_id, repo, protocol, provider, api_key, subject, identity_json, method, action, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
 FROM audit_events
 ORDER BY id DESC
 LIMIT ?`, limit)
@@ -218,9 +228,14 @@ LIMIT ?`, limit)
 			&ts,
 			&e.RequestID,
 			&e.SessionID,
+			&e.Repo,
+			&e.Protocol,
+			&e.Provider,
+			&e.APIKey,
 			&e.Subject,
 			&identityJSON,
 			&e.Method,
+			&e.Action,
 			&e.ToolName,
 			&channel,
 			&direction,
@@ -239,7 +254,12 @@ LIMIT ?`, limit)
 		e.Decision = model.Decision(decision)
 		e.Channel = model.TrafficChannel(channel)
 		e.Direction = model.TrafficDirection(direction)
+		e.Action = strings.TrimSpace(e.Action)
+		if e.Action == "" {
+			e.Action = strings.TrimSpace(e.Method)
+		}
 		e.Identity = decodeIdentity(identityJSON)
+		e.Repo = firstNonEmpty(strings.TrimSpace(e.Repo), repoFromIdentity(e.Identity))
 		e.MappingRefs = decodeMappingRefs(mappingRefs)
 		if err := enc.Encode(e); err != nil {
 			return err
@@ -277,9 +297,9 @@ func (l *Logger) VerifyChain(limit int) (VerifyResult, error) {
 	}
 
 	rows, err := l.db.Query(`
-SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
+SELECT id, ts_unix, request_id, session_id, repo, protocol, provider, api_key, subject, identity_json, method, action, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
 FROM (
-  SELECT id, ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
+  SELECT id, ts_unix, request_id, session_id, repo, protocol, provider, api_key, subject, identity_json, method, action, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
   FROM audit_events
   ORDER BY id DESC
   LIMIT ?
@@ -309,9 +329,14 @@ ORDER BY id ASC`, limit)
 			&ts,
 			&e.RequestID,
 			&e.SessionID,
+			&e.Repo,
+			&e.Protocol,
+			&e.Provider,
+			&e.APIKey,
 			&e.Subject,
 			&identityJSON,
 			&e.Method,
+			&e.Action,
 			&e.ToolName,
 			&channel,
 			&direction,
@@ -330,7 +355,12 @@ ORDER BY id ASC`, limit)
 		e.Decision = model.Decision(decision)
 		e.Channel = model.TrafficChannel(channel)
 		e.Direction = model.TrafficDirection(direction)
+		e.Action = strings.TrimSpace(e.Action)
+		if e.Action == "" {
+			e.Action = strings.TrimSpace(e.Method)
+		}
 		e.Identity = decodeIdentity(identityJSON)
+		e.Repo = firstNonEmpty(strings.TrimSpace(e.Repo), repoFromIdentity(e.Identity))
 		e.MappingRefs = decodeMappingRefs(mappingRefs)
 		result.LastID = e.RecordID
 
@@ -373,9 +403,14 @@ func initSchema(db *sql.DB) error {
 				ts_unix INTEGER NOT NULL,
 				request_id TEXT NOT NULL,
 				session_id TEXT NOT NULL,
+				repo TEXT NOT NULL DEFAULT '',
+				protocol TEXT NOT NULL DEFAULT '',
+				provider TEXT NOT NULL DEFAULT '',
+				api_key TEXT NOT NULL DEFAULT '',
 				subject TEXT NOT NULL DEFAULT '',
 				identity_json TEXT NOT NULL DEFAULT '',
 				method TEXT NOT NULL,
+				action TEXT NOT NULL DEFAULT '',
 				tool_name TEXT NOT NULL,
 				channel TEXT NOT NULL DEFAULT '',
 				direction TEXT NOT NULL DEFAULT '',
@@ -418,6 +453,11 @@ func initSchema(db *sql.DB) error {
 		`ALTER TABLE audit_events ADD COLUMN mapping_refs TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE audit_events ADD COLUMN subject TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE audit_events ADD COLUMN identity_json TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN protocol TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN provider TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN api_key TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN repo TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE audit_events ADD COLUMN action TEXT NOT NULL DEFAULT '';`,
 	}
 	for _, stmt := range alter {
 		if _, err := db.Exec(stmt); err != nil && !isDuplicateColumnError(err) {
@@ -460,14 +500,19 @@ func (l *Logger) insert(e model.AuditEvent) error {
 
 	_, err := l.db.Exec(`
 INSERT INTO audit_events (
-	ts_unix, request_id, session_id, subject, identity_json, method, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	ts_unix, request_id, session_id, repo, protocol, provider, api_key, subject, identity_json, method, action, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.Timestamp.Unix(),
 		e.RequestID,
 		e.SessionID,
+		firstNonEmpty(strings.TrimSpace(e.Repo), repoFromIdentity(e.Identity)),
+		strings.TrimSpace(e.Protocol),
+		strings.TrimSpace(e.Provider),
+		strings.TrimSpace(e.APIKey),
 		e.Subject,
 		encodeIdentity(e.Identity),
 		e.Method,
+		firstNonEmpty(strings.TrimSpace(e.Action), strings.TrimSpace(e.Method)),
 		e.ToolName,
 		string(e.Channel),
 		string(e.Direction),
@@ -562,6 +607,18 @@ func (l *Logger) prune() error {
 		_, _ = l.db.Exec(`VACUUM`)
 	}
 	return nil
+}
+
+func repoFromIdentity(identity map[string]string) string {
+	if len(identity) == 0 {
+		return ""
+	}
+	for _, key := range []string{"repo_path", "repo_root", "repo_remote"} {
+		if repo := strings.TrimSpace(identity[key]); repo != "" {
+			return repo
+		}
+	}
+	return ""
 }
 
 func (l *Logger) pruneSymbolMapRowCap() error {
@@ -666,14 +723,28 @@ func decodeIdentity(raw string) map[string]string {
 	return nil
 }
 
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
 func hashEventPayload(prevHash string, e model.AuditEvent) string {
 	body, _ := json.Marshal(struct {
 		TSUnix       int64  `json:"ts_unix"`
 		RequestID    string `json:"request_id"`
 		SessionID    string `json:"session_id"`
+		Repo         string `json:"repo"`
+		Protocol     string `json:"protocol"`
+		Provider     string `json:"provider"`
+		APIKey       string `json:"api_key"`
 		Subject      string `json:"subject"`
 		Identity     string `json:"identity"`
 		Method       string `json:"method"`
+		Action       string `json:"action"`
 		ToolName     string `json:"tool_name"`
 		Channel      string `json:"channel"`
 		Direction    string `json:"direction"`
@@ -687,9 +758,14 @@ func hashEventPayload(prevHash string, e model.AuditEvent) string {
 		TSUnix:       e.Timestamp.Unix(),
 		RequestID:    e.RequestID,
 		SessionID:    e.SessionID,
+		Repo:         firstNonEmpty(strings.TrimSpace(e.Repo), repoFromIdentity(e.Identity)),
+		Protocol:     strings.TrimSpace(e.Protocol),
+		Provider:     strings.TrimSpace(e.Provider),
+		APIKey:       strings.TrimSpace(e.APIKey),
 		Subject:      e.Subject,
 		Identity:     encodeIdentity(e.Identity),
 		Method:       e.Method,
+		Action:       firstNonEmpty(strings.TrimSpace(e.Action), strings.TrimSpace(e.Method)),
 		ToolName:     e.ToolName,
 		Channel:      string(e.Channel),
 		Direction:    string(e.Direction),

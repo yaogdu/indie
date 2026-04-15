@@ -2,124 +2,133 @@ mode: strict
 fail_strategy: fail_closed
 protocol: openai_compatible
 policy_file: ./policy.default.yaml
-
 channels:
-  l_ipc:
-    enabled: true
-    fail_strategy: fail_closed
-  l_http:
-    enabled: false
-    listen: 127.0.0.1:17780
-    fail_strategy: fail_closed
-    max_body_bytes: 2097152
-    mitm_enabled: false
-  c_https:
-    enabled: false
-    listen: 127.0.0.1:17781
-    fail_strategy: fail_closed
-    max_body_bytes: 2097152
-    mitm_enabled: false
-    upstream_insecure_skip_verify: false
-    allowlist:
-      - api.openai.com
-      - api.anthropic.com
-    allowlist_yaml: ""
-    ca_cert_path: ./certs/indie_ca.crt
-    ca_key_path: ./certs/indie_ca.key
-    leaf_ttl_seconds: 600
-
+    l_ipc:
+        enabled: true
+        listen: ""
+        fail_strategy: fail_closed
+        max_body_bytes: 0
+        mitm_enabled: false
+        upstream_insecure_skip_verify: false
+        allowlist: []
+        allowlist_yaml: ""
+        ca_cert_path: ""
+        ca_key_path: ""
+        leaf_ttl_seconds: 0
+    l_http:
+        enabled: true
+        listen: 127.0.0.1:17780
+        fail_strategy: fail_closed
+        max_body_bytes: 2097152
+        mitm_enabled: false
+        upstream_insecure_skip_verify: false
+        allowlist: []
+        allowlist_yaml: ""
+        ca_cert_path: ""
+        ca_key_path: ""
+        leaf_ttl_seconds: 0
+    c_https:
+        enabled: true
+        listen: 127.0.0.1:17781
+        fail_strategy: fail_closed
+        max_body_bytes: 2097152
+        mitm_enabled: false
+        upstream_insecure_skip_verify: false
+        allowlist:
+            - cc.aihezu.dev
+            - api.openai.com
+            - auth.openai.com
+            - api.anthropic.com
+        allowlist_yaml: ""
+        ca_cert_path: ./certs/indie_ca.crt
+        ca_key_path: ./certs/indie_ca.key
+        leaf_ttl_seconds: 600
 audit:
-  sqlite_path: ./audit.db
-  retention_days: 30
-  max_size_gb: 5
-  buffer: 2048
-
+    sqlite_path: ./audit.db
+    retention_days: 30
+    max_size_gb: 5
+    buffer: 2048
 console:
-  listen: 127.0.0.1:17800
-  access_token: ""
-  auto_generate_token: true
-
-sessions:
-  window_seconds: 300
-  max_sessions: 10000
-  session_ttl_min: 30
-  max_events_window: 4096
-
-pricing:
-  file: ./pricing.json
-  max_stale_days: 7
-  remote_url: ""
-  refresh_seconds: 3600
-  request_timeout_seconds: 3
-  signature_header: X-Price-Signature
-  signature_hmac_key: ""
-
-approval:
-  timeout_seconds: 300
-
-cost:
-  enabled: true
-  task_budget_usd: 1.0
-  terminate_on_exceed: false
-  default_input_per_1k_usd: 0.0015
-  default_output_per_1k_usd: 0.0060
-
-semantic:
-  enabled: true
-  queue_size: 2048
-  workers: 2
-  window_seconds: 300
-  risk_threshold: 10
-  risky_burst: 4
-  llm_enabled: false
-  llm_endpoint: http://127.0.0.1:11434/v1/chat/completions
-  llm_model: qwen2.5:3b-instruct
-  llm_api_key: ""
-  llm_timeout_ms: 800
-  llm_min_heuristic_score: 2
-  llm_score_weight: 1
-
-sse:
-  enabled: false
-  threshold_bytes: 4096
-  max_buffer_bytes: 65536
-  queue_size: 256
-  workers: 1
-  analyzer_timeout_ms: 500
-  fail_strategy: fail_open
-
-enterprise:
-  enabled: false
-  control_plane:
-    url: ""
-    connect_timeout_seconds: 5
-    heartbeat_seconds: 30
-    reconnect_base_ms: 1000
-    reconnect_max_ms: 30000
-  tokens:
+    listen: 127.0.0.1:17800
     access_token: ""
-    access_ttl_hours: 24
-    refresh_token_path: ./.indie_refresh_token
-    refresh_endpoint: ""
-    refresh_before_mins: 10
-  policy:
-    public_keys_path: ./enterprise_policy_keys.json
-    state_path: ./enterprise_policy_state.json
-    max_clock_skew_sec: 30
-  assets:
-    ttl_hours: 12
-  outbox:
-    max_records: 100000
-    max_size_mb: 500
-  identity:
-    user_email: ""
-    device_id_path: ./.indie_device_id
-  intercept_only:
-    auto_recover_minutes: 30
-  byoca:
+    auto_generate_token: true
+sessions:
+    window_seconds: 300
+    max_sessions: 10000
+    session_ttl_min: 30
+    max_events_window: 4096
+pricing:
+    file: ./pricing.json
+    max_stale_days: 7
+    remote_url: ""
+    refresh_seconds: 3600
+    request_timeout_seconds: 3
+    signature_header: X-Price-Signature
+    signature_hmac_key: ""
+approval:
+    timeout_seconds: 300
+    webhook_url: https://open.feishu.cn/open-apis/bot/v2/hook/e9fcd8e4-5e56-4f97-8718-0def7c22a1d7
+    webhook_timeout_seconds: 3
+cost:
+    enabled: true
+    task_budget_usd: 1
+    terminate_on_exceed: false
+    default_input_per_1k_usd: 0.0015
+    default_output_per_1k_usd: 0.006
+semantic:
+    enabled: true
+    queue_size: 2048
+    workers: 2
+    window_seconds: 300
+    risk_threshold: 10
+    risky_burst: 4
+    llm_enabled: false
+    llm_endpoint: http://127.0.0.1:11434/v1/chat/completions
+    llm_model: qwen2.5:3b-instruct
+    llm_api_key: ""
+    llm_timeout_ms: 800
+    llm_min_heuristic_score: 2
+    llm_score_weight: 1
+sse:
     enabled: false
-    trust_chain_path: ./enterprise_ca_chain.pem
-    private_key_mode: kms
-    kms_sign_endpoint: ""
-    local_private_key_path: ""
-    allow_local_private_keys: false
+    threshold_bytes: 4096
+    max_buffer_bytes: 65536
+    queue_size: 256
+    workers: 1
+    analyzer_timeout_ms: 500
+    fail_strategy: fail_open
+enterprise:
+    enabled: false
+    control_plane:
+        url: ""
+        connect_timeout_seconds: 5
+        heartbeat_seconds: 30
+        reconnect_base_ms: 1000
+        reconnect_max_ms: 30000
+    tokens:
+        access_token: ""
+        access_ttl_hours: 24
+        refresh_token_path: ./.indie_refresh_token
+        refresh_endpoint: ""
+        refresh_before_mins: 10
+    policy:
+        public_keys_path: ./enterprise_policy_keys.json
+        state_path: ./enterprise_policy_state.json
+        max_clock_skew_sec: 30
+    assets:
+        ttl_hours: 12
+    outbox:
+        max_records: 100000
+        max_size_mb: 500
+    identity:
+        user_email: ""
+        device_id_path: ./.indie_device_id
+    intercept_only:
+        auto_recover_minutes: 30
+    byoca:
+        enabled: false
+        trust_chain_path: ./enterprise_ca_chain.pem
+        private_key_mode: kms
+        kms_sign_endpoint: ""
+        local_private_key_path: ""
+        allow_local_private_keys: false
