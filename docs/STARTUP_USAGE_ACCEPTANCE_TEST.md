@@ -313,6 +313,26 @@ printf 'Content-Length: %d\r\n\r\n%s' "${#REQ}" "$REQ" \
 - 响应里出现 `indie blocked tool call`
 - 审计中可看到该请求 `decision=DENY`
 
+## 步骤 5.1：给当前运行实例“灌可见数据”（不清理）
+
+如果你希望 Dashboard 上持续有可见痕迹（而不是脚本跑完自动清理临时实例），直接对你当前运行的 sidecar 注入样本流量：
+
+```bash
+make seed-dashboard-data
+```
+
+可选带 host-guard：
+
+```bash
+HOST_GUARD_URL=http://127.0.0.1:17782 make seed-dashboard-data
+```
+
+说明：
+
+- 该脚本不会重启或停止你的当前实例。
+- 会生成 `ALLOW / DENY / APPROVE(自动审批)` 三类记录，`request_id` 前缀为 `seed-`。
+- 可在 Dashboard 的 `Traffic Logs / Audit Timeline / Approval History / Cost` 直接按 `seed-` 过滤查看。
+
 ## 步骤 6：分层测试（按需）
 
 基础测试：
