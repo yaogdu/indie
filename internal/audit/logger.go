@@ -131,7 +131,7 @@ func (l *Logger) Ping(ctx context.Context) error {
 }
 
 func (l *Logger) ListRecent(limit int) ([]model.AuditEvent, error) {
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > 50000 {
 		limit = 100
 	}
 	rows, err := l.db.Query(`
@@ -143,6 +143,74 @@ FROM (
   LIMIT ?
 ) t
 ORDER BY id ASC`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.AuditEvent, 0, limit)
+	for rows.Next() {
+		var ts int64
+		var decision string
+		var channel string
+		var direction string
+		var identityJSON string
+		var mappingRefs string
+		var e model.AuditEvent
+		if err := rows.Scan(
+			&e.RecordID,
+			&ts,
+			&e.RequestID,
+			&e.SessionID,
+			&e.Repo,
+			&e.Protocol,
+			&e.Provider,
+			&e.APIKey,
+			&e.Subject,
+			&identityJSON,
+			&e.Method,
+			&e.Action,
+			&e.ToolName,
+			&channel,
+			&direction,
+			&decision,
+			&e.Reason,
+			&e.LatencyMs,
+			&e.MaskStatus,
+			&e.UnmaskStatus,
+			&mappingRefs,
+			&e.PrevHash,
+			&e.EventHash,
+		); err != nil {
+			return nil, err
+		}
+		e.Timestamp = time.Unix(ts, 0)
+		e.Decision = model.Decision(decision)
+		e.Channel = model.TrafficChannel(channel)
+		e.Direction = model.TrafficDirection(direction)
+		e.Action = strings.TrimSpace(e.Action)
+		if e.Action == "" {
+			e.Action = strings.TrimSpace(e.Method)
+		}
+		e.Identity = decodeIdentity(identityJSON)
+		e.Repo = firstNonEmpty(strings.TrimSpace(e.Repo), repoFromIdentity(e.Identity))
+		e.MappingRefs = decodeMappingRefs(mappingRefs)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (l *Logger) ListSince(since time.Time, limit int) ([]model.AuditEvent, error) {
+	if limit <= 0 || limit > 50000 {
+		limit = 5000
+	}
+	cutoff := since.UTC().Unix()
+	rows, err := l.db.Query(`
+SELECT id, ts_unix, request_id, session_id, repo, protocol, provider, api_key, subject, identity_json, method, action, tool_name, channel, direction, decision, reason, latency_ms, mask_status, unmask_status, mapping_refs, prev_hash, event_hash
+FROM audit_events
+WHERE ts_unix >= ?
+ORDER BY id ASC
+LIMIT ?`, cutoff, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -40,6 +40,7 @@ import (
 	"indie/internal/hostguard"
 	"indie/internal/metrics"
 	"indie/internal/model"
+	"indie/internal/netutil"
 	"indie/internal/obfuscator"
 	"indie/internal/policy"
 	"indie/internal/pricing"
@@ -52,7 +53,7 @@ import (
 	"indie/internal/ulog"
 )
 
-var sensitivePattern = regexp.MustCompile(`(?i)(api[_-]?key|sk-[a-z0-9]{20,}|AKIA[0-9A-Z]{16})`)
+var sensitivePattern = regexp.MustCompile(`(?i)\b(sk-[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
 
 type runtimeState struct {
 	mu                    sync.RWMutex
@@ -165,26 +166,76 @@ type reloadEvent struct {
 	EffectivePolicy string    `json:"effective_policy,omitempty"`
 }
 
+type handoffEvent struct {
+	Timestamp         time.Time `json:"timestamp"`
+	Status            string    `json:"status"`
+	Reason            string    `json:"reason,omitempty"`
+	WorkerPID         int       `json:"worker_pid,omitempty"`
+	PreviousWorkerPID int       `json:"previous_worker_pid,omitempty"`
+	ReplacementPID    int       `json:"replacement_pid,omitempty"`
+	Error             string    `json:"error,omitempty"`
+}
+
 type lifecycleTracker struct {
 	mu sync.RWMutex
 
-	startedAt    time.Time
-	childPID     int
-	childStarted time.Time
-	childExited  bool
-	childExitAt  time.Time
-	childExitErr string
+	startedAt     time.Time
+	workerPID     int
+	workerStarted time.Time
+	childPID      int
+	childStarted  time.Time
+	childExited   bool
+	childExitAt   time.Time
+	childExitErr  string
 
 	reloadCount int
 	lastReload  time.Time
 	reloads     []reloadEvent
+
+	handoffStatus        string
+	handoffReason        string
+	handoffRequestedAt   time.Time
+	handoffCompletedAt   time.Time
+	handoffError         string
+	previousWorkerPID    int
+	replacementWorkerPID int
+	handoffs             []handoffEvent
 }
 
 func newLifecycleTracker(now time.Time) *lifecycleTracker {
 	return &lifecycleTracker{
 		startedAt: now.UTC(),
 		reloads:   make([]reloadEvent, 0, 32),
+		handoffs:  make([]handoffEvent, 0, 12),
 	}
+}
+
+func (l *lifecycleTracker) appendHandoffEventLocked(status, reason string, workerPID, previousPID, replacementPID int, err string, now time.Time) {
+	l.handoffs = append(l.handoffs, handoffEvent{
+		Timestamp:         now.UTC(),
+		Status:            strings.TrimSpace(status),
+		Reason:            strings.TrimSpace(reason),
+		WorkerPID:         workerPID,
+		PreviousWorkerPID: previousPID,
+		ReplacementPID:    replacementPID,
+		Error:             strings.TrimSpace(err),
+	})
+	if len(l.handoffs) > 10 {
+		l.handoffs = append([]handoffEvent(nil), l.handoffs[len(l.handoffs)-10:]...)
+	}
+}
+
+func (l *lifecycleTracker) SetWorkerStart(pid int, now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	l.mu.Lock()
+	l.workerPID = pid
+	l.workerStarted = now.UTC()
+	if l.handoffStatus == "" {
+		l.handoffStatus = "active"
+	}
+	l.mu.Unlock()
 }
 
 func (l *lifecycleTracker) SetChildStart(pid int, now time.Time) {
@@ -206,6 +257,84 @@ func (l *lifecycleTracker) SetChildExit(err error, now time.Time) {
 	} else {
 		l.childExitErr = ""
 	}
+	l.mu.Unlock()
+}
+
+func (l *lifecycleTracker) MarkRestartRequested(reason string, now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	reason = strings.TrimSpace(reason)
+	l.mu.Lock()
+	l.handoffStatus = "starting_replacement"
+	l.handoffReason = reason
+	l.handoffRequestedAt = now.UTC()
+	l.handoffCompletedAt = time.Time{}
+	l.handoffError = ""
+	l.previousWorkerPID = l.workerPID
+	l.replacementWorkerPID = 0
+	l.appendHandoffEventLocked(l.handoffStatus, reason, l.workerPID, l.previousWorkerPID, 0, "", now)
+	l.mu.Unlock()
+}
+
+func (l *lifecycleTracker) MarkRestartFailed(reason string, err error, now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	reason = strings.TrimSpace(reason)
+	errText := ""
+	if err != nil {
+		errText = err.Error()
+	}
+	l.mu.Lock()
+	if reason == "" {
+		reason = l.handoffReason
+	}
+	l.handoffStatus = "restart_failed"
+	l.handoffReason = reason
+	l.handoffError = errText
+	l.handoffCompletedAt = now.UTC()
+	l.appendHandoffEventLocked(l.handoffStatus, reason, l.workerPID, l.previousWorkerPID, l.replacementWorkerPID, errText, now)
+	l.mu.Unlock()
+}
+
+func (l *lifecycleTracker) MarkRestartDraining(reason string, replacementPID int, now time.Time) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	reason = strings.TrimSpace(reason)
+	l.mu.Lock()
+	if reason == "" {
+		reason = l.handoffReason
+	}
+	l.handoffStatus = "draining_old"
+	l.handoffReason = reason
+	l.replacementWorkerPID = replacementPID
+	l.handoffCompletedAt = now.UTC()
+	l.handoffError = ""
+	l.appendHandoffEventLocked(l.handoffStatus, reason, l.workerPID, l.previousWorkerPID, replacementPID, "", now)
+	l.mu.Unlock()
+}
+
+func (l *lifecycleTracker) MarkRestartActivated(previousPID int, reason string, requestedAt, now time.Time) {
+	if previousPID <= 0 && strings.TrimSpace(reason) == "" {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	reason = strings.TrimSpace(reason)
+	l.mu.Lock()
+	l.previousWorkerPID = previousPID
+	l.replacementWorkerPID = l.workerPID
+	l.handoffStatus = "replacement_active"
+	l.handoffReason = reason
+	if !requestedAt.IsZero() {
+		l.handoffRequestedAt = requestedAt.UTC()
+	}
+	l.handoffCompletedAt = now.UTC()
+	l.handoffError = ""
+	l.appendHandoffEventLocked(l.handoffStatus, reason, l.workerPID, previousPID, l.replacementWorkerPID, "", now)
 	l.mu.Unlock()
 }
 
@@ -238,6 +367,8 @@ func (l *lifecycleTracker) Snapshot() map[string]any {
 	defer l.mu.RUnlock()
 	events := make([]reloadEvent, len(l.reloads))
 	copy(events, l.reloads)
+	handoffs := make([]handoffEvent, len(l.handoffs))
+	copy(handoffs, l.handoffs)
 	lastReload := ""
 	if !l.lastReload.IsZero() {
 		lastReload = l.lastReload.Format(time.RFC3339)
@@ -245,6 +376,10 @@ func (l *lifecycleTracker) Snapshot() map[string]any {
 	started := ""
 	if !l.startedAt.IsZero() {
 		started = l.startedAt.Format(time.RFC3339)
+	}
+	workerStarted := ""
+	if !l.workerStarted.IsZero() {
+		workerStarted = l.workerStarted.Format(time.RFC3339)
 	}
 	childStarted := ""
 	if !l.childStarted.IsZero() {
@@ -254,16 +389,38 @@ func (l *lifecycleTracker) Snapshot() map[string]any {
 	if !l.childExitAt.IsZero() {
 		childExit = l.childExitAt.Format(time.RFC3339)
 	}
+	handoffRequested := ""
+	if !l.handoffRequestedAt.IsZero() {
+		handoffRequested = l.handoffRequestedAt.Format(time.RFC3339)
+	}
+	handoffCompleted := ""
+	if !l.handoffCompletedAt.IsZero() {
+		handoffCompleted = l.handoffCompletedAt.Format(time.RFC3339)
+	}
+	status := strings.TrimSpace(l.handoffStatus)
+	if status == "" {
+		status = "active"
+	}
 	return map[string]any{
-		"started_at":       started,
-		"child_pid":        l.childPID,
-		"child_started_at": childStarted,
-		"child_exited":     l.childExited,
-		"child_exited_at":  childExit,
-		"child_exit_error": l.childExitErr,
-		"reload_count":     l.reloadCount,
-		"last_reload_at":   lastReload,
-		"reload_events":    events,
+		"started_at":             started,
+		"worker_pid":             l.workerPID,
+		"worker_started_at":      workerStarted,
+		"child_pid":              l.childPID,
+		"child_started_at":       childStarted,
+		"child_exited":           l.childExited,
+		"child_exited_at":        childExit,
+		"child_exit_error":       l.childExitErr,
+		"reload_count":           l.reloadCount,
+		"last_reload_at":         lastReload,
+		"reload_events":          events,
+		"handoff_status":         status,
+		"handoff_reason":         l.handoffReason,
+		"handoff_requested_at":   handoffRequested,
+		"handoff_completed_at":   handoffCompleted,
+		"handoff_error":          l.handoffError,
+		"previous_worker_pid":    l.previousWorkerPID,
+		"replacement_worker_pid": l.replacementWorkerPID,
+		"handoff_events":         handoffs,
 	}
 }
 
@@ -511,8 +668,9 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		return errors.New("missing child command")
 	}
 
+	restartAccessToken := restartAccessTokenFallbackFromEnv()
 	var generated bool
-	cfg, generated, err := ensureAccessToken(cfg, "")
+	cfg, generated, err := ensureAccessToken(cfg, restartAccessToken)
 	if err != nil {
 		return err
 	}
@@ -550,6 +708,10 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		})
 	}
 	lifecycle := newLifecycleTracker(time.Now())
+	lifecycle.SetWorkerStart(os.Getpid(), time.Now())
+	if parentPID, reason, requestedAt := restartMetadataFromEnv(); parentPID > 0 || strings.TrimSpace(reason) != "" {
+		lifecycle.MarkRestartActivated(parentPID, reason, requestedAt, time.Now())
+	}
 	enterpriseStatus := newEnterpriseStatusTracker(cfg.EnterpriseEnabled())
 	preflightGuard := newPreflightCircuit()
 	state.SetPreflightCircuit(preflightGuard)
@@ -693,6 +855,11 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		Rates:       rates,
 	})
 	defer costEngine.Close()
+	if restored, restoreErr := restoreCostEngineFromAudit(auditLogger, costEngine, cfg.SessionTTL(), maxInt(5000, cfg.Sessions.MaxSessions*32)); restoreErr != nil {
+		ulog.Warn("cost_restore_failed", "error", restoreErr.Error())
+	} else if restored > 0 {
+		ulog.Info("cost_restored_from_audit", "sessions", restored)
+	}
 
 	stopPricingSync, err := pricing.StartRemoteSync(ctx, pricing.RemoteSyncOptions{
 		Config: pricing.RemoteConfig{
@@ -811,6 +978,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	}
 
 	var dash *dashboard.Server
+	dashCleanup := func() {}
 	var settingsWriteMu sync.Mutex
 	if cfg.Console.Listen != "" {
 		dash = dashboard.NewServer(cfg.Console.Listen, cfg.Console.AccessToken, metric, auditLogger, approvals, costEngine, semanticEngine)
@@ -952,12 +1120,30 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 				"settings":                buildDashboardSettingsSnapshot(outcome.Effective),
 			}, nil
 		})
+		dashLn, err := netutil.ListenTCP(cfg.Console.Listen)
+		if err != nil {
+			return fmt.Errorf("init dashboard listener: %w", err)
+		}
+		var dashCleanupOnce sync.Once
+		dashCleanup = func() {
+			dashCleanupOnce.Do(func() {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), channelServerShutdownTimeout)
+				_ = dash.Shutdown(shutdownCtx)
+				cancel()
+			})
+		}
 		go func() {
-			if err := dash.Start(ctx); err != nil {
+			<-ctx.Done()
+			dashCleanup()
+		}()
+		go func() {
+			if err := dash.Serve(ctx, dashLn); err != nil {
 				ulog.Error("dashboard_error", "error", err.Error())
 			}
 		}()
 	}
+
+	defer dashCleanup()
 
 	cleanupReloader, err := startConfigReloader(
 		ctx,
@@ -1045,6 +1231,13 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	}
 	defer channelCleanup()
 
+	if err := writeManagedPIDFileFromEnv(os.Getpid()); err != nil {
+		ulog.Warn("managed_pid_file_write_failed", "error", err.Error())
+	}
+	if err := signalGracefulRestartReadyFromEnv(os.Getpid()); err != nil {
+		return fmt.Errorf("restart readiness signal: %w", err)
+	}
+
 	proxyErrCh := make(chan error, 2)
 	waitErrCh := make(chan error, 1)
 	requestSessionMap := &sync.Map{}
@@ -1080,20 +1273,26 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 				})
 			}
 			ulog.Warn("service_restart_requested", "source", "dashboard", "reason", reason)
+			lifecycle.MarkRestartRequested(reason, now)
+			newPID, restartErr := spawnGracefulRestart(reason, state.Config().Console.AccessToken, 20*time.Second)
+			if restartErr != nil {
+				restartMu.Lock()
+				restartRequested = false
+				restartMu.Unlock()
+				lifecycle.MarkRestartFailed(reason, restartErr, time.Now())
+				ulog.Error("service_restart_failed", "reason", reason, "error", restartErr.Error())
+				continue
+			}
+			lifecycle.MarkRestartDraining(reason, newPID, time.Now())
+			ulog.Info("service_restart_handoff_ready", "new_pid", newPID, "reason", reason)
+			dashCleanup()
+			channelCleanup()
 			_ = process.Terminate(child, 3*time.Second)
 			select {
 			case werr := <-waitErrCh:
 				lifecycle.SetChildExit(werr, time.Now())
 			case <-time.After(2 * time.Second):
 				lifecycle.SetChildExit(nil, time.Now())
-			}
-			execPath, pathErr := os.Executable()
-			if pathErr != nil {
-				return fmt.Errorf("restart failed (resolve executable): %w", pathErr)
-			}
-			args := append([]string{execPath}, os.Args[1:]...)
-			if execErr := syscall.Exec(execPath, args, os.Environ()); execErr != nil {
-				return fmt.Errorf("restart failed (exec): %w", execErr)
 			}
 			return nil
 		case err := <-proxyErrCh:
@@ -1352,6 +1551,7 @@ var (
 		"channels.l_ipc.fail_strategy",
 		"channels.l_http.enabled",
 		"channels.l_http.fail_strategy",
+		"channels.single_entry.*",
 		"channels.c_https.enabled",
 		"channels.c_https.fail_strategy",
 		"channels.c_https.mitm_enabled",
@@ -1416,6 +1616,11 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "channels.l_http.enabled", Group: "Protocol & Gateway", Label: "Enable L-HTTP", Type: "bool", Help: "Expose HTTP ingress for intercepted tool calls.", Reload: "restart"},
 		{Key: "channels.l_http.listen", Group: "Protocol & Gateway", Label: "L-HTTP Listen", Type: "string", Help: "Bind address for L-HTTP ingress.", Reload: "restart", Placeholder: "127.0.0.1:17780"},
 		{Key: "channels.l_http.max_body_bytes", Group: "Protocol & Gateway", Label: "L-HTTP Max Body", Type: "int64", Help: "Maximum HTTP body bytes for ingress parser.", Reload: "restart"},
+		{Key: "channels.single_entry.enabled", Group: "Protocol & Gateway", Label: "Enable Single Entry Auto Routing", Type: "bool", Help: "Use L-HTTP as a single-entry reverse gateway with protocol auto classification.", Reload: "hot"},
+		{Key: "channels.single_entry.max_body_bytes", Group: "Protocol & Gateway", Label: "Single Entry Max Body", Type: "int64", Help: "Maximum request body bytes used for classification/proxy.", Reload: "hot"},
+		{Key: "channels.single_entry.protocol_routes.openai_compatible", Group: "Protocol & Gateway", Label: "Single Entry OpenAI Upstream", Type: "string", Help: "Upstream base URL for openai_compatible traffic.", Reload: "hot", Placeholder: "https://example.com/openai"},
+		{Key: "channels.single_entry.protocol_routes.claude_code", Group: "Protocol & Gateway", Label: "Single Entry Claude Upstream", Type: "string", Help: "Upstream base URL for claude_code traffic.", Reload: "hot", Placeholder: "https://example.com/claude"},
+		{Key: "channels.single_entry.protocol_routes.default", Group: "Protocol & Gateway", Label: "Single Entry Default Upstream", Type: "string", Help: "Fallback upstream base URL when protocol route is missing.", Reload: "hot", Placeholder: "https://example.com/default"},
 		{Key: "channels.c_https.enabled", Group: "Protocol & Gateway", Label: "Enable C-HTTPS", Type: "bool", Help: "Expose CONNECT interception gateway.", Reload: "restart"},
 		{Key: "channels.c_https.listen", Group: "Protocol & Gateway", Label: "C-HTTPS Listen", Type: "string", Help: "Bind address for C-HTTPS ingress.", Reload: "restart", Placeholder: "127.0.0.1:17781"},
 		{Key: "channels.c_https.mitm_enabled", Group: "Protocol & Gateway", Label: "Enable MITM Body Inspection", Type: "bool", Help: "Decrypt HTTPS body for policy/DLP evaluation.", Reload: "restart"},
@@ -1929,6 +2134,45 @@ func setDashboardSettingValue(cfg *config.Config, key string, value any) error {
 			return fmt.Errorf("%s: %w", key, err)
 		}
 		cfg.Channels.LHTTP.MaxBodyBytes = v
+	case "channels.single_entry.enabled":
+		v, err := castBool(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.SingleEntry.Enabled = v
+	case "channels.single_entry.max_body_bytes":
+		v, err := castInt64(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.SingleEntry.MaxBodyBytes = v
+	case "channels.single_entry.protocol_routes.openai_compatible":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		if cfg.Channels.SingleEntry.ProtocolRoutes == nil {
+			cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{}
+		}
+		cfg.Channels.SingleEntry.ProtocolRoutes["openai_compatible"] = strings.TrimSpace(v)
+	case "channels.single_entry.protocol_routes.claude_code":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		if cfg.Channels.SingleEntry.ProtocolRoutes == nil {
+			cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{}
+		}
+		cfg.Channels.SingleEntry.ProtocolRoutes["claude_code"] = strings.TrimSpace(v)
+	case "channels.single_entry.protocol_routes.default":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		if cfg.Channels.SingleEntry.ProtocolRoutes == nil {
+			cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{}
+		}
+		cfg.Channels.SingleEntry.ProtocolRoutes["default"] = strings.TrimSpace(v)
 	case "channels.c_https.enabled":
 		v, err := castBool(value)
 		if err != nil {
@@ -2321,6 +2565,16 @@ func dashboardSettingValue(cfg config.Config, key string) (any, bool) {
 		return cfg.Channels.LHTTP.FailStrategy, true
 	case "channels.l_http.max_body_bytes":
 		return cfg.Channels.LHTTP.MaxBodyBytes, true
+	case "channels.single_entry.enabled":
+		return cfg.Channels.SingleEntry.Enabled, true
+	case "channels.single_entry.max_body_bytes":
+		return cfg.Channels.SingleEntry.MaxBodyBytes, true
+	case "channels.single_entry.protocol_routes.openai_compatible":
+		return strings.TrimSpace(cfg.Channels.SingleEntry.ProtocolRoutes["openai_compatible"]), true
+	case "channels.single_entry.protocol_routes.claude_code":
+		return strings.TrimSpace(cfg.Channels.SingleEntry.ProtocolRoutes["claude_code"]), true
+	case "channels.single_entry.protocol_routes.default":
+		return strings.TrimSpace(cfg.Channels.SingleEntry.ProtocolRoutes["default"]), true
 	case "channels.c_https.enabled":
 		return cfg.Channels.CHTTPS.Enabled, true
 	case "channels.c_https.listen":
@@ -2495,6 +2749,16 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	merged.Channels.LIPC.FailStrategy = newCfg.Channels.LIPC.FailStrategy
 	merged.Channels.LHTTP.Enabled = newCfg.Channels.LHTTP.Enabled
 	merged.Channels.LHTTP.FailStrategy = newCfg.Channels.LHTTP.FailStrategy
+	merged.Channels.SingleEntry.Enabled = newCfg.Channels.SingleEntry.Enabled
+	merged.Channels.SingleEntry.MaxBodyBytes = newCfg.Channels.SingleEntry.MaxBodyBytes
+	if merged.Channels.SingleEntry.ProtocolRoutes == nil {
+		merged.Channels.SingleEntry.ProtocolRoutes = map[string]string{}
+	}
+	for _, key := range []string{"openai_compatible", "claude_code", "default"} {
+		merged.Channels.SingleEntry.ProtocolRoutes[key] = strings.TrimSpace(newCfg.Channels.SingleEntry.ProtocolRoutes[key])
+	}
+	merged.Channels.SingleEntry.ProviderAliases = cloneStringMap(newCfg.Channels.SingleEntry.ProviderAliases)
+	merged.Channels.SingleEntry.ModelAliases = cloneStringMap(newCfg.Channels.SingleEntry.ModelAliases)
 	merged.Channels.CHTTPS.Enabled = newCfg.Channels.CHTTPS.Enabled
 	merged.Channels.CHTTPS.FailStrategy = newCfg.Channels.CHTTPS.FailStrategy
 	merged.Channels.CHTTPS.MITMEnabled = newCfg.Channels.CHTTPS.MITMEnabled
@@ -2609,6 +2873,21 @@ func stringSliceEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		out[key] = strings.TrimSpace(v)
+	}
+	return out
 }
 
 func forwardClientToChild(

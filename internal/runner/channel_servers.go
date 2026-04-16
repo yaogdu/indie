@@ -18,16 +18,19 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"indie/internal/approval"
 	"indie/internal/audit"
 	"indie/internal/channel"
+	"indie/internal/config"
 	"indie/internal/cost"
 	"indie/internal/egress"
 	"indie/internal/hostguard"
 	"indie/internal/metrics"
 	"indie/internal/model"
+	"indie/internal/netutil"
 	"indie/internal/obfuscator"
 	"indie/internal/risk"
 	"indie/internal/semantic"
@@ -37,6 +40,13 @@ import (
 
 var (
 	mitmSecretTokenPattern = regexp.MustCompile(`(?i)\b(sk-[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
+)
+
+const (
+	channelServerShutdownTimeout   = 15 * time.Second
+	defaultLHTTPMaxBodyBytes       = 8 << 20
+	defaultSingleEntryMaxBodyBytes = 8 << 20
+	defaultMITMMaxBodyBytes        = 2 << 20
 )
 
 func startChannelIngressServers(
@@ -60,10 +70,21 @@ func startChannelIngressServers(
 ) (func(), error) {
 	cfg := state.Config()
 	type channelServer struct {
-		channel model.TrafficChannel
-		server  *http.Server
+		channel  model.TrafficChannel
+		server   *http.Server
+		listener net.Listener
 	}
 	servers := make([]channelServer, 0, 3)
+
+	addServer := func(channelName model.TrafficChannel, srv *http.Server) error {
+		ln, err := netutil.ListenTCP(strings.TrimSpace(srv.Addr))
+		if err != nil {
+			return err
+		}
+		channelStatus.MarkReady(channelName, true)
+		servers = append(servers, channelServer{channel: channelName, server: srv, listener: ln})
+		return nil
+	}
 
 	if strings.TrimSpace(cfg.Channels.LHTTP.Listen) != "" {
 		srv, err := newLHTTPServer(
@@ -84,8 +105,9 @@ func startChannelIngressServers(
 		if err != nil {
 			return nil, err
 		}
-		channelStatus.MarkReady(model.ChannelLHTTP, true)
-		servers = append(servers, channelServer{channel: model.ChannelLHTTP, server: srv})
+		if err := addServer(model.ChannelLHTTP, srv); err != nil {
+			return nil, err
+		}
 	}
 
 	if strings.TrimSpace(cfg.Channels.CHTTPS.Listen) != "" {
@@ -110,8 +132,9 @@ func startChannelIngressServers(
 		if err != nil {
 			return nil, err
 		}
-		channelStatus.MarkReady(model.ChannelCHTTPS, true)
-		servers = append(servers, channelServer{channel: model.ChannelCHTTPS, server: srv})
+		if err := addServer(model.ChannelCHTTPS, srv); err != nil {
+			return nil, err
+		}
 	}
 
 	if strings.TrimSpace(cfg.HostGuard.Listen) != "" {
@@ -141,37 +164,39 @@ func startChannelIngressServers(
 			if err != nil {
 				return nil, err
 			}
-			channelStatus.MarkReady(model.ChannelHostGuard, true)
-			servers = append(servers, channelServer{channel: model.ChannelHostGuard, server: srv})
+			if err := addServer(model.ChannelHostGuard, srv); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	for _, item := range servers {
 		item := item
 		go func() {
-			if err := item.server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := item.server.Serve(item.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				ulog.Error("channel_server_error", "listen", item.server.Addr, "error", err.Error())
 				channelStatus.SetLastError(item.channel, err.Error())
 			}
 		}()
 	}
 
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			for _, item := range servers {
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), channelServerShutdownTimeout)
+				_ = item.server.Shutdown(shutdownCtx)
+				cancel()
+			}
+		})
+	}
+
 	go func() {
 		<-ctx.Done()
-		for _, item := range servers {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = item.server.Shutdown(shutdownCtx)
-			cancel()
-		}
+		cleanup()
 	}()
 
-	return func() {
-		for _, item := range servers {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_ = item.server.Shutdown(shutdownCtx)
-			cancel()
-		}
-	}, nil
+	return cleanup, nil
 }
 
 func newLHTTPServer(
@@ -212,7 +237,7 @@ func newLHTTPServer(
 		cfg := state.Config()
 		limit := cfg.Channels.LHTTP.MaxBodyBytes
 		if limit <= 0 {
-			limit = 2 << 20
+			limit = defaultLHTTPMaxBodyBytes
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
@@ -276,11 +301,65 @@ func newLHTTPServer(
 			"channel":    call.Channel,
 		})
 	}
+	singleEntryHandler := func(w http.ResponseWriter, r *http.Request) {
+		cfg := state.Config()
+		if !cfg.Channels.SingleEntry.Enabled {
+			writeChannelJSON(w, http.StatusNotFound, map[string]any{"error": "single entry route disabled"})
+			return
+		}
+		if !state.ChannelEnabled(model.ChannelLHTTP) {
+			writeChannelJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"decision": model.Deny,
+				"reason":   "CHANNEL_DISABLED:L-HTTP",
+				"channel":  model.ChannelLHTTP,
+			})
+			return
+		}
+		if err := handleSingleEntryProxyRequest(
+			w,
+			r,
+			state,
+			ss,
+			metric,
+			auditLogger,
+			approvals,
+			costEngine,
+			semanticEngine,
+			adapterRegistry,
+			approvalCache,
+			repoRoot,
+			terminateChild,
+			channelStatus,
+		); err != nil {
+			channelStatus.SetLastError(model.ChannelLHTTP, err.Error())
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeChannelJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+					"decision":  model.Deny,
+					"reason":    "SINGLE_ENTRY_REQUEST_BODY_TOO_LARGE",
+					"error":     err.Error(),
+					"max_bytes": maxBytesErr.Limit,
+					"channel":   model.ChannelLHTTP,
+				})
+				return
+			}
+			writeChannelJSON(w, http.StatusBadGateway, map[string]any{
+				"decision": model.Deny,
+				"reason":   "SINGLE_ENTRY_PROXY_ERROR",
+				"error":    err.Error(),
+				"channel":  model.ChannelLHTTP,
+			})
+			return
+		}
+		channelStatus.MarkEvent(model.ChannelLHTTP, time.Now())
+		channelStatus.ClearLastError(model.ChannelLHTTP)
+	}
 	mux.HandleFunc("/rpc", handler)
 	mux.HandleFunc("/v1/tools/call", handler)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeChannelJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
+	mux.HandleFunc("/", singleEntryHandler)
 
 	return &http.Server{
 		Addr:              listen,
@@ -738,6 +817,474 @@ func parseLHTTPToolCall(protocol string, payload []byte) (*model.ToolCall, error
 	}, nil
 }
 
+type singleEntryClassification struct {
+	Protocol string
+	Provider string
+	Model    string
+	Source   string
+}
+
+func handleSingleEntryProxyRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	state *runtimeState,
+	ss *session.Store,
+	metric *metrics.Engine,
+	auditLogger *audit.Logger,
+	approvals *approval.Store,
+	costEngine *cost.Engine,
+	semanticEngine *semantic.Engine,
+	adapterRegistry *channel.Registry,
+	approvalCache *approval.Cache,
+	repoRoot string,
+	terminateChild func(),
+	channelStatus *channelStatusTracker,
+) error {
+	cfg := state.Config()
+	limit := cfg.Channels.SingleEntry.MaxBodyBytes
+	if limit <= 0 {
+		limit = cfg.Channels.LHTTP.MaxBodyBytes
+	}
+	if limit <= 0 {
+		limit = defaultSingleEntryMaxBodyBytes
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		return fmt.Errorf("read single-entry request body: %w", err)
+	}
+
+	classification := classifySingleEntryRequest(cfg, r, body)
+	reqID := requestIDFromHTTP(r)
+	sessionID := sessionIDFromSingleEntryRequest(r, body, "", repoRoot)
+	if sessionID == "" {
+		sessionID = "default"
+	}
+	call := buildSingleEntryToolCall(reqID, sessionID, r, body, classification)
+	ensureRepoIdentity(call, repoRoot)
+	attachProviderAndAPIKey(call, r.Header, "")
+	if call.Provider == "" {
+		call.Provider = classification.Provider
+	}
+
+	if classification.Protocol == "" {
+		reason := "AUTO_PROTOCOL_UNCLASSIFIED"
+		metric.ObserveChannelCall(model.ChannelLHTTP)
+		metric.ObserveChannelDenied(model.ChannelLHTTP)
+		if auditLogger != nil {
+			auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, reason, 0))
+		}
+		writeChannelJSON(w, http.StatusForbidden, map[string]any{
+			"decision":   model.Deny,
+			"reason":     reason,
+			"request_id": call.RequestID,
+			"session_id": call.SessionID,
+			"channel":    call.Channel,
+		})
+		return nil
+	}
+
+	upstreamBase, routeKey, err := resolveSingleEntryUpstream(cfg, classification.Protocol)
+	if err != nil {
+		reason := "AUTO_PROTOCOL_ROUTE_NOT_CONFIGURED:" + routeKey
+		metric.ObserveChannelCall(model.ChannelLHTTP)
+		metric.ObserveChannelDenied(model.ChannelLHTTP)
+		if auditLogger != nil {
+			auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, reason, 0))
+		}
+		writeChannelJSON(w, http.StatusForbidden, map[string]any{
+			"decision":   model.Deny,
+			"reason":     reason,
+			"request_id": call.RequestID,
+			"session_id": call.SessionID,
+			"channel":    call.Channel,
+		})
+		return nil
+	}
+	upstreamURL := resolveSingleEntryRequestURL(upstreamBase, r.URL.Path, r.URL.RawQuery)
+	if call.Identity == nil {
+		call.Identity = make(map[string]string, 6)
+	}
+	call.Identity["target_host"] = strings.TrimSpace(upstreamURL.Hostname())
+	call.Identity["target_path"] = strings.TrimSpace(upstreamURL.Path)
+	call.Identity["target_query"] = strings.TrimSpace(upstreamURL.RawQuery)
+	call.Identity["target_url"] = strings.TrimSpace(upstreamURL.String())
+
+	decision, reason, evalErr := evaluateChannelCall(
+		r.Context(),
+		state,
+		ss,
+		metric,
+		auditLogger,
+		approvals,
+		costEngine,
+		semanticEngine,
+		adapterRegistry,
+		approvalCache,
+		repoRoot,
+		terminateChild,
+		call,
+		body,
+		channelStatus,
+	)
+	if evalErr != nil {
+		return evalErr
+	}
+	if decision != model.Allow {
+		writeChannelJSON(w, http.StatusForbidden, map[string]any{
+			"decision":   decision,
+			"reason":     reason,
+			"request_id": call.RequestID,
+			"session_id": call.SessionID,
+			"channel":    call.Channel,
+		})
+		return nil
+	}
+
+	return proxySingleEntryRequest(r.Context(), w, r, body, upstreamURL)
+}
+
+func buildSingleEntryToolCall(
+	requestID, sessionID string,
+	r *http.Request,
+	body []byte,
+	classification singleEntryClassification,
+) *model.ToolCall {
+	if requestID == "" {
+		requestID = strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	if sessionID == "" {
+		sessionID = "default"
+	}
+	path := strings.TrimSpace(r.URL.Path)
+	if path == "" {
+		path = "/"
+	}
+	identity := map[string]string{
+		"classification_source": strings.TrimSpace(classification.Source),
+		"protocol":              strings.TrimSpace(classification.Protocol),
+		"provider":              strings.TrimSpace(classification.Provider),
+		"model":                 strings.TrimSpace(classification.Model),
+		"target_path":           path,
+		"target_query":          strings.TrimSpace(r.URL.RawQuery),
+		"request_preview":       previewPayload(body, 512),
+	}
+	params, _ := json.Marshal(map[string]any{
+		"path":       path,
+		"query":      r.URL.RawQuery,
+		"method":     r.Method,
+		"protocol":   classification.Protocol,
+		"provider":   classification.Provider,
+		"model":      classification.Model,
+		"body":       truncateUTF8(string(body), 4096),
+		"user_agent": strings.TrimSpace(r.UserAgent()),
+	})
+	method := "single_entry/" + strings.TrimSpace(classification.Protocol)
+	if strings.TrimSpace(classification.Protocol) == "" {
+		method = "single_entry/unclassified"
+	}
+	return &model.ToolCall{
+		RequestID: requestID,
+		SessionID: sessionID,
+		Method:    method,
+		ToolName:  "single_entry_proxy",
+		Resource:  path,
+		Params:    params,
+		Arguments: params,
+		Received:  time.Now(),
+		Channel:   model.ChannelLHTTP,
+		Direction: model.DirectionRequest,
+		Provider:  strings.TrimSpace(classification.Provider),
+		Identity:  identity,
+	}
+}
+
+func classifySingleEntryRequest(cfg config.Config, r *http.Request, body []byte) singleEntryClassification {
+	result := singleEntryClassification{}
+	path := strings.ToLower(strings.TrimSpace(r.URL.Path))
+
+	// 1) Explicit hints: headers + well-known path prefixes.
+	if p := providerFromExplicitHeader(r.Header); p != "" {
+		p = applySingleEntryProviderAlias(cfg.Channels.SingleEntry.ProviderAliases, p)
+		if p != "" {
+			result.Provider = p
+			result.Protocol = protocolFromProvider(p)
+			result.Source = "explicit_header"
+		}
+	}
+	if result.Protocol == "" {
+		if p := providerFromSignalHeaders(r.Header); p != "" {
+			p = applySingleEntryProviderAlias(cfg.Channels.SingleEntry.ProviderAliases, p)
+			if p != "" {
+				result.Provider = p
+				result.Protocol = protocolFromProvider(p)
+				result.Source = "explicit_signal_header"
+			}
+		}
+	}
+	if result.Protocol == "" {
+		switch {
+		case strings.Contains(path, "/v1/messages"):
+			result.Provider = "claude"
+			result.Protocol = "claude_code"
+			result.Source = "explicit_path"
+		case strings.Contains(path, "/responses"), strings.Contains(path, "/chat/completions"), strings.Contains(path, "/completions"):
+			result.Provider = "openai"
+			result.Protocol = "openai_compatible"
+			result.Source = "explicit_path"
+		}
+	}
+
+	// 2) Payload shape and model hints.
+	model, providerFromPayload, protocolFromPayload := classifySingleEntryPayload(path, body)
+	if result.Model == "" {
+		result.Model = model
+	}
+	if result.Protocol == "" && protocolFromPayload != "" {
+		result.Protocol = protocolFromPayload
+		result.Provider = providerFromPayload
+		result.Source = "payload"
+	}
+	if result.Provider == "" && providerFromPayload != "" {
+		result.Provider = providerFromPayload
+		if result.Protocol == "" {
+			result.Protocol = protocolFromProvider(result.Provider)
+		}
+		if result.Source == "" {
+			result.Source = "payload"
+		}
+	}
+
+	// 3) Alias fallback.
+	if result.Provider == "" && result.Model != "" {
+		if p := providerFromModelAlias(cfg.Channels.SingleEntry.ModelAliases, result.Model); p != "" {
+			result.Provider = p
+			if result.Protocol == "" {
+				result.Protocol = protocolFromProvider(p)
+			}
+			result.Source = "model_alias"
+		}
+	}
+	if result.Provider == "" {
+		if p := providerFromAPIKey(apiKeyFromHeader(r.Header)); p != "" {
+			p = applySingleEntryProviderAlias(cfg.Channels.SingleEntry.ProviderAliases, p)
+			if p != "" {
+				result.Provider = p
+				if result.Protocol == "" {
+					result.Protocol = protocolFromProvider(p)
+				}
+				result.Source = "api_key_alias"
+			}
+		}
+	}
+	if result.Provider == "" && result.Protocol != "" {
+		switch result.Protocol {
+		case "claude_code":
+			result.Provider = "claude"
+		case "openai_compatible":
+			result.Provider = "openai"
+		}
+	}
+	if result.Protocol == "" && result.Provider != "" {
+		result.Protocol = protocolFromProvider(result.Provider)
+	}
+	result.Provider = strings.TrimSpace(strings.ToLower(result.Provider))
+	result.Protocol = strings.TrimSpace(strings.ToLower(result.Protocol))
+	result.Model = strings.TrimSpace(strings.ToLower(result.Model))
+	result.Source = strings.TrimSpace(result.Source)
+	return result
+}
+
+func classifySingleEntryPayload(path string, body []byte) (modelName, provider, protocol string) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", "", ""
+	}
+	var root map[string]any
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		return "", "", ""
+	}
+	modelName = strings.ToLower(strings.TrimSpace(pickMapString(root, "model", "model_name")))
+	if p := providerFromModelName(modelName); p != "" {
+		provider = p
+		protocol = protocolFromProvider(p)
+	}
+	if protocol == "" {
+		if _, ok := root["anthropic_version"]; ok {
+			return modelName, "claude", "claude_code"
+		}
+		if _, ok := root["input"]; ok {
+			return modelName, "openai", "openai_compatible"
+		}
+		if _, ok := root["messages"]; ok {
+			if strings.Contains(path, "/v1/messages") {
+				return modelName, "claude", "claude_code"
+			}
+			return modelName, "openai", "openai_compatible"
+		}
+	}
+	return modelName, provider, protocol
+}
+
+func resolveSingleEntryUpstream(cfg config.Config, protocol string) (*url.URL, string, error) {
+	routes := cfg.Channels.SingleEntry.ProtocolRoutes
+	if routes == nil {
+		return nil, protocol, errors.New("single-entry protocol routes not configured")
+	}
+	key := strings.TrimSpace(strings.ToLower(protocol))
+	target := strings.TrimSpace(routes[key])
+	if target == "" {
+		key = "default"
+		target = strings.TrimSpace(routes[key])
+	}
+	if target == "" {
+		return nil, key, errors.New("single-entry upstream route is empty")
+	}
+	parsed, err := url.Parse(target)
+	if err != nil || parsed == nil || strings.TrimSpace(parsed.Scheme) == "" || strings.TrimSpace(parsed.Host) == "" {
+		return nil, key, errors.New("single-entry upstream route invalid")
+	}
+	return parsed, key, nil
+}
+
+func resolveSingleEntryRequestURL(base *url.URL, reqPath, reqQuery string) *url.URL {
+	path := strings.TrimSpace(reqPath)
+	if path == "" {
+		path = "/"
+	}
+	b := *base
+	basePath := strings.TrimSuffix(strings.TrimSpace(base.Path), "/")
+	if basePath == "" {
+		b.Path = path
+	} else if strings.HasPrefix(path, "/") {
+		b.Path = basePath + path
+	} else {
+		b.Path = basePath + "/" + path
+	}
+	b.RawQuery = strings.TrimSpace(reqQuery)
+	return &b
+}
+
+func proxySingleEntryRequest(ctx context.Context, w http.ResponseWriter, in *http.Request, body []byte, upstream *url.URL) error {
+	outReq, err := http.NewRequestWithContext(ctx, in.Method, upstream.String(), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	outReq.Header = cloneHeader(in.Header)
+	outReq.Header.Del("Proxy-Connection")
+	outReq.Header.Del("Proxy-Authorization")
+	outReq.Header.Del("Connection")
+	outReq.Header.Del("Keep-Alive")
+	outReq.Header.Del("Transfer-Encoding")
+	outReq.Header.Del("Upgrade")
+	outReq.ContentLength = int64(len(body))
+	outReq.Host = upstream.Host
+
+	client := &http.Client{Timeout: 120 * time.Second}
+	resp, err := client.Do(outReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	for key, values := range resp.Header {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade":
+			continue
+		default:
+			for _, value := range values {
+				w.Header().Add(key, value)
+			}
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+	return nil
+}
+
+func applySingleEntryProviderAlias(aliases map[string]string, provider string) string {
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		return ""
+	}
+	if aliases != nil {
+		if mapped, ok := aliases[provider]; ok {
+			if norm := normalizeProviderHint(mapped); norm != "" {
+				return norm
+			}
+		}
+	}
+	return normalizeProviderHint(provider)
+}
+
+func providerFromModelAlias(aliases map[string]string, modelName string) string {
+	if len(aliases) == 0 {
+		return ""
+	}
+	model := strings.ToLower(strings.TrimSpace(modelName))
+	if model == "" {
+		return ""
+	}
+	if mapped, ok := aliases[model]; ok {
+		return normalizeProviderHint(mapped)
+	}
+	longest := ""
+	provider := ""
+	for alias, target := range aliases {
+		key := strings.ToLower(strings.TrimSpace(alias))
+		if key == "" {
+			continue
+		}
+		if strings.HasPrefix(model, key) && len(key) > len(longest) {
+			norm := normalizeProviderHint(target)
+			if norm == "" {
+				continue
+			}
+			longest = key
+			provider = norm
+		}
+	}
+	return provider
+}
+
+func protocolFromProvider(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "claude":
+		return "claude_code"
+	case "openai", "openrouter", "google", "deepseek", "qwen", "xai", "cohere":
+		return "openai_compatible"
+	default:
+		return ""
+	}
+}
+
+func providerFromModelName(modelName string) string {
+	model := strings.ToLower(strings.TrimSpace(modelName))
+	switch {
+	case model == "":
+		return ""
+	case strings.HasPrefix(model, "claude"):
+		return "claude"
+	case strings.HasPrefix(model, "gpt"),
+		strings.HasPrefix(model, "o1"),
+		strings.HasPrefix(model, "o3"),
+		strings.HasPrefix(model, "o4"),
+		strings.HasPrefix(model, "text-embedding"),
+		strings.HasPrefix(model, "omni"),
+		strings.HasPrefix(model, "codex"):
+		return "openai"
+	case strings.HasPrefix(model, "gemini"):
+		return "google"
+	case strings.HasPrefix(model, "deepseek"):
+		return "deepseek"
+	case strings.HasPrefix(model, "qwen"):
+		return "qwen"
+	case strings.HasPrefix(model, "grok"):
+		return "xai"
+	default:
+		return ""
+	}
+}
+
 func evaluateChannelCall(
 	ctx context.Context,
 	state *runtimeState,
@@ -1064,7 +1611,7 @@ func mitmConnect(
 		return errors.New("mitm requires non-empty host")
 	}
 	if maxBodyBytes <= 0 {
-		maxBodyBytes = 2 << 20
+		maxBodyBytes = defaultMITMMaxBodyBytes
 	}
 	if port == "" {
 		port = "443"
@@ -1136,7 +1683,10 @@ func mitmConnect(
 			return nil
 		}
 		scopeID := req.Method + ":" + req.URL.Path
-		sessionID := sessionIDFromHeaders(req.Header, host)
+		sessionID := sessionIDFromHeaders(req.Header, host, clientTLS.RemoteAddr().String())
+		if hint := strings.TrimSpace(sessionHintFromPayload(reqBody)); hint != "" {
+			sessionID = stableSessionID("https", host, hint)
+		}
 		requestID := requestIDFromHeaders(req.Header)
 		symbols := extractSensitiveSymbols(reqBody)
 		maskedPayload := reqBody
@@ -1342,20 +1892,17 @@ func requestIDFromHeaders(h http.Header) string {
 	return strconv.FormatInt(time.Now().UnixNano(), 10)
 }
 
-func sessionIDFromHeaders(h http.Header, hostHint string) string {
-	for _, key := range []string{"X-Session-ID", "X-Session", "X-Trace-ID"} {
+func sessionIDFromHeaders(h http.Header, hostHint, remoteHint string) string {
+	for _, key := range []string{"X-Session-ID", "X-Session"} {
 		v := strings.TrimSpace(h.Get(key))
 		if v != "" {
 			return v
 		}
 	}
-	provider, key := providerAndAPIKey(h, hostHint)
-	if strings.TrimSpace(key) != "" {
-		return stableSessionID("https", provider, key)
-	}
 	userAgent := strings.TrimSpace(h.Get("User-Agent"))
-	if userAgent != "" || strings.TrimSpace(hostHint) != "" {
-		return stableSessionID("https", hostHint, userAgent)
+	remoteKey := normalizeClientAddr(remoteHint)
+	if remoteKey != "" || userAgent != "" || strings.TrimSpace(hostHint) != "" {
+		return stableSessionID("https", remoteKey, hostHint, userAgent)
 	}
 	return stableSessionID("https", hostHint, strconv.FormatInt(time.Now().UnixNano(), 10))
 }
@@ -1460,20 +2007,33 @@ func requestIDFromHTTP(r *http.Request) string {
 }
 
 func sessionIDFromHTTP(r *http.Request, hostHint string) string {
-	for _, key := range []string{"X-Session-ID", "X-Session", "X-Trace-ID"} {
+	return sessionIDFromHTTPWithHints(r, hostHint)
+}
+
+func sessionIDFromHTTPWithHints(r *http.Request, hostHint string, extraHints ...string) string {
+	for _, key := range []string{"X-Session-ID", "X-Session"} {
 		v := strings.TrimSpace(r.Header.Get(key))
 		if v != "" {
 			return v
 		}
 	}
-	provider, key := providerAndAPIKey(r.Header, hostHint)
-	if strings.TrimSpace(key) != "" {
-		return stableSessionID("http", provider, key)
+	parts := make([]string, 0, len(extraHints)+3)
+	for _, hint := range extraHints {
+		if v := strings.TrimSpace(hint); v != "" {
+			parts = append(parts, v)
+		}
 	}
-	remote := strings.TrimSpace(r.RemoteAddr)
-	userAgent := strings.TrimSpace(r.UserAgent())
-	if remote != "" || userAgent != "" || strings.TrimSpace(hostHint) != "" {
-		return stableSessionID("http", remote, hostHint, userAgent)
+	if remote := normalizeClientAddr(strings.TrimSpace(r.RemoteAddr)); remote != "" {
+		parts = append(parts, remote)
+	}
+	if host := strings.TrimSpace(hostHint); host != "" {
+		parts = append(parts, host)
+	}
+	if userAgent := strings.TrimSpace(r.UserAgent()); userAgent != "" {
+		parts = append(parts, userAgent)
+	}
+	if len(parts) > 0 {
+		return stableSessionID("http", parts...)
 	}
 	return stableSessionID("http", strconv.FormatInt(time.Now().UnixNano(), 10))
 }
@@ -1492,6 +2052,96 @@ func stableSessionID(prefix string, parts ...string) string {
 	}
 	sum := sha256.Sum256([]byte(strings.Join(buf, "|")))
 	return prefix + "-" + hex.EncodeToString(sum[:6])
+}
+
+func normalizeClientAddr(remote string) string {
+	remote = strings.TrimSpace(remote)
+	if remote == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(remote); err == nil {
+		return strings.TrimSpace(host)
+	}
+	if strings.HasPrefix(remote, "[") && strings.Contains(remote, "]") {
+		if idx := strings.Index(remote, "]"); idx > 1 {
+			return strings.TrimSpace(remote[1:idx])
+		}
+	}
+	if strings.Count(remote, ":") == 1 {
+		if host, _, ok := strings.Cut(remote, ":"); ok {
+			return strings.TrimSpace(host)
+		}
+	}
+	return remote
+}
+
+func sessionHintFromPayload(body []byte) string {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return ""
+	}
+	var root any
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		return ""
+	}
+	keys := map[string]struct{}{
+		"session_id":           {},
+		"sessionid":            {},
+		"conversation_id":      {},
+		"conversationid":       {},
+		"thread_id":            {},
+		"threadid":             {},
+		"previous_response_id": {},
+		"previousresponseid":   {},
+		"parent_response_id":   {},
+		"parentresponseid":     {},
+		"run_id":               {},
+		"runid":                {},
+	}
+	return findSessionHintAny(root, keys, 0)
+}
+
+func findSessionHintAny(v any, keys map[string]struct{}, depth int) string {
+	if depth > 8 {
+		return ""
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			lk := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(k, "-", "")))
+			lk = strings.ReplaceAll(lk, "_", "")
+			if _, ok := keys[lk]; ok {
+				if s := strings.TrimSpace(fmt.Sprint(val)); s != "" && s != "<nil>" {
+					return s
+				}
+			}
+		}
+		for _, val := range x {
+			if s := findSessionHintAny(val, keys, depth+1); s != "" {
+				return s
+			}
+		}
+	case []any:
+		for _, val := range x {
+			if s := findSessionHintAny(val, keys, depth+1); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func sessionIDFromSingleEntryRequest(r *http.Request, body []byte, hostHint, repoHint string) string {
+	for _, key := range []string{"X-Session-ID", "X-Session"} {
+		v := strings.TrimSpace(r.Header.Get(key))
+		if v != "" {
+			return v
+		}
+	}
+	if hint := strings.TrimSpace(sessionHintFromPayload(body)); hint != "" {
+		return stableSessionID("http", hostHint, hint)
+	}
+	return sessionIDFromHTTPWithHints(r, hostHint, repoHint)
 }
 
 func attachProviderAndAPIKey(call *model.ToolCall, header http.Header, hostHint string) {

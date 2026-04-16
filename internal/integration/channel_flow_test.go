@@ -39,8 +39,17 @@ type channelConfigOptions struct {
 	caKeyPath                string
 	leafTTL                  int
 
+	singleEntryEnabled         bool
+	singleEntryMaxBodyBytes    int64
+	singleEntryOpenAIUpstream  string
+	singleEntryClaudeUpstream  string
+	singleEntryDefaultUpstream string
+
 	hostGuardEnabled bool
 	hostGuardListen  string
+
+	costEnabled   bool
+	costBudgetUSD float64
 }
 
 func TestLIPCEndToEndFlow(t *testing.T) {
@@ -113,6 +122,175 @@ func TestLHTTPEndToEndInterceptionFlow(t *testing.T) {
 	reason := fmt.Sprint(denyResp["reason"])
 	if !strings.Contains(reason, "SEC-P0-RM-RF") && !strings.Contains(reason, "SEC-001") {
 		t.Fatalf("expected deny reason to contain SEC-P0-RM-RF or SEC-001, got %s", reason)
+	}
+}
+
+func TestSingleEntryOpenAIRouting(t *testing.T) {
+	root := repoRoot(t)
+	lhttpAddr := reserveLocalAddr(t)
+	tmp := t.TempDir()
+
+	var seen atomic.Int64
+	var seenPath atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Add(1)
+		seenPath.Store(r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"provider":"openai"}`))
+	}))
+	defer upstream.Close()
+
+	cfg := buildChannelConfigYAML(channelConfigOptions{
+		mode:                      "strict",
+		policyPath:                filepath.Join(root, "policy.default.yaml"),
+		pricingPath:               filepath.Join(root, "pricing.json"),
+		auditPath:                 filepath.Join(tmp, "single-entry-openai-audit.db"),
+		approvalTimeout:           1,
+		lhttpEnabled:              true,
+		lhttpListen:               lhttpAddr,
+		singleEntryEnabled:        true,
+		singleEntryOpenAIUpstream: upstream.URL,
+	})
+	proc := startSidecar(t, cfg)
+	defer proc.Close(t)
+
+	waitHTTPReady(t, "http://"+lhttpAddr+"/healthz")
+	status, body := postRawJSON(t, "http://"+lhttpAddr+"/v1/responses", `{"model":"gpt-5.3-codex","input":"hello"}`)
+	if status != http.StatusOK {
+		t.Fatalf("expected 200 from upstream, got %d body=%s", status, body)
+	}
+	if seen.Load() != 1 {
+		t.Fatalf("expected one upstream hit, got %d", seen.Load())
+	}
+	if gotPath, _ := seenPath.Load().(string); gotPath != "/v1/responses" {
+		t.Fatalf("expected forwarded path /v1/responses, got %q", gotPath)
+	}
+}
+
+func TestSingleEntryClaudeRouting(t *testing.T) {
+	root := repoRoot(t)
+	lhttpAddr := reserveLocalAddr(t)
+	tmp := t.TempDir()
+
+	var seen atomic.Int64
+	var seenPath atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Add(1)
+		seenPath.Store(r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"provider":"claude"}`))
+	}))
+	defer upstream.Close()
+
+	cfg := buildChannelConfigYAML(channelConfigOptions{
+		mode:                      "strict",
+		policyPath:                filepath.Join(root, "policy.default.yaml"),
+		pricingPath:               filepath.Join(root, "pricing.json"),
+		auditPath:                 filepath.Join(tmp, "single-entry-claude-audit.db"),
+		approvalTimeout:           1,
+		lhttpEnabled:              true,
+		lhttpListen:               lhttpAddr,
+		singleEntryEnabled:        true,
+		singleEntryClaudeUpstream: upstream.URL,
+	})
+	proc := startSidecar(t, cfg)
+	defer proc.Close(t)
+
+	waitHTTPReady(t, "http://"+lhttpAddr+"/healthz")
+	headers := map[string]string{"Anthropic-Version": "2023-06-01"}
+	status, body := postRawJSONWithHeaders(t, "http://"+lhttpAddr+"/v1/messages", `{"model":"claude-4.6","messages":[{"role":"user","content":"hi"}],"max_tokens":64}`, headers)
+	if status != http.StatusOK {
+		t.Fatalf("expected 200 from claude upstream, got %d body=%s", status, body)
+	}
+	if seen.Load() != 1 {
+		t.Fatalf("expected one upstream hit, got %d", seen.Load())
+	}
+	if gotPath, _ := seenPath.Load().(string); gotPath != "/v1/messages" {
+		t.Fatalf("expected forwarded path /v1/messages, got %q", gotPath)
+	}
+}
+
+func TestSingleEntryBodyTooLargeReturns413(t *testing.T) {
+	root := repoRoot(t)
+	lhttpAddr := reserveLocalAddr(t)
+	tmp := t.TempDir()
+
+	var seen atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := buildChannelConfigYAML(channelConfigOptions{
+		mode:                      "strict",
+		policyPath:                filepath.Join(root, "policy.default.yaml"),
+		pricingPath:               filepath.Join(root, "pricing.json"),
+		auditPath:                 filepath.Join(tmp, "single-entry-too-large-audit.db"),
+		approvalTimeout:           1,
+		lhttpEnabled:              true,
+		lhttpListen:               lhttpAddr,
+		singleEntryEnabled:        true,
+		singleEntryMaxBodyBytes:   256,
+		singleEntryOpenAIUpstream: upstream.URL,
+	})
+	proc := startSidecar(t, cfg)
+	defer proc.Close(t)
+
+	waitHTTPReady(t, "http://"+lhttpAddr+"/healthz")
+	largeInput := strings.Repeat("x", 2048)
+	status, body := postRawJSON(t, "http://"+lhttpAddr+"/v1/responses", fmt.Sprintf(`{"model":"gpt-5.3-codex","input":%q}`, largeInput))
+	if status != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized single-entry request, got %d body=%s", status, body)
+	}
+	if !strings.Contains(body, "SINGLE_ENTRY_REQUEST_BODY_TOO_LARGE") {
+		t.Fatalf("expected SINGLE_ENTRY_REQUEST_BODY_TOO_LARGE reason, got %s", body)
+	}
+	if seen.Load() != 0 {
+		t.Fatalf("expected upstream not to be called for oversized body, got %d", seen.Load())
+	}
+}
+
+func TestSingleEntryGovernanceCostBlockBeforeUpstream(t *testing.T) {
+	root := repoRoot(t)
+	lhttpAddr := reserveLocalAddr(t)
+	tmp := t.TempDir()
+
+	var seen atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	cfg := buildChannelConfigYAML(channelConfigOptions{
+		mode:                      "strict",
+		policyPath:                filepath.Join(root, "policy.default.yaml"),
+		pricingPath:               filepath.Join(root, "pricing.json"),
+		auditPath:                 filepath.Join(tmp, "single-entry-governance-audit.db"),
+		approvalTimeout:           1,
+		lhttpEnabled:              true,
+		lhttpListen:               lhttpAddr,
+		singleEntryEnabled:        true,
+		singleEntryOpenAIUpstream: upstream.URL,
+		costEnabled:               true,
+		costBudgetUSD:             0.000001,
+	})
+	proc := startSidecar(t, cfg)
+	defer proc.Close(t)
+
+	waitHTTPReady(t, "http://"+lhttpAddr+"/healthz")
+	status, body := postRawJSON(t, "http://"+lhttpAddr+"/v1/responses", `{"model":"gpt-5.3-codex","input":"budget test payload that should exceed tiny budget quickly"}`)
+	if status != http.StatusForbidden {
+		t.Fatalf("expected cost block 403, got %d body=%s", status, body)
+	}
+	if !strings.Contains(body, "COST_BUDGET_EXCEEDED") {
+		t.Fatalf("expected COST_BUDGET_EXCEEDED reason, got %s", body)
+	}
+	if seen.Load() != 0 {
+		t.Fatalf("expected no upstream call when governance blocks, got %d", seen.Load())
 	}
 }
 
@@ -331,6 +509,12 @@ func buildChannelConfigYAML(opts channelConfigOptions) string {
 	if strings.TrimSpace(opts.hostGuardListen) == "" {
 		opts.hostGuardListen = "127.0.0.1:17782"
 	}
+	if opts.singleEntryMaxBodyBytes <= 0 {
+		opts.singleEntryMaxBodyBytes = 8388608
+	}
+	if opts.costBudgetUSD <= 0 {
+		opts.costBudgetUSD = 10
+	}
 	allowlist := ""
 	if len(opts.allowlist) == 0 {
 		allowlist = "      - api.openai.com\n"
@@ -353,7 +537,7 @@ channels:
     enabled: %t
     listen: %s
     fail_strategy: %s
-    max_body_bytes: 2097152
+    max_body_bytes: 8388608
   c_https:
     enabled: %t
     listen: %s
@@ -366,6 +550,15 @@ channels:
     ca_cert_path: %s
     ca_key_path: %s
     leaf_ttl_seconds: %d
+  single_entry:
+    enabled: %t
+    max_body_bytes: %d
+    protocol_routes:
+      openai_compatible: %s
+      claude_code: %s
+      default: %s
+    provider_aliases: {}
+    model_aliases: {}
 
 host_guard:
   enabled: %t
@@ -406,8 +599,8 @@ approval:
   timeout_seconds: %d
 
 cost:
-  enabled: false
-  task_budget_usd: 10
+  enabled: %t
+  task_budget_usd: %f
   terminate_on_exceed: false
   default_input_per_1k_usd: 0.0015
   default_output_per_1k_usd: 0.006
@@ -443,11 +636,18 @@ sse:
 		yamlQuoted(opts.caCertPath),
 		yamlQuoted(opts.caKeyPath),
 		opts.leafTTL,
+		opts.singleEntryEnabled,
+		opts.singleEntryMaxBodyBytes,
+		yamlQuoted(opts.singleEntryOpenAIUpstream),
+		yamlQuoted(opts.singleEntryClaudeUpstream),
+		yamlQuoted(opts.singleEntryDefaultUpstream),
 		opts.hostGuardEnabled,
 		yamlQuoted(opts.hostGuardListen),
 		yamlQuoted(opts.auditPath),
 		yamlQuoted(opts.pricingPath),
 		opts.approvalTimeout,
+		opts.costEnabled,
+		opts.costBudgetUSD,
 	)
 }
 
@@ -498,6 +698,26 @@ func postJSON(t *testing.T, endpoint string, body map[string]any) (int, map[stri
 		}
 	}
 	return resp.StatusCode, out
+}
+
+func postRawJSONWithHeaders(t *testing.T, endpoint string, rawBody string, headers map[string]string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(rawBody))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("post raw request: %v", err)
+	}
+	defer resp.Body.Close()
+	payload, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(payload)
 }
 
 func startTCPEchoServer(t *testing.T) (string, func()) {

@@ -35,6 +35,19 @@ func TestValidateProtocolAutoAllowed(t *testing.T) {
 	}
 }
 
+func TestDefaultGatewayBodyLimits(t *testing.T) {
+	cfg := Default()
+	if got := cfg.Channels.LHTTP.MaxBodyBytes; got != 8<<20 {
+		t.Fatalf("expected default l_http max_body_bytes=8MiB, got %d", got)
+	}
+	if got := cfg.Channels.SingleEntry.MaxBodyBytes; got != 8<<20 {
+		t.Fatalf("expected default single_entry max_body_bytes=8MiB, got %d", got)
+	}
+	if got := cfg.Channels.CHTTPS.MaxBodyBytes; got != 2<<20 {
+		t.Fatalf("expected default c_https max_body_bytes=2MiB, got %d", got)
+	}
+}
+
 func TestDefaultChannelFlags(t *testing.T) {
 	cfg := Default()
 	if !cfg.ChannelEnabled("L-IPC") {
@@ -204,6 +217,54 @@ func TestEnterpriseBYOCAValidationRejectsLocalPrivateKeyPersistence(t *testing.T
 		t.Fatalf("expected byoca local private key setting to fail validation")
 	}
 	if !strings.Contains(err.Error(), "allow_local_private_keys") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestSingleEntryValidationRequiresLHTTPEnabled(t *testing.T) {
+	cfg := Default()
+	cfg.Channels.SingleEntry.Enabled = true
+	cfg.Channels.SingleEntry.ProtocolRoutes["openai_compatible"] = "https://example.com"
+	cfg.Channels.LHTTP.Enabled = false
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected single_entry without l_http to fail")
+	}
+	if !strings.Contains(err.Error(), "channels.l_http.enabled") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestSingleEntryValidationRejectsInvalidRouteAndAliasConflict(t *testing.T) {
+	cfg := Default()
+	cfg.Channels.LHTTP.Enabled = true
+	cfg.Channels.SingleEntry.Enabled = true
+	cfg.Channels.SingleEntry.MaxBodyBytes = 1
+	cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{
+		"openai_compatible": "://bad-url",
+	}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected invalid single_entry route url to fail")
+	}
+	if !strings.Contains(err.Error(), "protocol_routes.openai_compatible") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	cfg = Default()
+	cfg.Channels.LHTTP.Enabled = true
+	cfg.Channels.SingleEntry.Enabled = true
+	cfg.Channels.SingleEntry.MaxBodyBytes = 1
+	cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{
+		"openai_compatible": "https://openai.example.com",
+	}
+	cfg.Channels.SingleEntry.ProviderAliases = map[string]string{"foo": "openai"}
+	cfg.Channels.SingleEntry.ModelAliases = map[string]string{"foo": "claude"}
+	err = cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected alias conflict to fail")
+	}
+	if !strings.Contains(err.Error(), "maps to multiple providers") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

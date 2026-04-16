@@ -179,10 +179,16 @@ func (e *Engine) UpdateRates(r pricing.Rates) {
 }
 
 func (e *Engine) Observe(call *model.ToolCall) Result {
+	return e.ObserveAt(call, time.Now())
+}
+
+func (e *Engine) ObserveAt(call *model.ToolCall, now time.Time) Result {
 	if call == nil {
 		return Result{}
 	}
-	now := time.Now()
+	if now.IsZero() {
+		now = time.Now()
+	}
 	sessionID := strings.TrimSpace(call.SessionID)
 	if sessionID == "" {
 		sessionID = "default"
@@ -550,6 +556,10 @@ func (e *Engine) observeAPIKeyLocked(
 	if strings.TrimSpace(sessionID) != "" {
 		item.sessions[sessionID] = struct{}{}
 	}
+}
+
+func ExtractUsage(paramsRaw, argsRaw json.RawMessage) (int64, int64, string, bool) {
+	return extractUsage(paramsRaw, argsRaw)
 }
 
 func extractUsage(paramsRaw, argsRaw json.RawMessage) (int64, int64, string, bool) {

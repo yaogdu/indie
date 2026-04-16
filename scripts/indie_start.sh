@@ -467,12 +467,21 @@ cmd+=(-- "${CHILD_CMD[@]}")
 
 echo "Starting indie..."
 echo "Command: ${cmd[*]}"
-log_lines_before="$(wc -l <"$LOG_FILE" 2>/dev/null || echo 0)"
+if [[ -f "$LOG_FILE" ]]; then
+  log_lines_before="$(wc -l <"$LOG_FILE" 2>/dev/null || echo 0)"
+else
+  log_lines_before=0
+fi
 if ! start_stdin_keeper "$STDIN_PIPE_FILE" "$STDIN_KEEPER_PID_FILE"; then
   exit 1
 fi
 (
   cd "$ROOT_DIR"
+  INDIE_PID_FILE="$PID_FILE" \
+  INDIE_LOG_FILE="$LOG_FILE" \
+  INDIE_TOKEN_FILE="$TOKEN_FILE" \
+  INDIE_STDIN_PIPE_FILE="$STDIN_PIPE_FILE" \
+  INDIE_STDIN_KEEPER_PID_FILE="$STDIN_KEEPER_PID_FILE" \
   nohup "${cmd[@]}" <"$STDIN_PIPE_FILE" >>"$LOG_FILE" 2>&1 &
   echo "$!" >"$PID_FILE"
 )

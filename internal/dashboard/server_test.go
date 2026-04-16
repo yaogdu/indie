@@ -14,6 +14,7 @@ import (
 	"indie/internal/approval"
 	"indie/internal/cost"
 	"indie/internal/model"
+	"indie/internal/semantic"
 )
 
 func TestWithAuthRejectsQueryTokenOnAPI(t *testing.T) {
@@ -92,6 +93,27 @@ func TestHandleAuthLoginRejectsBadToken(t *testing.T) {
 	s.handleAuthLogin(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+}
+
+func TestIndexHTMLContainsTrafficHotspotHelpers(t *testing.T) {
+	if !strings.Contains(indexHTML, "function inferAuditProvider(item)") {
+		t.Fatalf("expected index HTML to define inferAuditProvider for traffic hotspots")
+	}
+	if !strings.Contains(indexHTML, "function inferAuditProtocol(item)") {
+		t.Fatalf("expected index HTML to define inferAuditProtocol for traffic hotspots")
+	}
+	if !strings.Contains(indexHTML, "function renderTrafficHotspots(filtered)") {
+		t.Fatalf("expected index HTML to define renderTrafficHotspots")
+	}
+	if !strings.Contains(indexHTML, "function summarizeCountMap(map, limit)") {
+		t.Fatalf("expected index HTML to define summarizeCountMap for model rollups")
+	}
+	if !strings.Contains(indexHTML, "Active Models") {
+		t.Fatalf("expected index HTML to render Active Models hotspot")
+	}
+	if strings.Count(indexHTML, "<th>Models</th>") < 2 {
+		t.Fatalf("expected index HTML to render Models columns for API key and repo cost tables")
 	}
 }
 
@@ -589,5 +611,56 @@ func TestPaginateTrafficEventsHighVolumeStability(t *testing.T) {
 	}
 	if page1[0].RequestID == page2[0].RequestID {
 		t.Fatalf("expected different page slices, got duplicate request %s", page1[0].RequestID)
+	}
+}
+
+func TestHandleSemanticAlertsIncludesBlockedItems(t *testing.T) {
+	eng := semantic.NewEngine(semantic.Options{
+		Config:      semantic.Config{Enabled: true, WindowSeconds: 300, RiskThreshold: 10, RiskyBurst: 4},
+		QueueSize:   8,
+		Workers:     1,
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 10,
+	})
+	defer eng.Close()
+	eng.BlockSession("sem-dashboard", "drift detected", "req-1", "shell_exec", 11)
+
+	s := &Server{semantic: eng}
+	req := httptest.NewRequest(http.MethodGet, "/api/semantic/alerts", nil)
+	rr := httptest.NewRecorder()
+	s.handleSemanticAlerts(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	blocked, ok := body["blocked_items"].([]any)
+	if !ok || len(blocked) != 1 {
+		t.Fatalf("expected one blocked item, got %#v", body["blocked_items"])
+	}
+}
+
+func TestHandleSemanticUnblock(t *testing.T) {
+	eng := semantic.NewEngine(semantic.Options{
+		Config:      semantic.Config{Enabled: true, WindowSeconds: 300, RiskThreshold: 10, RiskyBurst: 4},
+		QueueSize:   8,
+		Workers:     1,
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 10,
+	})
+	defer eng.Close()
+	eng.BlockSession("sem-dashboard", "drift detected", "req-1", "shell_exec", 11)
+
+	s := &Server{semantic: eng}
+	req := httptest.NewRequest(http.MethodPost, "/api/semantic/unblock", bytes.NewBufferString(`{"session_id":"sem-dashboard"}`))
+	rr := httptest.NewRecorder()
+	s.handleSemanticUnblock(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if blocked, _ := eng.IsBlocked("sem-dashboard"); blocked {
+		t.Fatalf("expected blocked session to be cleared")
 	}
 }

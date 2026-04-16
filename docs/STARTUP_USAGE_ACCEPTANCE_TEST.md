@@ -109,6 +109,14 @@ http://127.0.0.1:17800/
 在登录页输入 token 进入控制台。
 
 可选：点击顶部 `Restart Service` 按钮可在 Dashboard 内触发服务重启，无需回终端手动重启。
+
+当前版本的重启模型是平滑接管：
+
+- 新 worker 会先绑定 Dashboard 与各 gateway listener
+- 新 worker `ready` 之后，旧 worker 才进入 `draining`
+- 当前通过 `indie` 转发的 Codex / OpenAI-compatible / Claude Code 会话不会因为重启立刻断开
+- 若 `console.auto_generate_token=true`，Dashboard 发起的重启会继承当前 token，不会强制重新登录
+
 注意：该按钮只重启“当前实例”，不会自动清理同 config 的其他残留实例。
 
 ## 步骤 3：完成一次基础使用验证
@@ -137,6 +145,33 @@ curl -H "Authorization: Bearer <ACCESS_TOKEN>" http://127.0.0.1:17800/api/system
 
 - `applied_runtime_fields`（热生效字段）
 - `restart_required_fields`（需要重启字段）
+
+## 步骤 3.0：验证平滑重启接管
+
+在 Dashboard 顶部点击 `Restart Service`，或者直接调用：
+
+```bash
+curl -X POST   -H "Authorization: Bearer <ACCESS_TOKEN>"   -H "Content-Type: application/json"   -d '{"reason":"acceptance_restart"}'   http://127.0.0.1:17800/api/restart
+```
+
+期望行为：
+
+- API 返回 `{"ok":true,"message":"restart scheduled"...}`
+- 页面短暂刷新后仍能进入 Dashboard，不需要重新读取 token
+- `Operations -> Process & Reload` 中可以看到：
+  - `worker_pid` 已切换为新 pid
+  - `handoff_status` 显示为 `replacement active`
+  - `previous_worker_pid` 显示旧 pid
+  - `replacement_worker_pid` 显示当前新 pid
+  - `Recent handoffs` 出现本次接管记录
+- `curl -H "Authorization: Bearer <ACCESS_TOKEN>" http://127.0.0.1:17800/readyz` 在重启前后都返回 `{"ok":true}`
+- 若重启前已有真实流量，`Cost Analytics` 中对应的 `session_id / api_key / repo` 聚合在重启后仍可见，不会因为 worker 切换直接清空
+
+若重启失败：
+
+- 旧 worker 会继续留在原地服务
+- `Process & Reload` 中会显示 `handoff_status=restart failed`
+- `handoff_error` 会带出失败原因（例如端口绑定失败）
 
 ## 步骤 3.1：验证三通道（L-IPC / L-HTTP / C-HTTPS）可开关与可视
 
@@ -293,6 +328,7 @@ bash ./scripts/check_all_scenarios.sh --with-slm --continue-on-fail --keep-logs
 - 触发不同通道请求后，`channel` 字段可区分 `L-IPC`、`L-HTTP`、`C-HTTPS`。
 - 若使用自定义 LLM URL，仍应在 `Audit Timeline` / `Operations` 列表看到正确 `provider`（来自 header/key/model 协同识别）。
 - 在 `Cost Analytics` 页验证支持按 `session_id`、`repo`、时间窗口筛选，并可看到 `By Session ID / By Repo` 统计表。
+- 若是升级前遗留的旧 audit 数据，部分历史 session 可能无法回放到 `Cost Analytics`，原因是旧行没有持久化 `model/input_tokens/output_tokens`。新产生的数据会随重启保留。
 
 如需排查 CONNECT 原始可观测字段，可直接看日志事件 `c_https_connect_received`：
 

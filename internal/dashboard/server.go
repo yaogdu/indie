@@ -22,6 +22,7 @@ import (
 	"indie/internal/cost"
 	"indie/internal/metrics"
 	"indie/internal/model"
+	"indie/internal/netutil"
 	"indie/internal/semantic"
 	"indie/internal/ulog"
 )
@@ -32,6 +33,9 @@ var ErrBadSettingsRequest = errors.New("bad settings request")
 
 type Server struct {
 	addr string
+
+	srvMu  sync.Mutex
+	server *http.Server
 
 	tokenMu     sync.RWMutex
 	accessToken string
@@ -109,7 +113,7 @@ func NewServer(
 	}
 }
 
-func (s *Server) Start(ctx context.Context) error {
+func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/livez", s.handleLive)
 	mux.HandleFunc("/readyz", s.handleReady)
@@ -129,25 +133,36 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/approvals/resolve", s.withAuth(s.handleApprovalResolve))
 	mux.HandleFunc("/api/cost", s.withAuth(s.handleCost))
 	mux.HandleFunc("/api/semantic/alerts", s.withAuth(s.handleSemanticAlerts))
+	mux.HandleFunc("/api/semantic/unblock", s.withAuth(s.handleSemanticUnblock))
 	mux.HandleFunc("/api/settings", s.withAuth(s.handleSettings))
 	mux.HandleFunc("/api/restart", s.withAuth(s.handleRestart))
 	mux.HandleFunc("/api/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("/api/token/rotate", s.withAuth(s.handleTokenRotate))
 	mux.HandleFunc("/", s.handleIndex)
+	return mux
+}
 
-	server := &http.Server{
-		Addr:              s.addr,
-		Handler:           s.withRequestLog(mux),
-		ReadHeaderTimeout: 2 * time.Second,
-	}
-	ln, err := net.Listen("tcp", s.addr)
+func (s *Server) Start(ctx context.Context) error {
+	ln, err := netutil.ListenTCP(s.addr)
 	if err != nil {
 		return err
 	}
+	return s.Serve(ctx, ln)
+}
+
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	server := &http.Server{
+		Addr:              s.addr,
+		Handler:           s.withRequestLog(s.buildMux()),
+		ReadHeaderTimeout: 2 * time.Second,
+	}
+	s.srvMu.Lock()
+	s.server = server
+	s.srvMu.Unlock()
 
 	go func() {
 		<-ctx.Done()
-		_ = server.Shutdown(context.Background())
+		_ = s.Shutdown(context.Background())
 	}()
 	s.tokenMu.RLock()
 	hook := s.startHook
@@ -156,11 +171,22 @@ func (s *Server) Start(ctx context.Context) error {
 		hook()
 	}
 
-	err = server.Serve(ln)
+	err := server.Serve(ln)
 	if err == http.ErrServerClosed {
 		return nil
 	}
 	return err
+}
+
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.srvMu.Lock()
+	server := s.server
+	s.server = nil
+	s.srvMu.Unlock()
+	if server == nil {
+		return nil
+	}
+	return server.Shutdown(ctx)
 }
 
 func (s *Server) withRequestLog(next http.Handler) http.Handler {
@@ -367,13 +393,15 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	semanticPayload := map[string]any{
-		"snapshot": map[string]any{"enabled": false},
-		"items":    []any{},
+		"snapshot":      map[string]any{"enabled": false},
+		"items":         []any{},
+		"blocked_items": []any{},
 	}
 	if s.semantic != nil {
 		semanticPayload = map[string]any{
-			"snapshot": s.semantic.Snapshot(),
-			"items":    s.semantic.ListAlerts(semanticLimit),
+			"snapshot":      s.semantic.Snapshot(),
+			"items":         s.semantic.ListAlerts(semanticLimit),
+			"blocked_items": s.semantic.ListBlocked(semanticLimit),
 		}
 	}
 
@@ -693,6 +721,7 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 	channel := strings.ToUpper(strings.TrimSpace(values.Get("channel")))
 	protocol := strings.ToLower(strings.TrimSpace(values.Get("protocol")))
 	provider := strings.ToLower(strings.TrimSpace(values.Get("provider")))
+	modelFilter := strings.ToLower(strings.TrimSpace(values.Get("model")))
 	repo := strings.ToLower(strings.TrimSpace(values.Get("repo")))
 	sessionNeedle := strings.ToLower(strings.TrimSpace(values.Get("session")))
 	requestNeedle := strings.ToLower(strings.TrimSpace(values.Get("request_id")))
@@ -749,6 +778,10 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 				continue
 			}
 		}
+		itemModel := strings.ToLower(strings.TrimSpace(auditModelFromEvent(item)))
+		if modelFilter != "" && modelFilter != "all" && itemModel != modelFilter {
+			continue
+		}
 		itemRepo := strings.ToLower(strings.TrimSpace(auditRepoFromEvent(item)))
 		if repo != "" && repo != "all" && itemRepo != repo {
 			continue
@@ -783,6 +816,7 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 				itemRepo,
 				strings.ToLower(item.Protocol),
 				strings.ToLower(item.Provider),
+				itemModel,
 				strings.ToLower(item.APIKey),
 			}
 			hit := false
@@ -802,17 +836,7 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 }
 
 func filterTimelineAuditEvents(items []model.AuditEvent) []model.AuditEvent {
-	if len(items) == 0 {
-		return items
-	}
-	out := make([]model.AuditEvent, 0, len(items))
-	for _, item := range items {
-		if strings.EqualFold(strings.TrimSpace(string(item.Decision)), string(model.Allow)) {
-			continue
-		}
-		out = append(out, item)
-	}
-	return out
+	return items
 }
 
 func filterTrafficAuditEvents(items []model.AuditEvent) []model.AuditEvent {
@@ -891,6 +915,12 @@ func enrichAuditEventsWithCost(items []model.AuditEvent, snap cost.Snapshot) []m
 			if out[i].APIKey == "" {
 				out[i].APIKey = strings.TrimSpace(session.APIKey)
 			}
+			if strings.TrimSpace(auditModelFromEvent(out[i])) == "" && strings.TrimSpace(session.Model) != "" {
+				if out[i].Identity == nil {
+					out[i].Identity = make(map[string]string, 1)
+				}
+				out[i].Identity["model"] = strings.TrimSpace(session.Model)
+			}
 		}
 		out[i].Protocol = inferAuditProtocol(out[i])
 		if strings.TrimSpace(out[i].Provider) == "" {
@@ -928,6 +958,11 @@ func inferAuditProtocol(item model.AuditEvent) string {
 	if protocol != "" && protocol != "other" {
 		return protocol
 	}
+	if item.Identity != nil {
+		if inferred := strings.ToLower(strings.TrimSpace(item.Identity["protocol"])); inferred != "" && inferred != "other" {
+			return inferred
+		}
+	}
 	provider := strings.ToLower(strings.TrimSpace(item.Provider))
 	if provider == "" {
 		provider = inferProviderFromAPIKey(item.APIKey)
@@ -963,6 +998,11 @@ func inferAuditProvider(item model.AuditEvent) string {
 	if provider != "" {
 		return provider
 	}
+	if item.Identity != nil {
+		if inferred := strings.ToLower(strings.TrimSpace(item.Identity["provider"])); inferred != "" {
+			return inferred
+		}
+	}
 	if keyProvider := inferProviderFromAPIKey(item.APIKey); keyProvider != "" {
 		return keyProvider
 	}
@@ -988,6 +1028,19 @@ func inferAuditProvider(item model.AuditEvent) string {
 	default:
 		return ""
 	}
+}
+
+func auditModelFromEvent(item model.AuditEvent) string {
+	if item.Identity != nil {
+		if modelName := strings.TrimSpace(item.Identity["model"]); modelName != "" {
+			return modelName
+		}
+	}
+	// Keep backward compatibility with potential future top-level fields.
+	if modelName := strings.TrimSpace(item.Action); strings.HasPrefix(strings.ToLower(modelName), "model:") {
+		return strings.TrimSpace(strings.TrimPrefix(modelName, "model:"))
+	}
+	return ""
 }
 
 func inferProviderFromAPIKey(raw string) string {
@@ -1228,8 +1281,9 @@ func (s *Server) handleApprovalResolve(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSemanticAlerts(w http.ResponseWriter, r *http.Request) {
 	if s.semantic == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"snapshot": map[string]any{"enabled": false},
-			"items":    []any{},
+			"snapshot":      map[string]any{"enabled": false},
+			"items":         []any{},
+			"blocked_items": []any{},
 		})
 		return
 	}
@@ -1240,8 +1294,38 @@ func (s *Server) handleSemanticAlerts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"snapshot": s.semantic.Snapshot(),
-		"items":    s.semantic.ListAlerts(limit),
+		"snapshot":      s.semantic.Snapshot(),
+		"items":         s.semantic.ListAlerts(limit),
+		"blocked_items": s.semantic.ListBlocked(limit),
+	})
+}
+
+func (s *Server) handleSemanticUnblock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	if s.semantic == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "semantic engine not available"})
+		return
+	}
+	var req struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid semantic unblock payload"})
+		return
+	}
+	req.SessionID = strings.TrimSpace(req.SessionID)
+	if req.SessionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "session_id is required"})
+		return
+	}
+	unblocked := s.semantic.UnblockSession(req.SessionID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"session_id": req.SessionID,
+		"unblocked":  unblocked,
 	})
 }
 
@@ -1352,6 +1436,9 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
 	tokenExpected := s.AccessToken()
 	queryToken := strings.TrimSpace(r.URL.Query().Get("token"))
 	if tokenExpected != "" && queryToken != "" {
@@ -1451,6 +1538,7 @@ func defaultUISchema() uiSchema {
 			"rotate_token":             "/api/token/rotate",
 			"export_audits":            "/api/audits/export?limit=50000",
 			"verify_chain":             "/api/audits/verify?limit=50000",
+			"semantic_unblock":         "/api/semantic/unblock",
 		},
 		Cards: []uiCard{
 			{ID: "qps", Label: "Tool Calls QPS", Path: "metrics.qps", Format: "number:2"},
@@ -1507,6 +1595,20 @@ func defaultUISchema() uiSchema {
 					{Key: "tool_name", Label: "Tool", Type: "text"},
 					{Key: "score", Label: "Score", Type: "text"},
 					{Key: "reason", Label: "Reason", Type: "reason_short"},
+				},
+			},
+			{
+				ID:       "semantic_blocked",
+				Title:    "Blocked Sessions",
+				ItemPath: "semantic.blocked_items",
+				Columns: []uiColumn{
+					{Key: "timestamp", Label: "Blocked At", Type: "text"},
+					{Key: "session_id", Label: "Session", Type: "text"},
+					{Key: "request_id", Label: "Request ID", Type: "text"},
+					{Key: "tool_name", Label: "Tool", Type: "text"},
+					{Key: "score", Label: "Score", Type: "text"},
+					{Key: "reason", Label: "Reason", Type: "reason_short"},
+					{Key: "_action", Label: "Action", Type: "semantic_unblock_actions"},
 				},
 			},
 			{
@@ -1672,6 +1774,9 @@ func intQuery(raw string, defaultValue, minValue, maxValue int) int {
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }

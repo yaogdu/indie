@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"indie/internal/config"
 )
 
 func TestTokenFingerprint(t *testing.T) {
@@ -43,5 +45,30 @@ func TestWriteGeneratedTokenFile(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected mode 0600, got %o", info.Mode().Perm())
+	}
+}
+
+func TestEnsureAccessTokenUsesFallback(t *testing.T) {
+	cfg := config.Config{}
+	cfg.Console.Listen = "127.0.0.1:17800"
+	cfg.Console.AutoGenerateToken = true
+	out, generated, err := ensureAccessToken(cfg, "keep-this-token")
+	if err != nil {
+		t.Fatalf("ensureAccessToken failed: %v", err)
+	}
+	if generated {
+		t.Fatalf("expected generated=false when fallback token is provided")
+	}
+	if out.Console.AccessToken != "keep-this-token" {
+		t.Fatalf("expected fallback token to be reused, got %q", out.Console.AccessToken)
+	}
+}
+
+func TestSensitivePatternRequiresSecretValue(t *testing.T) {
+	if sensitivePattern.MatchString(`{"api_key":"placeholder"}`) {
+		t.Fatalf("expected bare api_key field name to remain non-sensitive")
+	}
+	if !sensitivePattern.MatchString(`{"api_key":"sk-abcdefghijklmnopqrstuvwxyz1234"}`) {
+		t.Fatalf("expected real secret token to count as sensitive")
 	}
 }

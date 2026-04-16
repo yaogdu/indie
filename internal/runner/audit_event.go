@@ -1,10 +1,12 @@
 package runner
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
 	"indie/internal/config"
+	"indie/internal/cost"
 	"indie/internal/model"
 )
 
@@ -60,6 +62,37 @@ func auditProviderForCall(cfg config.Config, call *model.ToolCall) string {
 	}
 }
 
+func auditIdentityForCall(call *model.ToolCall) map[string]string {
+	if call == nil {
+		return nil
+	}
+	identity := make(map[string]string, len(call.Identity)+4)
+	for k, v := range call.Identity {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		identity[key] = strings.TrimSpace(v)
+	}
+	input, output, modelName, estimated := cost.ExtractUsage(call.Params, call.Arguments)
+	if modelName != "" && strings.TrimSpace(identity["model"]) == "" {
+		identity["model"] = strings.TrimSpace(modelName)
+	}
+	if input > 0 {
+		identity["input_tokens"] = strconv.FormatInt(input, 10)
+	}
+	if output > 0 {
+		identity["output_tokens"] = strconv.FormatInt(output, 10)
+	}
+	if estimated {
+		identity["usage_estimated"] = "true"
+	}
+	if len(identity) == 0 {
+		return nil
+	}
+	return identity
+}
+
 func auditEventFromCall(cfg config.Config, call *model.ToolCall, decision model.Decision, reason string, latency time.Duration) model.AuditEvent {
 	if call == nil {
 		return model.AuditEvent{
@@ -78,7 +111,7 @@ func auditEventFromCall(cfg config.Config, call *model.ToolCall, decision model.
 		Provider:  auditProviderForCall(cfg, call),
 		APIKey:    strings.TrimSpace(call.APIKey),
 		Subject:   call.Subject,
-		Identity:  call.Identity,
+		Identity:  auditIdentityForCall(call),
 		Method:    call.Method,
 		Action:    auditActionForCall(call),
 		ToolName:  call.ToolName,

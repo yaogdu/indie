@@ -13,6 +13,7 @@ var (
 	dangerousPathPattern = regexp.MustCompile(`(?i)(^/etc/|^/root/|^/var/lib/|(\.\./))`)
 	deleteWithoutWhere   = regexp.MustCompile(`(?i)\bdelete\s+from\b`)
 	hasWhere             = regexp.MustCompile(`(?i)\bwhere\b`)
+	secretTokenPattern   = regexp.MustCompile(`(?i)\b(sk-[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
 )
 
 type staticResult struct {
@@ -36,6 +37,7 @@ func analyzeStaticRules(call *model.ToolCall, sctx *model.SessionContext) static
 	}
 
 	payload := strings.ToLower(string(call.Params) + " " + string(call.Arguments))
+	payload = secretTokenPattern.ReplaceAllString(payload, "[redacted]")
 	if payloadPattern.MatchString(payload) {
 		res.Suspicious = true
 		res.Score += 5
@@ -108,7 +110,7 @@ func analyzeStaticRules(call *model.ToolCall, sctx *model.SessionContext) static
 			res.Score += 1
 			res.Reasons = append(res.Reasons, "tool spread anomaly")
 		}
-		if sctx.SensitiveHitCount > 3 {
+		if sctx.SensitiveHitCount > 3 && (res.RiskyTool || res.Suspicious) {
 			res.Score += 2
 			res.Reasons = append(res.Reasons, "sensitive hit accumulation")
 		}

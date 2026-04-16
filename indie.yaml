@@ -19,7 +19,7 @@ channels:
         enabled: true
         listen: 127.0.0.1:17780
         fail_strategy: fail_closed
-        max_body_bytes: 2097152
+        max_body_bytes: 8388608
         mitm_enabled: false
         upstream_insecure_skip_verify: false
         allowlist: []
@@ -43,6 +43,22 @@ channels:
         ca_cert_path: ./certs/indie_ca.crt
         ca_key_path: ./certs/indie_ca.key
         leaf_ttl_seconds: 600
+    single_entry:
+        enabled: true
+        max_body_bytes: 8388608
+        protocol_routes:
+            openai_compatible: https://cc.aihezu.dev/openai
+            claude_code: https://api.anthropic.com
+            default: https://cc.aihezu.dev/openai
+        provider_aliases:
+            openai: openai
+            codex: openai
+            claude: claude
+            anthropic: claude
+        model_aliases:
+            gpt-5.3-codex: openai
+            gpt-5.4-codex: openai
+            claude-4.6: claude
 audit:
     sqlite_path: ./audit.db
     retention_days: 30

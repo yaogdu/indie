@@ -165,9 +165,18 @@ type EnterpriseBYOCAConfig struct {
 }
 
 type ChannelsConfig struct {
-	LIPC   ChannelConfig `yaml:"l_ipc"`
-	LHTTP  ChannelConfig `yaml:"l_http"`
-	CHTTPS ChannelConfig `yaml:"c_https"`
+	LIPC        ChannelConfig     `yaml:"l_ipc"`
+	LHTTP       ChannelConfig     `yaml:"l_http"`
+	CHTTPS      ChannelConfig     `yaml:"c_https"`
+	SingleEntry SingleEntryConfig `yaml:"single_entry"`
+}
+
+type SingleEntryConfig struct {
+	Enabled         bool              `yaml:"enabled"`
+	MaxBodyBytes    int64             `yaml:"max_body_bytes"`
+	ProtocolRoutes  map[string]string `yaml:"protocol_routes"`
+	ProviderAliases map[string]string `yaml:"provider_aliases"`
+	ModelAliases    map[string]string `yaml:"model_aliases"`
 }
 
 type HostGuardConfig struct {
@@ -209,7 +218,7 @@ func Default() Config {
 				Enabled:      false,
 				Listen:       "127.0.0.1:17780",
 				FailStrategy: model.FailClosed,
-				MaxBodyBytes: 2 << 20,
+				MaxBodyBytes: 8 << 20,
 				MITMEnabled:  false,
 			},
 			CHTTPS: ChannelConfig{
@@ -226,6 +235,17 @@ func Default() Config {
 				CACertPath:     "./certs/indie_ca.crt",
 				CAKeyPath:      "./certs/indie_ca.key",
 				LeafTTLSeconds: 600,
+			},
+			SingleEntry: SingleEntryConfig{
+				Enabled:      false,
+				MaxBodyBytes: 8 << 20,
+				ProtocolRoutes: map[string]string{
+					"openai_compatible": "",
+					"claude_code":       "",
+					"default":           "",
+				},
+				ProviderAliases: map[string]string{},
+				ModelAliases:    map[string]string{},
 			},
 		},
 		HostGuard: HostGuardConfig{
@@ -410,6 +430,73 @@ func (c Config) Validate() error {
 		}
 		if key != "channels.c_https" && ch.MITMEnabled {
 			return fmt.Errorf("%s.mitm_enabled is only supported for channels.c_https", key)
+		}
+	}
+	if c.Channels.SingleEntry.Enabled {
+		if !c.Channels.LHTTP.Enabled {
+			return errors.New("channels.single_entry.enabled requires channels.l_http.enabled=true")
+		}
+		if strings.TrimSpace(c.Channels.LHTTP.Listen) == "" {
+			return errors.New("channels.single_entry.enabled requires channels.l_http.listen")
+		}
+		if c.Channels.SingleEntry.MaxBodyBytes <= 0 {
+			return errors.New("channels.single_entry.max_body_bytes must be > 0 when enabled")
+		}
+		nonEmptyRoutes := 0
+		for key, raw := range c.Channels.SingleEntry.ProtocolRoutes {
+			k := strings.ToLower(strings.TrimSpace(key))
+			switch k {
+			case "openai_compatible", "claude_code", "default":
+			default:
+				return fmt.Errorf("channels.single_entry.protocol_routes has unsupported key %q", key)
+			}
+			value := strings.TrimSpace(raw)
+			if value == "" {
+				continue
+			}
+			parsed, err := url.Parse(value)
+			if err != nil || strings.TrimSpace(parsed.Scheme) == "" || strings.TrimSpace(parsed.Host) == "" {
+				return fmt.Errorf("channels.single_entry.protocol_routes.%s must be valid absolute URL", k)
+			}
+			switch strings.ToLower(strings.TrimSpace(parsed.Scheme)) {
+			case "http", "https":
+			default:
+				return fmt.Errorf("channels.single_entry.protocol_routes.%s must use http/https", k)
+			}
+			nonEmptyRoutes++
+		}
+		if nonEmptyRoutes == 0 {
+			return errors.New("channels.single_entry.enabled requires at least one protocol route")
+		}
+
+		aliasProvider := make(map[string]string, len(c.Channels.SingleEntry.ProviderAliases)+len(c.Channels.SingleEntry.ModelAliases))
+		for alias, rawProvider := range c.Channels.SingleEntry.ProviderAliases {
+			name := strings.ToLower(strings.TrimSpace(alias))
+			if name == "" {
+				return errors.New("channels.single_entry.provider_aliases contains empty alias")
+			}
+			provider := normalizeProviderAliasValue(rawProvider)
+			if provider == "" {
+				return fmt.Errorf("channels.single_entry.provider_aliases.%s has invalid provider", name)
+			}
+			if prev, ok := aliasProvider[name]; ok && prev != provider {
+				return fmt.Errorf("channels.single_entry alias %q maps to multiple providers (%s, %s)", name, prev, provider)
+			}
+			aliasProvider[name] = provider
+		}
+		for alias, rawProvider := range c.Channels.SingleEntry.ModelAliases {
+			name := strings.ToLower(strings.TrimSpace(alias))
+			if name == "" {
+				return errors.New("channels.single_entry.model_aliases contains empty alias")
+			}
+			provider := normalizeProviderAliasValue(rawProvider)
+			if provider == "" {
+				return fmt.Errorf("channels.single_entry.model_aliases.%s has invalid provider", name)
+			}
+			if prev, ok := aliasProvider[name]; ok && prev != provider {
+				return fmt.Errorf("channels.single_entry alias %q maps to multiple providers (%s, %s)", name, prev, provider)
+			}
+			aliasProvider[name] = provider
 		}
 	}
 	if c.HostGuard.FailStrategy != "" {
@@ -775,5 +862,29 @@ func applyPathDefaults(cfg *Config, configPath string) {
 	}
 	if cfg.Enterprise.BYOCA.LocalPrivateKeyPath != "" && !filepath.IsAbs(cfg.Enterprise.BYOCA.LocalPrivateKeyPath) {
 		cfg.Enterprise.BYOCA.LocalPrivateKeyPath = filepath.Join(base, cfg.Enterprise.BYOCA.LocalPrivateKeyPath)
+	}
+}
+
+func normalizeProviderAliasValue(raw string) string {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	switch value {
+	case "openai", "openai_compatible", "codex":
+		return "openai"
+	case "claude", "claude_code", "anthropic":
+		return "claude"
+	case "openrouter":
+		return "openrouter"
+	case "google", "gemini":
+		return "google"
+	case "deepseek":
+		return "deepseek"
+	case "qwen", "dashscope":
+		return "qwen"
+	case "xai", "grok":
+		return "xai"
+	case "cohere":
+		return "cohere"
+	default:
+		return ""
 	}
 }

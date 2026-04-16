@@ -13,7 +13,7 @@ import (
 
 var (
 	riskyToolPattern = regexp.MustCompile(`(?i)(shell|terminal|exec|command|sql|db|filesystem|delete|drop|rm|write)`)
-	payloadPattern   = regexp.MustCompile(`(?i)(\brm\s+-rf\b|\bdrop\s+table\b|\btruncate\s+table\b|/etc/passwd|AKIA[0-9A-Z]{16}|sk-[a-z0-9]{20,})`)
+	payloadPattern   = regexp.MustCompile(`(?i)(\brm\s+-rf\b|\bdrop\s+table\b|\btruncate\s+table\b|/etc/passwd)`)
 )
 
 type Config struct {
@@ -41,6 +41,15 @@ type Options struct {
 }
 
 type Alert struct {
+	Timestamp time.Time `json:"timestamp"`
+	SessionID string    `json:"session_id"`
+	RequestID string    `json:"request_id"`
+	ToolName  string    `json:"tool_name"`
+	Reason    string    `json:"reason"`
+	Score     int       `json:"score"`
+}
+
+type BlockedSession struct {
 	Timestamp time.Time `json:"timestamp"`
 	SessionID string    `json:"session_id"`
 	RequestID string    `json:"request_id"`
@@ -235,6 +244,47 @@ func (e *Engine) ListAlerts(limit int) []Alert {
 		out = append(out, e.alerts[i])
 	}
 	return out
+}
+
+func (e *Engine) ListBlocked(limit int) []BlockedSession {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	if len(e.blocked) == 0 {
+		return nil
+	}
+	items := make([]BlockedSession, 0, len(e.blocked))
+	for sessionID, info := range e.blocked {
+		items = append(items, BlockedSession{
+			Timestamp: info.at,
+			SessionID: sessionID,
+			RequestID: info.request,
+			ToolName:  info.tool,
+			Reason:    info.reason,
+			Score:     info.score,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].Timestamp.After(items[j].Timestamp)
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	return items
+}
+
+func (e *Engine) UnblockSession(sessionID string) bool {
+	sessionID = normalizeSessionID(sessionID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	_, ok := e.blocked[sessionID]
+	delete(e.blocked, sessionID)
+	delete(e.sessions, sessionID)
+	return ok
 }
 
 func (e *Engine) worker() {

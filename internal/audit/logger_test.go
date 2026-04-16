@@ -179,6 +179,48 @@ func TestAuditRoundTripIncludesChannelAndMaskFields(t *testing.T) {
 	}
 }
 
+func TestListRecentHonorsLargeLimit(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "audit.db")
+
+	l, err := NewLogger(dbPath, 64, 1, 1)
+	if err != nil {
+		t.Fatalf("new logger: %v", err)
+	}
+	defer func() { _ = l.Close(context.Background()) }()
+
+	for i := 0; i < 620; i++ {
+		if _, err := l.db.Exec(`
+INSERT INTO audit_events (ts_unix, request_id, session_id, method, tool_name, decision, reason, latency_ms, channel, direction, repo)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			time.Now().Unix()+int64(i),
+			fmt.Sprintf("req-%03d", i),
+			"s1",
+			"single_entry/openai_compatible",
+			"single_entry_proxy",
+			string(model.Allow),
+			"SEC-ALLOW-000",
+			0,
+			string(model.ChannelLHTTP),
+			string(model.DirectionRequest),
+			fmt.Sprintf("/repo/%03d", i),
+		); err != nil {
+			t.Fatalf("insert audit event %d: %v", i, err)
+		}
+	}
+
+	items, err := l.ListRecent(5000)
+	if err != nil {
+		t.Fatalf("list recent: %v", err)
+	}
+	if len(items) != 620 {
+		t.Fatalf("expected 620 audit items, got %d", len(items))
+	}
+	if items[0].RequestID != "req-000" || items[len(items)-1].RequestID != "req-619" {
+		t.Fatalf("unexpected ordering: first=%q last=%q", items[0].RequestID, items[len(items)-1].RequestID)
+	}
+}
+
 func TestSymbolMapPruningByRetentionAndCap(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "audit.db")

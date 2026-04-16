@@ -83,3 +83,47 @@ func mustJSON(v any) json.RawMessage {
 	}
 	return raw
 }
+
+func TestAnalyzeStaticRulesDoesNotEscalateBenignSensitiveHistory(t *testing.T) {
+	res := analyzeStaticRules(&model.ToolCall{
+		ToolName:  "single_entry_proxy",
+		Arguments: mustJSON(map[string]any{"body": `{"api_key":"sk-abcdefghijklmnopqrstuvwxyz1234"}`}),
+		Params:    mustJSON(map[string]any{"body": `{"api_key":"sk-abcdefghijklmnopqrstuvwxyz1234"}`}),
+	}, &model.SessionContext{SensitiveHitCount: 5})
+	if res.Score != 0 {
+		t.Fatalf("expected benign traffic to stay score 0, got %d (%v)", res.Score, res.Reasons)
+	}
+}
+
+func TestAnalyzeStaticRulesAppliesSensitiveHitAccumulationOnlyWithRisk(t *testing.T) {
+	res := analyzeStaticRules(&model.ToolCall{
+		ToolName:  "shell_exec",
+		Arguments: mustJSON(map[string]any{"cmd": "echo ok"}),
+		Params:    mustJSON(map[string]any{"arguments": map[string]any{"cmd": "echo ok"}}),
+	}, &model.SessionContext{SensitiveHitCount: 5})
+	if res.Score != 4 {
+		t.Fatalf("expected risky tool plus sensitive accumulation to score 4, got %d (%v)", res.Score, res.Reasons)
+	}
+}
+
+func TestUnblockSessionClearsBlockedState(t *testing.T) {
+	e := NewEngine(Options{
+		Config:      Config{Enabled: true, WindowSeconds: 300, RiskThreshold: 5, RiskyBurst: 2},
+		QueueSize:   8,
+		Workers:     1,
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 10,
+	})
+	defer e.Close()
+
+	e.BlockSession("sem-unblock", "manual test block", "req-1", "shell_exec", 9)
+	if blocked, _ := e.IsBlocked("sem-unblock"); !blocked {
+		t.Fatalf("expected session to be blocked")
+	}
+	if !e.UnblockSession("sem-unblock") {
+		t.Fatalf("expected unblock to report success")
+	}
+	if blocked, _ := e.IsBlocked("sem-unblock"); blocked {
+		t.Fatalf("expected session to be unblocked")
+	}
+}

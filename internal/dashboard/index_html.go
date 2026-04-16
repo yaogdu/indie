@@ -368,6 +368,53 @@ const indexHTML = `<!doctype html>
       word-break: break-all;
     }
 
+    .traffic-hot-card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: linear-gradient(180deg, #ffffff 0%, #f7fbff 100%);
+      padding: 12px;
+      box-shadow: 0 8px 24px rgba(16, 35, 56, 0.05);
+      min-height: 148px;
+    }
+
+    .traffic-hot-card h4 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      color: #1e3b59;
+    }
+
+    .traffic-hot-card .hint {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .traffic-hot-card .ops-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 8px;
+      align-items: baseline;
+      padding: 7px 0;
+      border-top: 1px dashed #d7e3ec;
+    }
+
+    .traffic-hot-card .ops-row:first-of-type {
+      border-top: 0;
+      padding-top: 0;
+    }
+
+    .traffic-hot-card .ops-row .k {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #294765;
+    }
+
+    .traffic-hot-card .ops-row .v {
+      white-space: nowrap;
+      text-align: right;
+    }
+
     .table-section .table-title {
       margin: 0;
       padding: 10px 12px;
@@ -452,6 +499,94 @@ const indexHTML = `<!doctype html>
       border-color: #e4b1bb;
       background: #fff2f5;
       color: #a11f2d;
+    }
+
+    .btn-small.warn {
+      border-color: #e3c39a;
+      background: #fff6ea;
+      color: #a25d08;
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 20, 32, 0.45);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 1000;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-card {
+      width: min(980px, 92vw);
+      max-height: 86vh;
+      overflow: auto;
+      background: #fff;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: var(--shadow);
+      padding: 16px;
+      display: grid;
+      gap: 14px;
+    }
+
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .modal-head h3 {
+      margin: 0;
+      font-size: 16px;
+      color: #16304c;
+    }
+
+    .detail-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+
+    .detail-item {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #f9fcff;
+      padding: 10px;
+      display: grid;
+      gap: 6px;
+    }
+
+    .detail-item .k {
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+
+    .detail-item .v {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #16263e;
+      word-break: break-word;
+    }
+
+    .detail-pre {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #f8fbfd;
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
 
     .traffic-toolbar,
@@ -737,6 +872,7 @@ const indexHTML = `<!doctype html>
       trafficChannel: 'ALL',
       trafficProtocol: 'ALL',
       trafficProvider: 'ALL',
+      trafficModel: 'ALL',
       trafficRepo: 'ALL',
       trafficSession: '',
       trafficAPIKey: '',
@@ -746,7 +882,7 @@ const indexHTML = `<!doctype html>
       trafficPage: 1,
       trafficPageSize: 100,
       costWindow: '24h',
-      costSessionID: '',
+      costAPIKey: '',
       costRepo: '',
       auditItems: [],
       auditWindow: '24h',
@@ -786,6 +922,11 @@ const indexHTML = `<!doctype html>
       return s.length > 120 ? s.slice(0, 117) + '...' : s;
     }
 
+    function shortPreview(v) {
+      const s = String(v == null ? '' : v).trim();
+      return s.length > 56 ? s.slice(0, 53) + '...' : s;
+    }
+
     function getPath(obj, path) {
       if (!path) return obj;
       const parts = String(path).split('.');
@@ -812,7 +953,8 @@ const indexHTML = `<!doctype html>
     }
 
     async function fetchJSON(url, opts) {
-      const res = await fetch(url, opts || {});
+      const req = Object.assign({cache: 'no-store'}, opts || {});
+      const res = await fetch(url, req);
       const text = await res.text();
       let data = {};
       try { data = text ? JSON.parse(text) : {}; } catch (_) {}
@@ -915,7 +1057,7 @@ const indexHTML = `<!doctype html>
     function panelForTable(tableID) {
       if (tableID === 'audits') return 'panel_audits_tables';
       if (tableID === 'approvals') return 'panel_approvals_tables';
-      if (tableID === 'semantic') return 'panel_semantic_tables';
+      if (tableID === 'semantic' || tableID === 'semantic_blocked') return 'panel_semantic_tables';
       if (tableID === 'approvals_history') return 'panel_history_tables';
       return 'panel_overview_tables';
     }
@@ -1050,9 +1192,9 @@ const indexHTML = `<!doctype html>
         if (decision !== 'ALL' && itemDecision !== decision) return false;
         const itemChannel = String(item && item.channel ? item.channel : '').toLowerCase();
         if (channel !== 'all' && itemChannel !== channel) return false;
-        const itemProtocol = String(item && item.protocol ? item.protocol : '').toLowerCase();
+        const itemProtocol = inferAuditProtocol(item).toLowerCase();
         if (protocol !== 'all' && itemProtocol !== protocol) return false;
-        const itemProvider = String(item && item.provider ? item.provider : '').toLowerCase();
+        const itemProvider = inferAuditProvider(item).toLowerCase();
         if (provider !== 'all' && itemProvider !== provider) return false;
         const itemRepo = auditRepo(item).toLowerCase();
         if (repo !== 'all' && itemRepo !== repo) return false;
@@ -1142,14 +1284,14 @@ const indexHTML = `<!doctype html>
         return String(node.value == null ? '' : node.value);
       };
       state.costWindow = pick('cost_window', '24h') || '24h';
-      state.costSessionID = pick('cost_session', '');
+      state.costAPIKey = pick('cost_api_key', '');
       state.costRepo = pick('cost_repo', '');
     }
 
     function applyCostStateToControls() {
       const map = {
         cost_window: state.costWindow,
-        cost_session: state.costSessionID,
+        cost_api_key: state.costAPIKey,
         cost_repo: state.costRepo,
       };
       for (const key of Object.keys(map)) {
@@ -1161,7 +1303,7 @@ const indexHTML = `<!doctype html>
 
     function resetCostFilters() {
       state.costWindow = '24h';
-      state.costSessionID = '';
+      state.costAPIKey = '';
       state.costRepo = '';
       applyCostStateToControls();
       renderCostAnalytics();
@@ -1214,6 +1356,90 @@ const indexHTML = `<!doctype html>
       return String(identity.response_preview || '').trim();
     }
 
+    function auditModel(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      const model = String(identity.model || item && item.model || '').trim();
+      return model || '';
+    }
+    function inferAuditProtocol(item) {
+      const direct = String(item && item.protocol ? item.protocol : '').trim().toLowerCase();
+      if (direct && direct !== 'other') return direct;
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      const hinted = String(identity.protocol || '').trim().toLowerCase();
+      if (hinted && hinted !== 'other') return hinted;
+      const provider = inferAuditProvider(item);
+      if (provider === 'claude' || provider === 'anthropic') return 'claude_code';
+      const channel = String(item && item.channel ? item.channel : '').trim().toLowerCase();
+      if (channel === 'host_guard') return 'host_guard';
+      if (channel === 'l-http' || channel === 'c-https') return 'openai_compatible';
+      if (channel.includes('https') || channel.includes('http')) return 'openai_compatible';
+      const method = String(item && item.method ? item.method : '').trim().toLowerCase();
+      if (method.includes('claude')) return 'claude_code';
+      if (method === 'tools/call' || method === 'call_tool' || method === 'tool.call') return 'openai_compatible';
+      if (method.startsWith('https/') || method.startsWith('http/') || method.startsWith('https_') || method.startsWith('http_')) return 'openai_compatible';
+      return 'other';
+    }
+
+    function inferProviderFromAPIKey(raw) {
+      const key = String(raw == null ? '' : raw).trim().toLowerCase();
+      if (key.startsWith('sk-ant-')) return 'claude';
+      if (key.startsWith('sk-')) return 'openai';
+      return '';
+    }
+
+    function inferProviderFromHost(host) {
+      host = String(host == null ? '' : host).trim().toLowerCase();
+      host = host.replace(/^\*\./, '').replace(/\.$/, '');
+      if (!host) return '';
+      if (host.includes('anthropic.com')) return 'claude';
+      if (host.includes('openai.com') || host.includes('openai.azure.com')) return 'openai';
+      if (host.includes('openrouter.ai')) return 'openrouter';
+      if (host.includes('deepseek.com')) return 'deepseek';
+      if (host.includes('x.ai') || host.includes('grok')) return 'xai';
+      if (host.includes('gemini') || host.includes('googleapis.com')) return 'google';
+      return '';
+    }
+
+    function inferProviderFromReason(reason) {
+      const text = String(reason == null ? '' : reason).trim();
+      if (!text) return '';
+      const parts = text.split(':');
+      if (!parts.length) return '';
+      let host = String(parts[parts.length - 1] || '').trim();
+      if (!host) return '';
+      if (host.includes(':')) {
+        const match = host.match(/^(.+):(\d+)$/);
+        if (match) {
+          host = match[1];
+        } else {
+          const idx = host.lastIndexOf(':');
+          if (idx > 0) host = host.slice(0, idx);
+        }
+      }
+      if (host.includes(' ') || !host.includes('.')) return '';
+      return inferProviderFromHost(host);
+    }
+
+    function inferAuditProvider(item) {
+      const direct = String(item && item.provider ? item.provider : '').trim().toLowerCase();
+      if (direct) return direct;
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      const hinted = String(identity.provider || '').trim().toLowerCase();
+      if (hinted) return hinted;
+      const keyProvider = inferProviderFromAPIKey(item && item.api_key);
+      if (keyProvider) return keyProvider;
+      const protocol = inferAuditProtocol(item);
+      if (protocol === 'claude_code') return 'claude';
+      if (protocol === 'openai_compatible') return 'openai';
+      const reasonProvider = inferProviderFromReason(item && item.reason);
+      if (reasonProvider) return reasonProvider;
+      const method = String(item && item.method ? item.method : '').trim().toLowerCase();
+      if (method.includes('claude')) return 'claude';
+      if (method.includes('openai') || method.includes('responses')) return 'openai';
+      return '';
+    }
+
+
     function uniqueTrafficValues(items, key) {
       const set = new Set();
       for (const item of (items || [])) {
@@ -1243,8 +1469,9 @@ const indexHTML = `<!doctype html>
         node.value = known.includes(selected) ? selected : 'ALL';
       };
       update('traffic_channel', 'Channel: ALL', uniqueTrafficValues(items, 'channel'), state.trafficChannel);
-      update('traffic_protocol', 'Protocol: ALL', uniqueTrafficValues(items, 'protocol'), state.trafficProtocol);
-      update('traffic_provider', 'Provider: ALL', uniqueTrafficValues(items, 'provider'), state.trafficProvider);
+      update('traffic_protocol', 'Protocol: ALL', uniqueTrafficValues(items.map(function(it) { return {protocol: inferAuditProtocol(it)}; }), 'protocol'), state.trafficProtocol);
+      update('traffic_provider', 'Provider: ALL', uniqueTrafficValues(items.map(function(it) { return {provider: inferAuditProvider(it)}; }), 'provider'), state.trafficProvider);
+      update('traffic_model', 'Model: ALL', uniqueTrafficValues(items.map(function(it) { return {model: auditModel(it)}; }), 'model'), state.trafficModel);
       update('traffic_repo', 'Repo: ALL', uniqueTrafficRepoValues(items), state.trafficRepo);
     }
 
@@ -1259,8 +1486,8 @@ const indexHTML = `<!doctype html>
         node.value = known.includes(selected) ? selected : 'ALL';
       };
       update('audit_channel', 'Channel: ALL', uniqueTrafficValues(items, 'channel'), state.auditChannel);
-      update('audit_protocol', 'Protocol: ALL', uniqueTrafficValues(items, 'protocol'), state.auditProtocol);
-      update('audit_provider', 'Provider: ALL', uniqueTrafficValues(items, 'provider'), state.auditProvider);
+      update('audit_protocol', 'Protocol: ALL', uniqueTrafficValues(items.map(function(it) { return {protocol: inferAuditProtocol(it)}; }), 'protocol'), state.auditProtocol);
+      update('audit_provider', 'Provider: ALL', uniqueTrafficValues(items.map(function(it) { return {provider: inferAuditProvider(it)}; }), 'provider'), state.auditProvider);
       update('audit_repo', 'Repo: ALL', uniqueTrafficRepoValues(items), state.auditRepo);
     }
 
@@ -1271,6 +1498,7 @@ const indexHTML = `<!doctype html>
       const channel = String(state.trafficChannel || 'ALL').toLowerCase();
       const protocol = String(state.trafficProtocol || 'ALL').toLowerCase();
       const provider = String(state.trafficProvider || 'ALL').toLowerCase();
+      const model = String(state.trafficModel || 'ALL').toLowerCase();
       const repo = String(state.trafficRepo || 'ALL').toLowerCase();
       const sessionNeedle = String(state.trafficSession || '').trim().toLowerCase();
       const apiKeyNeedle = String(state.trafficAPIKey || '').trim().toLowerCase();
@@ -1290,10 +1518,12 @@ const indexHTML = `<!doctype html>
         const itemTarget = auditTarget(item).toLowerCase();
         const itemReqPreview = auditRequestPreview(item).toLowerCase();
         const itemRespPreview = auditResponsePreview(item).toLowerCase();
-        const itemProtocol = String(item && item.protocol ? item.protocol : '').toLowerCase();
+        const itemProtocol = inferAuditProtocol(item).toLowerCase();
         if (protocol !== 'all' && itemProtocol !== protocol) return false;
-        const itemProvider = String(item && item.provider ? item.provider : '').toLowerCase();
+        const itemProvider = inferAuditProvider(item).toLowerCase();
         if (provider !== 'all' && itemProvider !== provider) return false;
+        const itemModel = auditModel(item).toLowerCase();
+        if (model !== 'all' && itemModel !== model) return false;
         const itemRepo = auditRepo(item).toLowerCase();
         if (repo !== 'all' && itemRepo !== repo) return false;
         const itemSession = String(item && item.session_id ? item.session_id : '').toLowerCase();
@@ -1312,6 +1542,7 @@ const indexHTML = `<!doctype html>
             String(item && item.method ? item.method : '').toLowerCase(),
             itemProtocol,
             itemProvider,
+            itemModel,
             itemRepo,
             itemTarget,
             itemReqPreview,
@@ -1323,6 +1554,100 @@ const indexHTML = `<!doctype html>
         }
         return true;
       });
+    }
+
+    function trafficAggRows(items, keyFn, valueFn, limit) {
+      const map = new Map();
+      for (const item of (items || [])) {
+        const key = String(keyFn(item) || '').trim();
+        if (!key) continue;
+        let row = map.get(key);
+        if (!row) {
+          row = {key: key, count: 0, lastSeen: '', extra: ''};
+          map.set(key, row);
+        }
+        row.count += 1;
+        const ts = String(item && item.timestamp || '');
+        if (ts && String(ts).localeCompare(String(row.lastSeen || '')) > 0) {
+          row.lastSeen = ts;
+        }
+        const extra = String(valueFn(item) || '').trim();
+        if (extra) row.extra = extra;
+      }
+      return Array.from(map.values()).sort(function(a, b) {
+        const diff = Number(b.count || 0) - Number(a.count || 0);
+        if (diff !== 0) return diff;
+        return String(b.lastSeen || '').localeCompare(String(a.lastSeen || ''));
+      }).slice(0, Math.max(1, Number(limit) || 10));
+    }
+
+    function bumpCountMap(map, label, weight) {
+      const key = String(label == null ? '' : label).trim();
+      if (!key || key === '-') return;
+      const delta = Math.max(1, Math.trunc(Number(weight) || 0));
+      map.set(key, Number(map.get(key) || 0) + delta);
+    }
+
+    function summarizeCountMap(map, limit) {
+      if (!(map instanceof Map) || map.size === 0) return '-';
+      const top = Array.from(map.entries()).sort(function(a, b) {
+        const diff = Number(b[1] || 0) - Number(a[1] || 0);
+        if (diff !== 0) return diff;
+        return String(a[0] || '').localeCompare(String(b[0] || ''));
+      }).slice(0, Math.max(1, Number(limit) || 3));
+      const text = top.map(function(entry) {
+        return String(entry[0]) + ' (' + String(Math.trunc(Number(entry[1] || 0))) + ')';
+      }).join(', ');
+      const extra = map.size > top.length ? ' +' + String(map.size - top.length) : '';
+      return text + extra;
+    }
+
+    function trafficHotKey(label, extra) {
+      const main = String(label == null ? '' : label).trim() || '-';
+      const suffix = String(extra == null ? '' : extra).trim();
+      const full = suffix ? (main + ' · ' + suffix) : main;
+      return '<span class="k" title="' + esc(full) + '">' + esc(shortPreview(full)) + '</span>';
+    }
+
+    function renderTrafficHotspots(filtered) {
+      const root = document.getElementById('traffic_hotspots');
+      if (!root) return;
+      const sessions = trafficAggRows(filtered,
+        function(item) { return item && item.session_id; },
+        function(item) { return auditRepo(item); },
+        8);
+      const repos = trafficAggRows(filtered,
+        function(item) { return auditRepo(item); },
+        function(item) { return ''; },
+        6);
+      const keys = trafficAggRows(filtered,
+        function(item) { return apiKeyLabel(item && item.api_key); },
+        function(item) { return inferAuditProvider(item) || ''; },
+        6);
+      const models = trafficAggRows(filtered,
+        function(item) { return auditModel(item); },
+        function(item) { return inferAuditProvider(item) || inferAuditProtocol(item) || ''; },
+        6);
+      const section = function(title, rows, formatter) {
+        if (!rows.length) {
+          return '<div class="traffic-hot-card"><h4>' + esc(title) + '</h4><div class="hint">No data in current window.</div></div>';
+        }
+        return '<div class="traffic-hot-card"><h4>' + esc(title) + '</h4>' + rows.map(formatter).join('') + '</div>';
+      };
+      root.innerHTML = [
+        section('Active Sessions', sessions, function(row) {
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+        }),
+        section('Active Repos', repos, function(row) {
+          return '<div class="ops-row">' + trafficHotKey(row.key, '') + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+        }),
+        section('Active API Keys', keys, function(row) {
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+        }),
+        section('Active Models', models, function(row) {
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+        })
+      ].join('');
     }
 
     function renderTrafficLogs() {
@@ -1339,6 +1664,7 @@ const indexHTML = `<!doctype html>
       state.trafficPage = pageData.page;
       const total = pageData.total;
       const shown = pageData.items;
+      renderTrafficHotspots(filtered);
       const summary = document.getElementById('traffic_summary');
       if (summary) {
         summary.innerHTML =
@@ -1356,7 +1682,7 @@ const indexHTML = `<!doctype html>
       const sizeSel = document.getElementById('traffic_page_size');
       if (sizeSel) sizeSel.value = String(state.trafficPageSize);
       if (shown.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="16" style="color:#607186;">No traffic logs matched current filters.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="18" style="color:#607186;">No traffic logs matched current filters.</td></tr>';
         return;
       }
       tbody.innerHTML = shown.map(function(item) {
@@ -1365,6 +1691,9 @@ const indexHTML = `<!doctype html>
         const path = auditPath(item);
         const reqPreview = auditRequestPreview(item);
         const respPreview = auditResponsePreview(item);
+        const protocol = inferAuditProtocol(item);
+        const provider = inferAuditProvider(item);
+        const model = auditModel(item);
         return '<tr>' +
           '<td>' + esc(item.timestamp) + '</td>' +
           '<td>' + esc(item.request_id) + '</td>' +
@@ -1372,16 +1701,18 @@ const indexHTML = `<!doctype html>
           '<td>' + esc(repo || '-') + '</td>' +
           '<td>' + esc(target || '-') + '</td>' +
           '<td>' + esc(path) + '</td>' +
-          '<td><span title="' + esc(reqPreview) + '">' + esc(reqPreview ? shortReason(reqPreview) : '-') + '</span></td>' +
-          '<td><span title="' + esc(respPreview) + '">' + esc(respPreview ? shortReason(respPreview) : '-') + '</span></td>' +
-          '<td>' + esc(item.protocol || '-') + '</td>' +
-          '<td>' + esc(item.provider || '-') + '</td>' +
+          '<td><span title="' + esc(reqPreview) + '">' + esc(reqPreview ? shortPreview(reqPreview) : '-') + '</span></td>' +
+          '<td><span title="' + esc(respPreview) + '">' + esc(respPreview ? shortPreview(respPreview) : '-') + '</span></td>' +
+          '<td>' + esc(protocol || '-') + '</td>' +
+          '<td>' + esc(provider || '-') + '</td>' +
+          '<td>' + esc(model || '-') + '</td>' +
           '<td>' + esc(apiKeyLabel(item.api_key)) + '</td>' +
           '<td>' + esc(item.channel) + '</td>' +
           '<td>' + esc(item.action || item.method || '-') + '</td>' +
           '<td>' + esc(item.tool_name) + '</td>' +
           '<td>' + decisionBadge(item.decision) + '</td>' +
           '<td><span title="' + esc(item.reason) + '">' + esc(shortReason(item.reason)) + '</span></td>' +
+          '<td><button class="btn-small" data-traffic-request="' + encodeURIComponent(String(item.request_id || '')) + '">DETAILS</button></td>' +
           '</tr>';
       }).join('');
     }
@@ -1398,6 +1729,9 @@ const indexHTML = `<!doctype html>
       const value = getPath(item, col.key);
       const kind = String(col.type || 'text');
       if (col.key === 'api_key') return esc(apiKeyLabel(value));
+      if (col.key === 'protocol') return esc(inferAuditProtocol(item) || '-');
+      if (col.key === 'provider') return esc(inferAuditProvider(item) || '-');
+      if (col.key === 'model') return esc(auditModel(item) || '-');
       if (kind === 'decision_badge') return decisionBadge(value);
       if (kind === 'reason_short') return '<span title="' + esc(value) + '">' + esc(shortReason(value)) + '</span>';
       if (kind === 'approval_actions') {
@@ -1407,6 +1741,13 @@ const indexHTML = `<!doctype html>
         return '<div class="action-row">' +
           '<button class="btn-small allow" data-approval-request="' + encodeURIComponent(requestID) + '" data-approval-nonce="' + encodeURIComponent(nonce) + '" data-approval-decision="ALLOW">ALLOW</button>' +
           '<button class="btn-small deny" data-approval-request="' + encodeURIComponent(requestID) + '" data-approval-nonce="' + encodeURIComponent(nonce) + '" data-approval-decision="DENY">DENY</button>' +
+          '</div>';
+      }
+      if (kind === 'semantic_unblock_actions') {
+        const sessionID = String(item.session_id || '');
+        if (!sessionID) return '-';
+        return '<div class="action-row">' +
+          '<button class="btn-small warn" data-semantic-unblock-session="' + encodeURIComponent(sessionID) + '">UNBLOCK</button>' +
           '</div>';
       }
       if (kind === 'json') return esc(JSON.stringify(value));
@@ -1468,6 +1809,7 @@ const indexHTML = `<!doctype html>
         let msg = 'No data';
         if (table.id === 'approvals') msg = 'No pending approvals. Trigger a shell_exec call to enter APPROVE flow.';
         if (table.id === 'semantic') msg = 'No semantic alerts yet. Alerts appear after drift threshold is exceeded.';
+        if (table.id === 'semantic_blocked') msg = 'No blocked sessions. Blocked semantic sessions can be unblocked here.';
         if (table.id === 'approvals_history') msg = 'No approval history yet.';
         tbody.innerHTML = '<tr><td colspan="' + String((table.columns || []).length || 1) + '" style="color:#607186;">' + esc(msg) + '</td></tr>';
         return;
@@ -1533,6 +1875,23 @@ const indexHTML = `<!doctype html>
       const d = new Date(s);
       if (Number.isNaN(d.getTime())) return s;
       return d.toLocaleString();
+    }
+
+    function fmtPID(v) {
+      const n = Number(v || 0);
+      return n > 0 ? String(Math.trunc(n)) : '-';
+    }
+
+    function processHandoffLabel(v) {
+      const raw = String(v || '').trim();
+      switch (raw) {
+        case 'active': return 'active';
+        case 'starting_replacement': return 'starting replacement';
+        case 'draining_old': return 'draining old worker';
+        case 'replacement_active': return 'replacement active';
+        case 'restart_failed': return 'restart failed';
+        default: return raw || '-';
+      }
     }
 
     function renderOpsRows(targetID, rows, trailingHTML) {
@@ -1799,8 +2158,21 @@ const indexHTML = `<!doctype html>
 
       const process = system.process || {};
       const reloads = Array.isArray(process.reload_events) ? process.reload_events : [];
+      const handoffs = Array.isArray(process.handoff_events) ? process.handoff_events : [];
+      const handoffTail = handoffs.length
+        ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;">' +
+            '<div style="margin-bottom:4px;color:var(--muted);">Recent handoffs</div>' +
+            handoffs.slice(-6).reverse().map(function(ev) {
+              const reason = ev.reason ? (' :: ' + ev.reason) : '';
+              const route = ' old=' + fmtPID(ev.previous_worker_pid) + ' new=' + fmtPID(ev.replacement_pid || ev.worker_pid);
+              const note = ev.error ? (' :: ' + ev.error) : '';
+              return '<div class="ops-row"><span class="k">' + esc(fmtTime(ev.timestamp) + ' ' + processHandoffLabel(ev.status)) + '</span><span class="v">' + esc(route + reason + note) + '</span></div>';
+            }).join('') +
+          '</div>'
+        : '';
       const reloadTail = reloads.length
         ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;">' +
+            '<div style="margin-bottom:4px;color:var(--muted);">Recent reloads</div>' +
             reloads.slice(-8).reverse().map(function(ev) {
               const ok = ev.success ? 'OK' : 'ERR';
               const note = ev.error ? (' ' + ev.error) : '';
@@ -1810,14 +2182,23 @@ const indexHTML = `<!doctype html>
         : '';
       renderOpsRows('ops_process', [
         ['started_at', fmtTime(process.started_at)],
-        ['child_pid', process.child_pid || 0],
+        ['worker_pid', fmtPID(process.worker_pid)],
+        ['worker_started_at', fmtTime(process.worker_started_at)],
+        ['handoff_status', processHandoffLabel(process.handoff_status)],
+        ['handoff_reason', process.handoff_reason || '-'],
+        ['previous_worker_pid', fmtPID(process.previous_worker_pid)],
+        ['replacement_worker_pid', fmtPID(process.replacement_worker_pid)],
+        ['handoff_requested_at', fmtTime(process.handoff_requested_at)],
+        ['handoff_completed_at', fmtTime(process.handoff_completed_at)],
+        ['handoff_error', process.handoff_error || '-'],
+        ['child_pid', fmtPID(process.child_pid)],
         ['child_started_at', fmtTime(process.child_started_at)],
         ['child_exited', process.child_exited],
         ['child_exited_at', fmtTime(process.child_exited_at)],
         ['child_exit_error', process.child_exit_error || '-'],
         ['reload_count', process.reload_count || 0],
         ['last_reload_at', fmtTime(process.last_reload_at)]
-      ], reloadTail);
+      ], handoffTail + reloadTail);
 
       const sse = system.sse || {};
       renderOpsRows('ops_sse', [
@@ -1841,10 +2222,9 @@ const indexHTML = `<!doctype html>
     function renderCostAnalytics() {
       const cost = (state.overview && state.overview.cost) || {};
       const sessions = Array.isArray(cost.sessions) ? cost.sessions.slice() : [];
-      const repos = Array.isArray(cost.repos) ? cost.repos.slice() : [];
       const now = Date.now();
       const windowMS = costWindowMillis(state.costWindow);
-      const sessionNeedle = String(state.costSessionID || '').trim().toLowerCase();
+      const apiKeyNeedle = String(state.costAPIKey || '').trim().toLowerCase();
       const repoNeedle = String(state.costRepo || '').trim().toLowerCase();
 
       const inWindow = function(lastSeen) {
@@ -1856,46 +2236,151 @@ const indexHTML = `<!doctype html>
 
       const filteredSessions = sessions.filter(function(item) {
         if (!inWindow(item && item.last_seen)) return false;
-        const sid = String(item && item.session_id || '').toLowerCase();
         const repo = String(item && item.repo_path || '').toLowerCase();
-        if (sessionNeedle && !sid.includes(sessionNeedle)) return false;
+        const apiKey = apiKeyLabel(item && item.api_key).toLowerCase();
         if (repoNeedle && !repo.includes(repoNeedle)) return false;
+        if (apiKeyNeedle && !apiKey.includes(apiKeyNeedle)) return false;
         return true;
-      }).sort(function(a, b) {
-        return Number(b && b.total_usd || 0) - Number(a && a.total_usd || 0);
       });
 
-      const filteredRepos = repos.filter(function(item) {
-        if (!inWindow(item && item.last_seen)) return false;
-        const repo = String(item && item.repo_path || '').toLowerCase();
-        if (repoNeedle && !repo.includes(repoNeedle)) return false;
-        return true;
+      const keyBuckets = new Map();
+      const repoBuckets = new Map();
+      let filteredTotalUSD = 0;
+      for (const item of filteredSessions) {
+        const provider = String(item && item.provider || '-');
+        const apiKeyRaw = String(item && item.api_key || '');
+        const apiKeyText = apiKeyLabel(apiKeyRaw);
+        const repoPath = String(item && item.repo_path || '-');
+        const model = String(item && item.model || '').trim();
+        const totalUSD = Number(item && item.total_usd || 0);
+        const input = Number(item && item.input_tokens || 0);
+        const output = Number(item && item.output_tokens || 0);
+        const requests = Number(item && item.requests || 0);
+        const blocked = !!(item && item.blocked);
+        const lastSeen = String(item && item.last_seen || '');
+        filteredTotalUSD += totalUSD;
+
+        const keyID = provider + '\n' + apiKeyText;
+        let keyItem = keyBuckets.get(keyID);
+        if (!keyItem) {
+          keyItem = {
+            provider: provider,
+            api_key: apiKeyText,
+            input_tokens: 0,
+            output_tokens: 0,
+            requests: 0,
+            total_usd: 0,
+            blocked: false,
+            last_seen: lastSeen,
+            session_count: 0,
+            repos: new Set(),
+            models: new Map(),
+          };
+          keyBuckets.set(keyID, keyItem);
+        }
+        keyItem.input_tokens += input;
+        keyItem.output_tokens += output;
+        keyItem.requests += requests;
+        keyItem.total_usd += totalUSD;
+        keyItem.blocked = keyItem.blocked || blocked;
+        keyItem.session_count += 1;
+        keyItem.repos.add(repoPath);
+        bumpCountMap(keyItem.models, model, requests);
+        if (String(lastSeen).localeCompare(String(keyItem.last_seen || '')) > 0) {
+          keyItem.last_seen = lastSeen;
+        }
+
+        let repoItem = repoBuckets.get(repoPath);
+        if (!repoItem) {
+          repoItem = {
+            repo_path: repoPath,
+            api_keys: new Set(),
+            sessions: 0,
+            blocked_sessions: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            requests: 0,
+            total_usd: 0,
+            last_seen: lastSeen,
+            models: new Map(),
+          };
+          repoBuckets.set(repoPath, repoItem);
+        }
+        repoItem.api_keys.add(provider + '\n' + apiKeyText);
+        repoItem.sessions += 1;
+        if (blocked) repoItem.blocked_sessions += 1;
+        repoItem.input_tokens += input;
+        repoItem.output_tokens += output;
+        repoItem.requests += requests;
+        repoItem.total_usd += totalUSD;
+        bumpCountMap(repoItem.models, model, requests);
+        if (String(lastSeen).localeCompare(String(repoItem.last_seen || '')) > 0) {
+          repoItem.last_seen = lastSeen;
+        }
+      }
+
+      const filteredKeys = Array.from(keyBuckets.values()).map(function(item) {
+        return {
+          provider: item.provider,
+          api_key: item.api_key,
+          repo_count: item.repos.size,
+          sessions: item.session_count,
+          models: summarizeCountMap(item.models, 3),
+          input_tokens: item.input_tokens,
+          output_tokens: item.output_tokens,
+          requests: item.requests,
+          total_usd: item.total_usd,
+          blocked: item.blocked,
+          last_seen: item.last_seen,
+        };
       }).sort(function(a, b) {
-        return Number(b && b.total_usd || 0) - Number(a && a.total_usd || 0);
+        const diff = Number(b && b.total_usd || 0) - Number(a && a.total_usd || 0);
+        if (diff !== 0) return diff;
+        return String(b && b.last_seen || '').localeCompare(String(a && a.last_seen || ''));
+      });
+
+      const filteredRepos = Array.from(repoBuckets.values()).map(function(item) {
+        return {
+          repo_path: item.repo_path,
+          api_key_count: item.api_keys.size,
+          sessions: item.sessions,
+          blocked_sessions: item.blocked_sessions,
+          models: summarizeCountMap(item.models, 4),
+          input_tokens: item.input_tokens,
+          output_tokens: item.output_tokens,
+          requests: item.requests,
+          total_usd: item.total_usd,
+          last_seen: item.last_seen,
+        };
+      }).sort(function(a, b) {
+        const diff = Number(b && b.total_usd || 0) - Number(a && a.total_usd || 0);
+        if (diff !== 0) return diff;
+        return String(b && b.last_seen || '').localeCompare(String(a && a.last_seen || ''));
       });
 
       const summary = document.getElementById('cost_summary');
       if (summary) {
         summary.innerHTML =
-          '<span>sessions=' + esc(String(filteredSessions.length)) + '</span>' +
+          '<span>api_keys=' + esc(String(filteredKeys.length)) + '</span>' +
           '<span>repos=' + esc(String(filteredRepos.length)) + '</span>' +
+          '<span>source_sessions=' + esc(String(filteredSessions.length)) + '</span>' +
           '<span>window=' + esc(String(state.costWindow || '24h')) + '</span>' +
           '<span>budget_usd=' + esc(formatValue(cost.budget_usd || 0, 'number:4')) + '</span>' +
-          '<span>total_usd=' + esc(formatValue(cost.total_usd || 0, 'number:4')) + '</span>';
+          '<span>total_usd=' + esc(formatValue(filteredTotalUSD || 0, 'number:4')) + '</span>';
       }
 
-      const sessionBody = document.getElementById('cost_session_tbody');
-      if (sessionBody) {
-        if (filteredSessions.length === 0) {
-          sessionBody.innerHTML = '<tr><td colspan="10" style="color:#607186;">No session cost records matched current filters.</td></tr>';
+      const keyBody = document.getElementById('cost_key_tbody');
+      if (keyBody) {
+        if (filteredKeys.length === 0) {
+          keyBody.innerHTML = '<tr><td colspan="10" style="color:#607186;">No API key cost records matched current filters. Only traffic that actually traversed indie is counted here.</td></tr>';
         } else {
-          sessionBody.innerHTML = filteredSessions.map(function(item) {
+          keyBody.innerHTML = filteredKeys.map(function(item) {
             return '<tr>' +
-              '<td>' + esc(String(item.session_id || '-')) + '</td>' +
-              '<td>' + esc(String(item.repo_path || '-')) + '</td>' +
-              '<td>' + esc(String(item.protocol || '-')) + '</td>' +
               '<td>' + esc(String(item.provider || '-')) + '</td>' +
-              '<td>' + esc(apiKeyLabel(item.api_key)) + '</td>' +
+              '<td>' + esc(String(item.api_key || '-')) + '</td>' +
+              '<td><span title="' + esc(String(item.models || '-')) + '">' + esc(item.models ? shortPreview(item.models) : '-') + '</span></td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.repo_count || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.sessions || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.input_tokens || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.output_tokens || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.requests || 0)))) + '</td>' +
@@ -1909,11 +2394,13 @@ const indexHTML = `<!doctype html>
       const repoBody = document.getElementById('cost_repo_tbody');
       if (repoBody) {
         if (filteredRepos.length === 0) {
-          repoBody.innerHTML = '<tr><td colspan="8" style="color:#607186;">No repo cost records matched current filters.</td></tr>';
+          repoBody.innerHTML = '<tr><td colspan="10" style="color:#607186;">No repo cost records matched current filters. If your current repo is not shown, its traffic likely is not traversing indie yet.</td></tr>';
         } else {
           repoBody.innerHTML = filteredRepos.map(function(item) {
             return '<tr>' +
               '<td>' + esc(String(item.repo_path || '-')) + '</td>' +
+              '<td><span title="' + esc(String(item.models || '-')) + '">' + esc(item.models ? shortPreview(item.models) : '-') + '</span></td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.api_key_count || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.sessions || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.blocked_sessions || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.input_tokens || 0)))) + '</td>' +
@@ -2230,6 +2717,7 @@ const indexHTML = `<!doctype html>
         traffic_channel: state.trafficChannel,
         traffic_protocol: state.trafficProtocol,
         traffic_provider: state.trafficProvider,
+        traffic_model: state.trafficModel,
         traffic_repo: state.trafficRepo,
         traffic_session: state.trafficSession,
         traffic_api_key: state.trafficAPIKey,
@@ -2254,6 +2742,7 @@ const indexHTML = `<!doctype html>
       state.trafficChannel = pick('traffic_channel', 'ALL') || 'ALL';
       state.trafficProtocol = pick('traffic_protocol', 'ALL') || 'ALL';
       state.trafficProvider = pick('traffic_provider', 'ALL') || 'ALL';
+      state.trafficModel = pick('traffic_model', 'ALL') || 'ALL';
       state.trafficRepo = pick('traffic_repo', 'ALL') || 'ALL';
       state.trafficSession = pick('traffic_session', '');
       state.trafficAPIKey = pick('traffic_api_key', '');
@@ -2267,6 +2756,7 @@ const indexHTML = `<!doctype html>
       state.trafficChannel = 'ALL';
       state.trafficProtocol = 'ALL';
       state.trafficProvider = 'ALL';
+      state.trafficModel = 'ALL';
       state.trafficRepo = 'ALL';
       state.trafficSession = '';
       state.trafficAPIKey = '';
@@ -2321,6 +2811,7 @@ const indexHTML = `<!doctype html>
         'traffic_channel',
         'traffic_protocol',
         'traffic_provider',
+        'traffic_model',
         'traffic_repo',
         'traffic_session',
         'traffic_api_key',
@@ -2367,7 +2858,7 @@ const indexHTML = `<!doctype html>
           renderTrafficLogs();
         };
       }
-      const costInputs = ['cost_window', 'cost_session', 'cost_repo'];
+      const costInputs = ['cost_window', 'cost_api_key', 'cost_repo'];
       for (const id of costInputs) {
         const node = document.getElementById(id);
         if (!node) continue;
@@ -2453,6 +2944,27 @@ const indexHTML = `<!doctype html>
           quickToggleSetting(key, nextValue, label);
           return;
         }
+        const closeModalBtn = evt.target.closest('[data-close-traffic-details]');
+        if (closeModalBtn) {
+          closeTrafficDetails();
+          return;
+        }
+        const trafficBtn = evt.target.closest('button[data-traffic-request]');
+        if (trafficBtn) {
+          const requestID = decodeURIComponent(trafficBtn.getAttribute('data-traffic-request') || '');
+          const item = (Array.isArray(state.trafficItems) ? state.trafficItems : []).find(function(entry) {
+            return String(entry && entry.request_id || '') === requestID;
+          });
+          openTrafficDetails(item || null);
+          return;
+        }
+        const semanticBtn = evt.target.closest('button[data-semantic-unblock-session]');
+        if (semanticBtn) {
+          const sessionID = decodeURIComponent(semanticBtn.getAttribute('data-semantic-unblock-session') || '');
+          if (!sessionID) return;
+          unblockSemanticSession(sessionID);
+          return;
+        }
         const btn = evt.target.closest('button[data-approval-request]');
         if (!btn) return;
         const requestID = decodeURIComponent(btn.getAttribute('data-approval-request') || '');
@@ -2485,6 +2997,56 @@ const indexHTML = `<!doctype html>
       applyAuditStateToControls();
       applyCostStateToControls();
       showPanel(state.activePanel || 'overview');
+    }
+
+    async function unblockSemanticSession(sessionID) {
+      const id = String(sessionID || '').trim();
+      if (!id) return;
+      const endpoint = (state.schema && state.schema.endpoints && state.schema.endpoints.semantic_unblock) || '/api/semantic/unblock';
+      await fetchJSON(endpoint, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({session_id: id})
+      });
+      await refreshAll(true);
+      renderStatus('Semantic session unblocked: ' + id);
+    }
+
+    function closeTrafficDetails() {
+      const modal = document.getElementById('traffic_details_modal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function openTrafficDetails(item) {
+      const modal = document.getElementById('traffic_details_modal');
+      const title = document.getElementById('traffic_details_title');
+      const meta = document.getElementById('traffic_details_meta');
+      const req = document.getElementById('traffic_details_request');
+      const resp = document.getElementById('traffic_details_response');
+      const reason = document.getElementById('traffic_details_reason');
+      if (!modal || !title || !meta || !req || !resp || !reason || !item) return;
+      title.innerText = 'Traffic Details · ' + String(item.request_id || '-');
+      const metaItems = [
+        ['Timestamp', item.timestamp || '-'],
+        ['Session', item.session_id || '-'],
+        ['Protocol', inferAuditProtocol(item) || '-'],
+        ['Provider', inferAuditProvider(item) || '-'],
+        ['Model', auditModel(item) || '-'],
+        ['Repo', auditRepo(item) || '-'],
+        ['Target', auditTarget(item) || '-'],
+        ['Path', auditPath(item) || '-'],
+        ['Channel', item.channel || '-'],
+        ['Action', item.action || item.method || '-'],
+        ['Tool', item.tool_name || '-'],
+        ['Decision', item.decision || '-']
+      ];
+      meta.innerHTML = metaItems.map(function(pair) {
+        return '<div class="detail-item"><div class="k">' + esc(pair[0]) + '</div><div class="v">' + esc(pair[1]) + '</div></div>';
+      }).join('');
+      req.innerText = auditRequestPreview(item) || '-';
+      resp.innerText = auditResponsePreview(item) || '-';
+      reason.innerText = String(item.reason || '-');
+      modal.classList.add('open');
     }
 
     async function refreshAll(force) {
@@ -2709,6 +3271,9 @@ const indexHTML = `<!doctype html>
           <select id="traffic_provider">
             <option value="ALL" selected>Provider: ALL</option>
           </select>
+          <select id="traffic_model">
+            <option value="ALL" selected>Model: ALL</option>
+          </select>
           <select id="traffic_repo">
             <option value="ALL" selected>Repo: ALL</option>
           </select>
@@ -2719,6 +3284,7 @@ const indexHTML = `<!doctype html>
           <button id="btn_traffic_clear">Clear Filters</button>
         </div>
         <div id="traffic_summary" class="traffic-summary"></div>
+        <div id="traffic_hotspots" class="ops-grid" style="grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top:8px;"></div>
         <div class="traffic-summary">
           <select id="traffic_page_size">
             <option value="50">Traffic Page Size: 50</option>
@@ -2744,12 +3310,14 @@ const indexHTML = `<!doctype html>
                 <th>Response Preview</th>
                 <th>Protocol</th>
                 <th>Provider</th>
+                <th>Model</th>
                 <th>API Key</th>
                 <th>Channel</th>
                 <th>Action</th>
                 <th>Tool</th>
                 <th>Decision</th>
                 <th>Reason</th>
+                <th>Details</th>
               </tr>
             </thead>
             <tbody id="traffic_tbody"></tbody>
@@ -2821,7 +3389,7 @@ const indexHTML = `<!doctype html>
       <section id="panel_cost" class="panel">
         <div class="panel-head">
           <h2>Cost Analytics</h2>
-          <p class="hint">Filterable cost view by session_id, repo, and time window.</p>
+          <p class="hint">Aggregated cost view by repo and API key. Only traffic that actually traversed indie is counted here.</p>
         </div>
         <div class="traffic-toolbar">
           <select id="cost_window">
@@ -2832,23 +3400,23 @@ const indexHTML = `<!doctype html>
             <option value="7d">Window: 7d</option>
             <option value="all">Window: ALL</option>
           </select>
-          <input id="cost_session" placeholder="Session ID contains..." />
+          <input id="cost_api_key" placeholder="API key contains..." />
           <input id="cost_repo" placeholder="Repo contains..." />
           <button id="btn_cost_clear">Clear Filters</button>
         </div>
         <div id="cost_summary" class="traffic-summary"></div>
 
         <section class="table-section">
-          <h3 class="table-title">By Session ID</h3>
+          <h3 class="table-title">By API Key</h3>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Session ID</th>
-                  <th>Repo</th>
-                  <th>Protocol</th>
                   <th>Provider</th>
                   <th>API Key</th>
+                  <th>Models</th>
+                  <th>Repos</th>
+                  <th>Sessions</th>
                   <th>Input</th>
                   <th>Output</th>
                   <th>Requests</th>
@@ -2856,7 +3424,7 @@ const indexHTML = `<!doctype html>
                   <th>Last Seen</th>
                 </tr>
               </thead>
-              <tbody id="cost_session_tbody"></tbody>
+              <tbody id="cost_key_tbody"></tbody>
             </table>
           </div>
         </section>
@@ -2868,6 +3436,8 @@ const indexHTML = `<!doctype html>
               <thead>
                 <tr>
                   <th>Repo</th>
+                  <th>Models</th>
+                  <th>API Keys</th>
                   <th>Sessions</th>
                   <th>Blocked Sessions</th>
                   <th>Input</th>

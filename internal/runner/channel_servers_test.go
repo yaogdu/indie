@@ -189,6 +189,147 @@ func TestProviderAndAPIKeyExtraction(t *testing.T) {
 	}
 }
 
+func TestSessionIDFromHTTPIgnoresRemotePort(t *testing.T) {
+	req1 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", nil)
+	req1.Header.Set("Authorization", "Bearer sk-shared-key")
+	req1.Header.Set("User-Agent", "codex/0.120.0")
+	req1.RemoteAddr = "127.0.0.1:51001"
+
+	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", nil)
+	req2.Header.Set("Authorization", "Bearer sk-shared-key")
+	req2.Header.Set("User-Agent", "codex/0.120.0")
+	req2.RemoteAddr = "127.0.0.1:51002"
+
+	sid1 := sessionIDFromHTTP(req1, "")
+	sid2 := sessionIDFromHTTP(req2, "")
+	if sid1 != sid2 {
+		t.Fatalf("expected remote port to be ignored for http session ids, got %q vs %q", sid1, sid2)
+	}
+}
+
+func TestSessionIDFromHeadersIgnoresRemotePort(t *testing.T) {
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer sk-shared-key")
+	headers.Set("User-Agent", "claude-code/1.0")
+
+	sid1 := sessionIDFromHeaders(headers, "api.example.com", "127.0.0.1:52001")
+	sid2 := sessionIDFromHeaders(headers, "api.example.com", "127.0.0.1:52002")
+	if sid1 != sid2 {
+		t.Fatalf("expected remote port to be ignored for https session ids, got %q vs %q", sid1, sid2)
+	}
+}
+
+func TestSessionHintFromPayloadUsesPreviousResponseID(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_123","input":"hello"}`)
+	if got := sessionHintFromPayload(body); got != "resp_123" {
+		t.Fatalf("expected previous_response_id session hint, got %q", got)
+	}
+}
+
+func TestSessionIDFromSingleEntryRequestUsesPayloadHint(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","previous_response_id":"resp_456","input":"hello"}`)
+	req1 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", bytes.NewReader(body))
+	req1.Header.Set("User-Agent", "codex/0.120.0")
+	req1.RemoteAddr = "127.0.0.1:54001"
+	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", bytes.NewReader(body))
+	req2.Header.Set("User-Agent", "codex/0.120.0")
+	req2.RemoteAddr = "127.0.0.1:54099"
+	sid1 := sessionIDFromSingleEntryRequest(req1, body, "", "/repo/a")
+	sid2 := sessionIDFromSingleEntryRequest(req2, body, "", "/repo/b")
+	if sid1 != sid2 {
+		t.Fatalf("expected payload hint to stabilize single-entry session id, got %q vs %q", sid1, sid2)
+	}
+}
+
+func TestSessionIDFromSingleEntryRequestFallsBackToRepoHint(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","input":"hello"}`)
+	req1 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", bytes.NewReader(body))
+	req1.Header.Set("User-Agent", "codex/0.120.0")
+	req1.RemoteAddr = "127.0.0.1:54101"
+	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", bytes.NewReader(body))
+	req2.Header.Set("User-Agent", "codex/0.120.0")
+	req2.RemoteAddr = "127.0.0.1:54101"
+	sid1 := sessionIDFromSingleEntryRequest(req1, body, "", "/repo/a")
+	sid2 := sessionIDFromSingleEntryRequest(req2, body, "", "/repo/b")
+	if sid1 == sid2 {
+		t.Fatalf("expected repo hint to split fallback single-entry session ids, got %q", sid1)
+	}
+}
+
+func TestSessionIDFromHTTPPrefersExplicitHeader(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", nil)
+	req.Header.Set("X-Session-ID", "sess-explicit")
+	req.Header.Set("Authorization", "Bearer sk-shared-key")
+	req.RemoteAddr = "127.0.0.1:53001"
+	if got := sessionIDFromHTTP(req, ""); got != "sess-explicit" {
+		t.Fatalf("expected explicit session id header, got %q", got)
+	}
+}
+
+func TestSessionIDFromHTTPDoesNotUseTraceIDAsSession(t *testing.T) {
+	req1 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", nil)
+	req1.Header.Set("X-Trace-ID", "trace-a")
+	req1.Header.Set("User-Agent", "codex/0.120.0")
+	req1.RemoteAddr = "127.0.0.1:55001"
+	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", nil)
+	req2.Header.Set("X-Trace-ID", "trace-b")
+	req2.Header.Set("User-Agent", "codex/0.120.0")
+	req2.RemoteAddr = "127.0.0.1:55001"
+	sid1 := sessionIDFromHTTP(req1, "")
+	sid2 := sessionIDFromHTTP(req2, "")
+	if sid1 != sid2 {
+		t.Fatalf("expected trace ids to affect request id only, got session ids %q vs %q", sid1, sid2)
+	}
+}
+
+func TestClassifySingleEntryRequestPrecedence(t *testing.T) {
+	cfg := config.Default()
+	cfg.Channels.SingleEntry.ProviderAliases = map[string]string{
+		"crs": "openai",
+	}
+	cfg.Channels.SingleEntry.ModelAliases = map[string]string{
+		"my-claude": "claude",
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", bytes.NewBufferString(`{"model":"my-claude-model","input":"hello"}`))
+	req.Header.Set("X-Provider", "claude")
+	got := classifySingleEntryRequest(cfg, req, []byte(`{"model":"my-claude-model","input":"hello"}`))
+	if got.Protocol != "claude_code" || got.Provider != "claude" {
+		t.Fatalf("expected explicit header to win, got protocol=%q provider=%q source=%q", got.Protocol, got.Provider, got.Source)
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/anything", bytes.NewBufferString(`{"model":"my-claude-model"}`))
+	got2 := classifySingleEntryRequest(cfg, req2, []byte(`{"model":"my-claude-model"}`))
+	if got2.Protocol != "claude_code" || got2.Provider != "claude" {
+		t.Fatalf("expected model alias fallback to classify claude, got protocol=%q provider=%q source=%q", got2.Protocol, got2.Provider, got2.Source)
+	}
+
+	req3 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/unknown", bytes.NewBufferString(`{}`))
+	got3 := classifySingleEntryRequest(cfg, req3, []byte(`{}`))
+	if got3.Protocol != "" {
+		t.Fatalf("expected unclassified protocol, got %q (%q)", got3.Protocol, got3.Source)
+	}
+}
+
+func TestResolveSingleEntryUpstreamFallsBackDefault(t *testing.T) {
+	cfg := config.Default()
+	cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{
+		"openai_compatible": "",
+		"claude_code":       "",
+		"default":           "https://gateway.example.com/root",
+	}
+	u, route, err := resolveSingleEntryUpstream(cfg, "openai_compatible")
+	if err != nil {
+		t.Fatalf("resolveSingleEntryUpstream error: %v", err)
+	}
+	if route != "default" {
+		t.Fatalf("expected default fallback route key, got %q", route)
+	}
+	if got := u.String(); got != "https://gateway.example.com/root" {
+		t.Fatalf("unexpected route url %q", got)
+	}
+}
+
 func TestCHTTPSConnectAuthorityFormDoesNotRedirect(t *testing.T) {
 	policyPath := filepath.Join(t.TempDir(), "policy.yaml")
 	policy := `version: 1

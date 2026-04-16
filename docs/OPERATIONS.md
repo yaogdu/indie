@@ -94,6 +94,37 @@ bash ./scripts/check_all_scenarios.sh --with-slm --continue-on-fail --keep-logs
 - liveness: `GET /livez`
 - readiness: `GET /readyz`
 - backward compatibility: `GET /healthz`（等价 readiness）
+- graceful restart: `POST /api/restart`
+
+### 3.1 平滑重启语义
+
+`/api/restart` 采用单机 Nginx 式 handoff：
+
+1. replacement worker 先启动并绑定 Dashboard / gateway listener
+2. replacement worker 回传 `READY <pid>`
+3. 旧 worker 进入 `draining`，停止接收新请求
+4. 旧 worker 回收自身 child 与 listener，replacement worker 成为 active worker
+
+关键点：
+
+- 重启失败时旧 worker 不会主动退出
+- Dashboard 发起的重启会透传当前 access token，避免自动生成 token 场景下的登录丢失
+- Cost Analytics 会在新 worker 启动时从近期 audit 事件重放 session/api_key/repo/model/token/金额聚合，避免重启后统计面板清空
+- 早于该持久化变更写入的旧 audit 行如果没有 token/model 字段，无法被完整回放
+- 这不是集群 HA，只是单机双进程短时并存切换
+
+运行期可通过 `GET /api/system` 的 `process` 字段观察：
+
+- `worker_pid`
+- `worker_started_at`
+- `handoff_status`
+- `handoff_reason`
+- `previous_worker_pid`
+- `replacement_worker_pid`
+- `handoff_requested_at`
+- `handoff_completed_at`
+- `handoff_error`
+- `handoff_events[]`
 
 示例：
 
