@@ -19,9 +19,11 @@ type Config struct {
 	FailStrategy model.FailStrategy `yaml:"fail_strategy"`
 	Protocol     string             `yaml:"protocol"`
 	PolicyFile   string             `yaml:"policy_file"`
+	Deployment   DeploymentConfig   `yaml:"deployment"`
 	Channels     ChannelsConfig     `yaml:"channels"`
 	HostGuard    HostGuardConfig    `yaml:"host_guard"`
 	Audit        AuditConfig        `yaml:"audit"`
+	Storage      StorageConfig      `yaml:"storage"`
 	Console      ConsoleConfig      `yaml:"console"`
 	Sessions     SessionConfig      `yaml:"sessions"`
 	Pricing      PricingConfig      `yaml:"pricing"`
@@ -30,6 +32,7 @@ type Config struct {
 	Semantic     SemanticConfig     `yaml:"semantic"`
 	SSE          SSEConfig          `yaml:"sse"`
 	Enterprise   EnterpriseConfig   `yaml:"enterprise"`
+	ControlPlane ControlPlaneConfig `yaml:"control_plane"`
 }
 
 type AuditConfig struct {
@@ -37,6 +40,30 @@ type AuditConfig struct {
 	RetentionDays int    `yaml:"retention_days"`
 	MaxSizeGB     int64  `yaml:"max_size_gb"`
 	Buffer        int    `yaml:"buffer"`
+}
+
+type StorageConfig struct {
+	SharedState  SharedStateStorageConfig  `yaml:"shared_state"`
+	Coordination CoordinationStorageConfig `yaml:"coordination"`
+}
+
+type SharedStateStorageConfig struct {
+	Driver      string `yaml:"driver"`
+	SQLitePath  string `yaml:"sqlite_path"`
+	PostgresDSN string `yaml:"postgres_dsn"`
+}
+
+type CoordinationStorageConfig struct {
+	Driver         string `yaml:"driver"`
+	RedisURL       string `yaml:"redis_url"`
+	Prefix         string `yaml:"prefix"`
+	LockTTLSeconds int    `yaml:"lock_ttl_seconds"`
+}
+
+type DeploymentConfig struct {
+	Mode      string `yaml:"mode"`
+	NodeID    string `yaml:"node_id"`
+	ClusterID string `yaml:"cluster_id"`
 }
 
 type ConsoleConfig struct {
@@ -164,6 +191,18 @@ type EnterpriseBYOCAConfig struct {
 	AllowLocalPrivateKeys bool   `yaml:"allow_local_private_keys"`
 }
 
+type ControlPlaneConfig struct {
+	Listen                   string `yaml:"listen"`
+	AccessToken              string `yaml:"access_token"`
+	WebSocketPath            string `yaml:"websocket_path"`
+	AuditIngestPath          string `yaml:"audit_ingest_path"`
+	StaleAfterSeconds        int    `yaml:"stale_after_seconds"`
+	IngestMaxBatchRecords    int    `yaml:"ingest_max_batch_records"`
+	PublishAckTimeoutSeconds int    `yaml:"publish_ack_timeout_seconds"`
+	PolicySigningKeyPath     string `yaml:"policy_signing_key_path"`
+	PolicySigningKID         string `yaml:"policy_signing_kid"`
+}
+
 type ChannelsConfig struct {
 	LIPC        ChannelConfig     `yaml:"l_ipc"`
 	LHTTP       ChannelConfig     `yaml:"l_http"`
@@ -203,12 +242,22 @@ type ChannelConfig struct {
 	LeafTTLSeconds             int                `yaml:"leaf_ttl_seconds"`
 }
 
+const (
+	DeploymentModeSingleNode          = "single-node"
+	DeploymentModeClusteredActiveNode = "clustered-active-active"
+)
+
 func Default() Config {
 	return Config{
 		Mode:         "strict",
 		FailStrategy: model.FailClosed,
 		Protocol:     "openai_compatible",
 		PolicyFile:   "./policy.default.yaml",
+		Deployment: DeploymentConfig{
+			Mode:      DeploymentModeSingleNode,
+			NodeID:    "",
+			ClusterID: "",
+		},
 		Channels: ChannelsConfig{
 			LIPC: ChannelConfig{
 				Enabled:      true,
@@ -262,6 +311,19 @@ func Default() Config {
 			RetentionDays: 30,
 			MaxSizeGB:     5,
 			Buffer:        2048,
+		},
+		Storage: StorageConfig{
+			SharedState: SharedStateStorageConfig{
+				Driver:      "sqlite",
+				SQLitePath:  "",
+				PostgresDSN: "",
+			},
+			Coordination: CoordinationStorageConfig{
+				Driver:         "memory",
+				RedisURL:       "",
+				Prefix:         "indie:cluster",
+				LockTTLSeconds: 15,
+			},
 		},
 		Console: ConsoleConfig{
 			Listen:            "127.0.0.1:17800",
@@ -358,6 +420,17 @@ func Default() Config {
 				AllowLocalPrivateKeys: false,
 			},
 		},
+		ControlPlane: ControlPlaneConfig{
+			Listen:                   "127.0.0.1:17820",
+			AccessToken:              "",
+			WebSocketPath:            "/ws/control",
+			AuditIngestPath:          "/api/v1/audit/ingest",
+			StaleAfterSeconds:        90,
+			IngestMaxBatchRecords:    200,
+			PublishAckTimeoutSeconds: 30,
+			PolicySigningKeyPath:     "./enterprise_policy_signing_key.json",
+			PolicySigningKID:         "cp-local",
+		},
 	}
 }
 
@@ -382,6 +455,15 @@ func Load(path string) (Config, error) {
 }
 
 func (c Config) Validate() error {
+	switch strings.ToLower(strings.TrimSpace(c.Deployment.Mode)) {
+	case "", DeploymentModeSingleNode, DeploymentModeClusteredActiveNode:
+	default:
+		return fmt.Errorf("invalid deployment.mode %q", c.Deployment.Mode)
+	}
+	if c.IsClusteredDeployment() && strings.TrimSpace(c.Deployment.ClusterID) == "" {
+		return errors.New("deployment.cluster_id is required when deployment.mode=clustered-active-active")
+	}
+
 	switch strings.ToLower(c.Mode) {
 	case "strict", "observation", "manual_approval":
 	default:
@@ -530,6 +612,28 @@ func (c Config) Validate() error {
 	}
 	if c.Audit.SQLitePath == "" {
 		return errors.New("audit.sqlite_path is required")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Storage.SharedState.Driver)) {
+	case "", "sqlite", "postgres":
+	default:
+		return fmt.Errorf("invalid storage.shared_state.driver %q", c.Storage.SharedState.Driver)
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Storage.SharedState.Driver), "postgres") && strings.TrimSpace(c.Storage.SharedState.PostgresDSN) == "" {
+		return errors.New("storage.shared_state.postgres_dsn is required when storage.shared_state.driver=postgres")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Storage.Coordination.Driver)) {
+	case "", "memory", "redis":
+	default:
+		return fmt.Errorf("invalid storage.coordination.driver %q", c.Storage.Coordination.Driver)
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Storage.Coordination.Driver), "redis") && strings.TrimSpace(c.Storage.Coordination.RedisURL) == "" {
+		return errors.New("storage.coordination.redis_url is required when storage.coordination.driver=redis")
+	}
+	if strings.TrimSpace(c.Storage.Coordination.Prefix) == "" {
+		return errors.New("storage.coordination.prefix is required")
+	}
+	if c.Storage.Coordination.LockTTLSeconds <= 0 {
+		return errors.New("storage.coordination.lock_ttl_seconds must be > 0")
 	}
 	if c.Audit.Buffer <= 0 {
 		return errors.New("audit.buffer must be > 0")
@@ -703,6 +807,33 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if strings.TrimSpace(c.ControlPlane.Listen) == "" {
+		return errors.New("control_plane.listen is required")
+	}
+	if strings.TrimSpace(c.ControlPlane.WebSocketPath) == "" {
+		return errors.New("control_plane.websocket_path is required")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(c.ControlPlane.WebSocketPath), "/") {
+		return errors.New("control_plane.websocket_path must start with /")
+	}
+	if strings.TrimSpace(c.ControlPlane.AuditIngestPath) == "" {
+		return errors.New("control_plane.audit_ingest_path is required")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(c.ControlPlane.AuditIngestPath), "/") {
+		return errors.New("control_plane.audit_ingest_path must start with /")
+	}
+	if c.ControlPlane.StaleAfterSeconds <= 0 {
+		return errors.New("control_plane.stale_after_seconds must be > 0")
+	}
+	if c.ControlPlane.IngestMaxBatchRecords <= 0 {
+		return errors.New("control_plane.ingest_max_batch_records must be > 0")
+	}
+	if c.ControlPlane.PublishAckTimeoutSeconds <= 0 {
+		return errors.New("control_plane.publish_ack_timeout_seconds must be > 0")
+	}
+	if strings.TrimSpace(c.ControlPlane.PolicySigningKeyPath) == "" {
+		return errors.New("control_plane.policy_signing_key_path is required")
+	}
 	return nil
 }
 
@@ -728,6 +859,53 @@ func (c Config) PricingRequestTimeout() time.Duration {
 
 func (c Config) ApprovalTimeout() time.Duration {
 	return time.Duration(c.Approval.TimeoutSeconds) * time.Second
+}
+
+func (c Config) SharedStateDriver() string {
+	driver := strings.ToLower(strings.TrimSpace(c.Storage.SharedState.Driver))
+	if driver == "" {
+		return "sqlite"
+	}
+	return driver
+}
+
+func (c Config) SharedStateSQLitePath() string {
+	if path := strings.TrimSpace(c.Storage.SharedState.SQLitePath); path != "" {
+		return path
+	}
+	return strings.TrimSpace(c.Audit.SQLitePath)
+}
+
+func (c Config) SharedStatePostgresDSN() string {
+	return strings.TrimSpace(c.Storage.SharedState.PostgresDSN)
+}
+
+func (c Config) CoordinationDriver() string {
+	driver := strings.ToLower(strings.TrimSpace(c.Storage.Coordination.Driver))
+	if driver == "" {
+		return "memory"
+	}
+	return driver
+}
+
+func (c Config) CoordinationRedisURL() string {
+	return strings.TrimSpace(c.Storage.Coordination.RedisURL)
+}
+
+func (c Config) CoordinationPrefix() string {
+	prefix := strings.TrimSpace(c.Storage.Coordination.Prefix)
+	if prefix == "" {
+		return "indie:cluster"
+	}
+	return prefix
+}
+
+func (c Config) CoordinationLockTTL() time.Duration {
+	seconds := c.Storage.Coordination.LockTTLSeconds
+	if seconds <= 0 {
+		seconds = 15
+	}
+	return time.Duration(seconds) * time.Second
 }
 
 func (c Config) SSEAnalyzerTimeout() time.Duration {
@@ -778,6 +956,22 @@ func (c Config) EnterpriseAssetTTL() time.Duration {
 	return time.Duration(hours) * time.Hour
 }
 
+func (c Config) ControlPlaneStaleAfter() time.Duration {
+	seconds := c.ControlPlane.StaleAfterSeconds
+	if seconds <= 0 {
+		seconds = 90
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (c Config) ControlPlanePublishAckTimeout() time.Duration {
+	seconds := c.ControlPlane.PublishAckTimeoutSeconds
+	if seconds <= 0 {
+		seconds = 30
+	}
+	return time.Duration(seconds) * time.Second
+}
+
 func (c Config) EnterpriseOutboxMaxBytes() int64 {
 	maxMB := c.Enterprise.Outbox.MaxSizeMB
 	if maxMB <= 0 {
@@ -792,6 +986,33 @@ func (c Config) EnterpriseClockSkew() time.Duration {
 		seconds = 30
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+func normalizeDeploymentMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", DeploymentModeSingleNode:
+		return DeploymentModeSingleNode
+	case DeploymentModeClusteredActiveNode:
+		return DeploymentModeClusteredActiveNode
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func (c Config) DeploymentMode() string {
+	return normalizeDeploymentMode(c.Deployment.Mode)
+}
+
+func (c Config) IsClusteredDeployment() bool {
+	return c.DeploymentMode() == DeploymentModeClusteredActiveNode
+}
+
+func (c Config) NodeLocalChannels() []model.TrafficChannel {
+	return []model.TrafficChannel{model.ChannelLIPC, model.ChannelHostGuard}
+}
+
+func (c Config) GatewayIngressChannels() []model.TrafficChannel {
+	return []model.TrafficChannel{model.ChannelLHTTP, model.ChannelCHTTPS}
 }
 
 func (c Config) ChannelFailStrategy(channel model.TrafficChannel) model.FailStrategy {
@@ -833,6 +1054,9 @@ func applyPathDefaults(cfg *Config, configPath string) {
 	if !filepath.IsAbs(cfg.Audit.SQLitePath) {
 		cfg.Audit.SQLitePath = filepath.Join(base, cfg.Audit.SQLitePath)
 	}
+	if cfg.Storage.SharedState.SQLitePath != "" && !filepath.IsAbs(cfg.Storage.SharedState.SQLitePath) {
+		cfg.Storage.SharedState.SQLitePath = filepath.Join(base, cfg.Storage.SharedState.SQLitePath)
+	}
 	if cfg.Pricing.File != "" && !filepath.IsAbs(cfg.Pricing.File) {
 		cfg.Pricing.File = filepath.Join(base, cfg.Pricing.File)
 	}
@@ -862,6 +1086,9 @@ func applyPathDefaults(cfg *Config, configPath string) {
 	}
 	if cfg.Enterprise.BYOCA.LocalPrivateKeyPath != "" && !filepath.IsAbs(cfg.Enterprise.BYOCA.LocalPrivateKeyPath) {
 		cfg.Enterprise.BYOCA.LocalPrivateKeyPath = filepath.Join(base, cfg.Enterprise.BYOCA.LocalPrivateKeyPath)
+	}
+	if cfg.ControlPlane.PolicySigningKeyPath != "" && !filepath.IsAbs(cfg.ControlPlane.PolicySigningKeyPath) {
+		cfg.ControlPlane.PolicySigningKeyPath = filepath.Join(base, cfg.ControlPlane.PolicySigningKeyPath)
 	}
 }
 

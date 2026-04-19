@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateApprovalTimeoutZeroAllowed(t *testing.T) {
@@ -266,5 +267,96 @@ func TestSingleEntryValidationRejectsInvalidRouteAndAliasConflict(t *testing.T) 
 	}
 	if !strings.Contains(err.Error(), "maps to multiple providers") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestDeploymentValidationRequiresClusterIDInClusterMode(t *testing.T) {
+	cfg := Default()
+	cfg.Deployment.Mode = DeploymentModeClusteredActiveNode
+	cfg.Deployment.ClusterID = ""
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected clustered mode without cluster_id to fail")
+	}
+	if !strings.Contains(err.Error(), "deployment.cluster_id") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestDeploymentValidationAllowsSingleNodeDefaults(t *testing.T) {
+	cfg := Default()
+	if got := cfg.DeploymentMode(); got != DeploymentModeSingleNode {
+		t.Fatalf("expected default deployment mode %q, got %q", DeploymentModeSingleNode, got)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected default config to validate, got %v", err)
+	}
+}
+
+func TestSharedStateDriverDefaultsToSQLiteAndFallsBackToAuditPath(t *testing.T) {
+	cfg := Default()
+	cfg.Storage.SharedState.Driver = ""
+	cfg.Storage.SharedState.SQLitePath = ""
+	if got := cfg.SharedStateDriver(); got != "sqlite" {
+		t.Fatalf("expected shared state default driver sqlite, got %q", got)
+	}
+	if got := cfg.SharedStateSQLitePath(); got != cfg.Audit.SQLitePath {
+		t.Fatalf("expected shared state sqlite path to fall back to audit path, got %q", got)
+	}
+}
+
+func TestValidateSharedStatePostgresRequiresDSN(t *testing.T) {
+	cfg := Default()
+	cfg.Storage.SharedState.Driver = "postgres"
+	cfg.Storage.SharedState.PostgresDSN = ""
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected postgres shared-state config without dsn to fail")
+	}
+	if !strings.Contains(err.Error(), "storage.shared_state.postgres_dsn") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestApplyPathDefaultsRebasesSharedStateSQLitePath(t *testing.T) {
+	cfg := Default()
+	cfg.Storage.SharedState.SQLitePath = "./cluster-state.db"
+	baseDir := t.TempDir()
+	configPath := filepath.Join(baseDir, "indie.yaml")
+	if err := os.WriteFile(configPath, []byte("mode: strict\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	applyPathDefaults(&cfg, configPath)
+	if !strings.HasPrefix(cfg.Storage.SharedState.SQLitePath, baseDir) {
+		t.Fatalf("expected shared-state sqlite path to be rebased, got %s", cfg.Storage.SharedState.SQLitePath)
+	}
+}
+
+func TestValidateCoordinationRedisRequiresURL(t *testing.T) {
+	cfg := Default()
+	cfg.Storage.Coordination.Driver = "redis"
+	cfg.Storage.Coordination.RedisURL = ""
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatalf("expected redis coordination without url to fail")
+	}
+	if !strings.Contains(err.Error(), "storage.coordination.redis_url") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestCoordinationDefaults(t *testing.T) {
+	cfg := Default()
+	cfg.Storage.Coordination.Driver = ""
+	cfg.Storage.Coordination.Prefix = ""
+	cfg.Storage.Coordination.LockTTLSeconds = 0
+	if got := cfg.CoordinationDriver(); got != "memory" {
+		t.Fatalf("expected default coordination driver memory, got %q", got)
+	}
+	if got := cfg.CoordinationPrefix(); got != "indie:cluster" {
+		t.Fatalf("expected default coordination prefix, got %q", got)
+	}
+	if got := cfg.CoordinationLockTTL(); got != 15*time.Second {
+		t.Fatalf("expected default coordination lock ttl 15s, got %s", got)
 	}
 }

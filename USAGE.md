@@ -29,6 +29,55 @@ make check-full
 make walkthrough-p0
 ```
 
+## 2.1 启动速查
+
+日常使用优先看这一段，不用先翻部署文档。
+
+### Cluster 启动
+
+1. Docker 全量 cluster：
+
+```bash
+make cluster-docker-up
+make cluster-docker-status
+```
+
+2. 本地 cluster 一键启动：
+
+```bash
+make cluster-local-ready
+make cluster-local-status
+```
+
+这会自动完成：
+
+- 启动 Docker 共享依赖 `Postgres / Redis`
+- 本地启动两份 `indie` worker
+- 本地启动 `L-HTTP / C-HTTPS` LB 和 mock upstream
+
+3. 停止本地 cluster 一键入口：
+
+```bash
+make cluster-local-ready-stop
+```
+
+4. 如果你只想给本地 cluster 提供共享依赖：
+
+```bash
+make cluster-docker-deps-up
+make cluster-docker-deps-stop
+```
+
+默认地址：
+
+- Docker cluster dashboard: `http://127.0.0.1:27801/?token=cluster-demo-token` / `http://127.0.0.1:27802/?token=cluster-demo-token`
+- Docker cluster ingress: `http://127.0.0.1:27780` / `http://127.0.0.1:27781`
+- 本地 cluster dashboard: `http://127.0.0.1:28801/?token=cluster-demo-token` / `http://127.0.0.1:28802/?token=cluster-demo-token`
+- 本地 cluster ingress: `http://127.0.0.1:28780` / `http://127.0.0.1:28781`
+- 本地 cluster 默认共享依赖: `postgres://indie:indie@127.0.0.1:25432/indie_local?sslmode=disable` 和 `redis://127.0.0.1:26379/1`
+
+需要更完整的 cluster/HA 说明时，再看 `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`。
+
 ## 3. 可选：本地 SLM 验收
 
 ```bash

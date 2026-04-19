@@ -664,3 +664,116 @@ func TestHandleSemanticUnblock(t *testing.T) {
 		t.Fatalf("expected blocked session to be cleared")
 	}
 }
+
+func TestIndexHTMLContainsPolicyOpsPanel(t *testing.T) {
+	checks := []string{
+		"Policy Ops",
+		"policy_suggestion_actions",
+		"function renderPolicyOps()",
+		"/api/policy/suggestions/promote",
+		"/api/config/rollback",
+	}
+	for _, needle := range checks {
+		if !strings.Contains(indexHTML, needle) {
+			t.Fatalf("expected index HTML to contain %q", needle)
+		}
+	}
+}
+
+func TestHandleUISchemaIncludesPolicyEndpoints(t *testing.T) {
+	schema := defaultUISchema()
+	if schema.Endpoints["config_versions"] != "/api/config/versions" {
+		t.Fatalf("expected config_versions endpoint, got %q", schema.Endpoints["config_versions"])
+	}
+	if schema.Endpoints["policy_suggestions"] != "/api/policy/suggestions" {
+		t.Fatalf("expected policy_suggestions endpoint, got %q", schema.Endpoints["policy_suggestions"])
+	}
+	if schema.Endpoints["policy_action"] != "/api/policy/suggestions/action" {
+		t.Fatalf("expected policy_action endpoint, got %q", schema.Endpoints["policy_action"])
+	}
+}
+
+func TestHandleConfigVersionsUsesProvider(t *testing.T) {
+	s := &Server{}
+	s.SetConfigVersionsProvider(func(scope string, limit int) (map[string]any, error) {
+		if scope != "config" {
+			t.Fatalf("expected scope=config, got %q", scope)
+		}
+		if limit != 25 {
+			t.Fatalf("expected limit=25, got %d", limit)
+		}
+		return map[string]any{"items": []map[string]any{{"id": 7}}}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/config/versions?scope=config&limit=25", nil)
+	rr := httptest.NewRecorder()
+	s.handleConfigVersions(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	items, ok := body["items"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("expected one item, got %#v", body)
+	}
+}
+
+func TestHandleConfigRollbackRequiresHook(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodPost, "/api/config/rollback", bytes.NewBufferString(`{"version_id":3}`))
+	rr := httptest.NewRecorder()
+	s.handleConfigRollback(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandlePolicySuggestionsUsesProvider(t *testing.T) {
+	s := &Server{}
+	s.SetPolicySuggestionsProvider(func(status string, limit int) (map[string]any, error) {
+		if status != "pending_review" {
+			t.Fatalf("expected status=pending_review, got %q", status)
+		}
+		if limit != 10 {
+			t.Fatalf("expected limit=10, got %d", limit)
+		}
+		return map[string]any{"items": []map[string]any{{"id": 9, "status": status}}}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/policy/suggestions?status=pending_review&limit=10", nil)
+	rr := httptest.NewRecorder()
+	s.handlePolicySuggestions(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandlePolicySuggestionPromoteRequiresEvidenceKey(t *testing.T) {
+	s := &Server{}
+	s.SetPolicySuggestionPromoteHook(func(PolicySuggestionPromoteRequest) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/policy/suggestions/promote", bytes.NewBufferString(`{"mode":"guardrail"}`))
+	rr := httptest.NewRecorder()
+	s.handlePolicySuggestionPromote(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandlePolicySuggestionActionUsesHook(t *testing.T) {
+	s := &Server{}
+	s.SetPolicySuggestionActionHook(func(req PolicySuggestionActionRequest) (map[string]any, error) {
+		if req.ID != 12 || req.Action != "validate" {
+			t.Fatalf("unexpected request: %#v", req)
+		}
+		return map[string]any{"ok": true, "item": map[string]any{"id": req.ID, "status": "validated"}}, nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/policy/suggestions/action", bytes.NewBufferString(`{"id":12,"action":"validate"}`))
+	rr := httptest.NewRecorder()
+	s.handlePolicySuggestionAction(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+}

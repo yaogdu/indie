@@ -24,6 +24,7 @@ import (
 	"indie/internal/approval"
 	"indie/internal/audit"
 	"indie/internal/channel"
+	"indie/internal/clusterstate"
 	"indie/internal/config"
 	"indie/internal/cost"
 	"indie/internal/egress"
@@ -55,7 +56,7 @@ func startChannelIngressServers(
 	ss *session.Store,
 	metric *metrics.Engine,
 	auditLogger *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	adapterRegistry *channel.Registry,
@@ -65,6 +66,7 @@ func startChannelIngressServers(
 	obfuscationEngine *obfuscator.Engine,
 	egressStore *egress.Store,
 	terminateChild func(),
+	gatewayReadyCheck func() (bool, string),
 	hostGuardStatus *hostGuardStatusTracker,
 	channelStatus *channelStatusTracker,
 ) (func(), error) {
@@ -100,6 +102,7 @@ func startChannelIngressServers(
 			approvalCache,
 			repoRoot,
 			terminateChild,
+			gatewayReadyCheck,
 			channelStatus,
 		)
 		if err != nil {
@@ -127,6 +130,7 @@ func startChannelIngressServers(
 			obfuscationEngine,
 			egressStore,
 			terminateChild,
+			gatewayReadyCheck,
 			channelStatus,
 		)
 		if err != nil {
@@ -199,19 +203,64 @@ func startChannelIngressServers(
 	return cleanup, nil
 }
 
+func writeGatewayReadyStatus(w http.ResponseWriter, readyCheck func() (bool, string)) {
+	if readyCheck == nil {
+		writeChannelJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	ready, state := readyCheck()
+	if ready {
+		writeChannelJSON(w, http.StatusOK, map[string]any{"ok": true, "ready": true, "state": state})
+		return
+	}
+	writeChannelJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "ready": false, "state": normalizeGatewayReadyState(state)})
+}
+
+func rejectGatewayTrafficIfNotReady(w http.ResponseWriter, channel model.TrafficChannel, readyCheck func() (bool, string), channelStatus *channelStatusTracker) bool {
+	if readyCheck == nil {
+		return false
+	}
+	ready, state := readyCheck()
+	if ready {
+		return false
+	}
+	state = normalizeGatewayReadyState(state)
+	reason := "NODE_NOT_READY:" + state
+	if channelStatus != nil {
+		channelStatus.SetLastError(channel, reason)
+	}
+	writeChannelJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"decision": model.Deny,
+		"reason":   reason,
+		"channel":  channel,
+		"ready":    false,
+		"state":    state,
+	})
+	return true
+}
+
+func normalizeGatewayReadyState(state string) string {
+	state = strings.TrimSpace(state)
+	if state == "" {
+		return string(clusterstate.NodeStateStarting)
+	}
+	return state
+}
+
 func newLHTTPServer(
 	listen string,
 	state *runtimeState,
 	ss *session.Store,
 	metric *metrics.Engine,
 	auditLogger *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	adapterRegistry *channel.Registry,
 	approvalCache *approval.Cache,
 	repoRoot string,
 	terminateChild func(),
+	gatewayReadyCheck func() (bool, string),
 	channelStatus *channelStatusTracker,
 ) (*http.Server, error) {
 	listen = strings.TrimSpace(listen)
@@ -224,6 +273,9 @@ func newLHTTPServer(
 		if r.Method != http.MethodPost {
 			writeChannelJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 			channelStatus.SetLastError(model.ChannelLHTTP, "method not allowed")
+			return
+		}
+		if rejectGatewayTrafficIfNotReady(w, model.ChannelLHTTP, gatewayReadyCheck, channelStatus) {
 			return
 		}
 		if !state.ChannelEnabled(model.ChannelLHTTP) {
@@ -303,6 +355,9 @@ func newLHTTPServer(
 	}
 	singleEntryHandler := func(w http.ResponseWriter, r *http.Request) {
 		cfg := state.Config()
+		if rejectGatewayTrafficIfNotReady(w, model.ChannelLHTTP, gatewayReadyCheck, channelStatus) {
+			return
+		}
 		if !cfg.Channels.SingleEntry.Enabled {
 			writeChannelJSON(w, http.StatusNotFound, map[string]any{"error": "single entry route disabled"})
 			return
@@ -357,7 +412,7 @@ func newLHTTPServer(
 	mux.HandleFunc("/rpc", handler)
 	mux.HandleFunc("/v1/tools/call", handler)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeChannelJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeGatewayReadyStatus(w, gatewayReadyCheck)
 	})
 	mux.HandleFunc("/", singleEntryHandler)
 
@@ -374,7 +429,7 @@ func newCHTTPSServer(
 	ss *session.Store,
 	metric *metrics.Engine,
 	auditLogger *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	adapterRegistry *channel.Registry,
@@ -384,6 +439,7 @@ func newCHTTPSServer(
 	obfuscationEngine *obfuscator.Engine,
 	egressStore *egress.Store,
 	terminateChild func(),
+	gatewayReadyCheck func() (bool, string),
 	channelStatus *channelStatusTracker,
 ) (*http.Server, error) {
 	listen = strings.TrimSpace(listen)
@@ -395,7 +451,10 @@ func newCHTTPSServer(
 		// Avoid ServeMux canonical redirects on CONNECT authority-form targets.
 		// Keep a direct handler so CONNECT requests are evaluated by indie rather than 301-redirected.
 		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
-			writeChannelJSON(w, http.StatusOK, map[string]any{"ok": true})
+			writeGatewayReadyStatus(w, gatewayReadyCheck)
+			return
+		}
+		if rejectGatewayTrafficIfNotReady(w, model.ChannelCHTTPS, gatewayReadyCheck, channelStatus) {
 			return
 		}
 		if r.Method != http.MethodConnect {
@@ -594,7 +653,7 @@ func newHostGuardServer(
 	ss *session.Store,
 	metric *metrics.Engine,
 	auditLogger *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	adapterRegistry *channel.Registry,
@@ -831,7 +890,7 @@ func handleSingleEntryProxyRequest(
 	ss *session.Store,
 	metric *metrics.Engine,
 	auditLogger *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	adapterRegistry *channel.Registry,
@@ -1291,7 +1350,7 @@ func evaluateChannelCall(
 	ss *session.Store,
 	metric *metrics.Engine,
 	auditLogger *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	adapterRegistry *channel.Registry,
@@ -1595,7 +1654,7 @@ func mitmConnect(
 	ss *session.Store,
 	metric *metrics.Engine,
 	auditLogger *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	adapterRegistry *channel.Registry,

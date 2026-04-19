@@ -1,0 +1,118 @@
+mode: strict
+fail_strategy: fail_closed
+protocol: auto
+policy_file: /etc/indie/policy.default.yaml
+
+deployment:
+  mode: clustered-active-active
+  node_id: worker-a
+  cluster_id: demo-cluster
+
+channels:
+  l_ipc:
+    enabled: true
+    fail_strategy: fail_closed
+  l_http:
+    enabled: true
+    listen: 0.0.0.0:17780
+    fail_strategy: fail_closed
+    max_body_bytes: 8388608
+  c_https:
+    enabled: true
+    listen: 0.0.0.0:17781
+    fail_strategy: fail_closed
+    max_body_bytes: 2097152
+    allowlist:
+      - mock-openai.local
+      - mock-claude.local
+      - api.openai.com
+      - auth.openai.com
+      - api.anthropic.com
+    ca_cert_path: /etc/indie/certs/indie_ca.crt
+    ca_key_path: /etc/indie/certs/indie_ca.key
+    leaf_ttl_seconds: 600
+  single_entry:
+    enabled: true
+    max_body_bytes: 8388608
+    protocol_routes:
+      openai_compatible: http://mock-openai:8080/v1
+      claude_code: http://mock-claude:8080/v1
+      default: http://mock-openai:8080/v1
+    provider_aliases:
+      openai: openai
+      claude: claude
+    model_aliases:
+      gpt-5.3-codex: openai
+      gpt-5.4: openai
+      claude-4.6: claude
+
+audit:
+  sqlite_path: /var/lib/indie/audit.db
+  retention_days: 30
+  max_size_gb: 5
+  buffer: 2048
+
+storage:
+  shared_state:
+    driver: postgres
+    postgres_dsn: postgres://indie:indie@postgres:5432/indie?sslmode=disable
+  coordination:
+    driver: redis
+    redis_url: redis://redis:6379/0
+    prefix: indie:cluster-demo
+    lock_ttl_seconds: 15
+
+console:
+  listen: 0.0.0.0:17800
+  access_token: cluster-demo-token
+  auto_generate_token: false
+
+sessions:
+  window_seconds: 300
+  max_sessions: 10000
+  session_ttl_min: 30
+  max_events_window: 4096
+
+pricing:
+  file: /etc/indie/pricing.json
+  max_stale_days: 7
+  refresh_seconds: 3600
+  request_timeout_seconds: 3
+  signature_header: X-Price-Signature
+
+approval:
+  timeout_seconds: 60
+  webhook_timeout_seconds: 3
+
+cost:
+  enabled: true
+  task_budget_usd: 10
+  terminate_on_exceed: false
+  default_input_per_1k_usd: 0.0015
+  default_output_per_1k_usd: 0.006
+
+semantic:
+  enabled: true
+  queue_size: 2048
+  workers: 2
+  window_seconds: 300
+  risk_threshold: 10
+  risky_burst: 4
+  llm_enabled: false
+  llm_endpoint: http://127.0.0.1:11434/v1/chat/completions
+  llm_model: qwen2.5:3b-instruct
+  llm_timeout_ms: 800
+  llm_min_heuristic_score: 2
+  llm_score_weight: 1
+
+sse:
+  enabled: false
+  threshold_bytes: 4096
+  max_buffer_bytes: 65536
+  queue_size: 256
+  workers: 1
+  analyzer_timeout_ms: 500
+  fail_strategy: fail_open
+
+enterprise:
+  enabled: false

@@ -14,6 +14,7 @@ type channelRuntimeStatus struct {
 	listen      string
 	supported   bool
 	ready       bool
+	scope       string
 	lastError   string
 	lastErrorAt time.Time
 	lastEvent   time.Time
@@ -49,24 +50,28 @@ func (t *channelStatusTracker) applyConfigLocked(cfg config.Config, hostSupporte
 			listen:    "",
 			supported: true,
 			ready:     true,
+			scope:     "node-local",
 		},
 		model.ChannelLHTTP: {
 			enabled:   cfg.Channels.LHTTP.Enabled,
 			listen:    strings.TrimSpace(cfg.Channels.LHTTP.Listen),
 			supported: true,
 			ready:     strings.TrimSpace(cfg.Channels.LHTTP.Listen) != "",
+			scope:     "gateway-ingress",
 		},
 		model.ChannelCHTTPS: {
 			enabled:   cfg.Channels.CHTTPS.Enabled,
 			listen:    strings.TrimSpace(cfg.Channels.CHTTPS.Listen),
 			supported: true,
 			ready:     strings.TrimSpace(cfg.Channels.CHTTPS.Listen) != "",
+			scope:     "gateway-ingress",
 		},
 		model.ChannelHostGuard: {
 			enabled:   cfg.HostGuard.Enabled,
 			listen:    strings.TrimSpace(cfg.HostGuard.Listen),
 			supported: hostSupported,
 			ready:     hostSupported && strings.TrimSpace(cfg.HostGuard.Listen) != "",
+			scope:     "node-local",
 		},
 	}
 	for ch, st := range current {
@@ -184,6 +189,7 @@ func (t *channelStatusTracker) snapshotOne(channel model.TrafficChannel) map[str
 		"supported":      item.supported,
 		"ready":          item.ready,
 		"runtime_status": status,
+		"scope":          item.scope,
 		"last_error":     item.lastError,
 		"last_error_at":  lastErrorAt,
 		"last_event_at":  lastEvent,

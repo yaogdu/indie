@@ -1,4 +1,4 @@
-.PHONY: build test integration-test smoke-m2 smoke-m3 smoke-claude smoke-slm smoke-all fault-inject load-baseline check check-full check-scenarios check-scenarios-quick docker-build docker-up docker-down walkthrough-p0 walkthrough-host-guard walkthrough-dashboard-full seed-dashboard-data start stop restart status logs codex-via-indie macos-proxy-on macos-proxy-off
+.PHONY: build test integration-test smoke-m2 smoke-m3 smoke-claude smoke-slm smoke-all fault-inject load-baseline perf-baseline perf-baseline-test check check-full check-scenarios check-scenarios-quick check-release docker-build docker-up docker-down walkthrough-p0 walkthrough-host-guard walkthrough-dashboard-full walkthrough-control-plane-ha walkthrough-cluster-compose walkthrough-cluster-local cluster-docker-up cluster-docker-deps-up cluster-docker-stop cluster-docker-deps-stop cluster-docker-down cluster-docker-status cluster-docker-logs cluster-local-up cluster-local-ready cluster-local-stop cluster-local-ready-stop cluster-local-status cluster-local-logs seed-dashboard-data start stop restart status logs codex-via-indie macos-proxy-on macos-proxy-off
 
 build:
 	go build ./...
@@ -27,12 +27,18 @@ fault-inject:
 	bash ./scripts/fault_missing_policy.sh
 	bash ./scripts/fault_malformed_pricing.sh
 
+perf-baseline:
+	bash ./scripts/perf_baseline.sh
+
+perf-baseline-test:
+	bash ./scripts/test_perf_baseline_report.sh
+
 load-baseline:
 	bash ./scripts/load_baseline.sh
 
 check: test smoke-all
 
-check-full: test integration-test fault-inject smoke-all
+check-full: test integration-test fault-inject smoke-all perf-baseline-test
 
 check-scenarios:
 	bash ./scripts/check_all_scenarios.sh
@@ -57,6 +63,59 @@ walkthrough-host-guard:
 
 walkthrough-dashboard-full:
 	bash ./scripts/walkthrough_dashboard_full.sh
+
+walkthrough-control-plane-ha:
+	bash ./scripts/walkthrough_control_plane_ha.sh
+
+walkthrough-cluster-compose:
+	bash ./scripts/walkthrough_cluster_compose.sh
+
+walkthrough-cluster-local:
+	bash ./scripts/walkthrough_cluster_local.sh
+
+cluster-docker-up:
+	bash ./scripts/cluster_docker.sh up
+
+cluster-docker-deps-up:
+	bash ./scripts/cluster_docker.sh up --deps-only
+
+cluster-docker-stop:
+	bash ./scripts/cluster_docker.sh stop
+
+cluster-docker-deps-stop:
+	bash ./scripts/cluster_docker.sh stop --deps-only
+
+cluster-docker-down:
+	bash ./scripts/cluster_docker.sh down
+
+cluster-docker-status:
+	bash ./scripts/cluster_docker.sh status
+
+cluster-docker-logs:
+	bash ./scripts/cluster_docker.sh logs
+
+cluster-local-up:
+	bash ./scripts/cluster_local.sh up
+
+cluster-local-ready:
+	bash ./scripts/cluster_docker.sh up --deps-only
+	bash ./scripts/cluster_local.sh up
+
+cluster-local-stop:
+	bash ./scripts/cluster_local.sh stop
+
+cluster-local-ready-stop:
+	bash ./scripts/cluster_local.sh stop
+	bash ./scripts/cluster_docker.sh stop --deps-only
+
+cluster-local-status:
+	bash ./scripts/cluster_local.sh status
+
+cluster-local-logs:
+	bash ./scripts/cluster_local.sh logs
+
+check-release:
+	bash ./scripts/check_release.sh
 
 seed-dashboard-data:
 	bash ./scripts/dashboard_seed_data.sh

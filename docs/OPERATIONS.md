@@ -2,7 +2,7 @@
 
 ## 1. 启动方式
 
-### 1.1 本地二进制
+### 1.1 普通模式（本地二进制 / 非 Docker）
 
 ```bash
 go build -o ./bin/indie ./cmd/indie
@@ -10,7 +10,7 @@ go build -o ./bin/demo-mcp ./cmd/demo-mcp
 ./bin/indie exec --config ./indie.yaml -- ./bin/demo-mcp
 ```
 
-### 1.2 Docker Compose
+### 1.2 Docker 模式
 
 ```bash
 docker compose up -d --build
@@ -71,6 +71,43 @@ bash ./scripts/check_all_scenarios.sh --with-slm --continue-on-fail --keep-logs
 - 每个场景都会输出 `PASS/FAIL`、耗时、日志文件路径。
 - 末尾 `summary` 表是最终门禁结果。
 - `--keep-logs` 时日志目录会保留，便于排查失败步骤。
+
+### 1.5 发布门禁（release gate）
+
+标准入口：
+
+```bash
+make check-release
+```
+
+集群 E2E 选择逻辑：
+
+- `auto`：优先使用 Docker Compose；若 Docker daemon 不可用，则回退到 local cluster 模式
+- `docker`：强制 `deploy/cluster/docker-compose.yaml`
+- `local`：强制 non-Docker local runner，需要真实共享 Postgres/Redis
+
+示例：
+
+```bash
+# Docker 模式，可额外指定镜像源
+export INDIE_BUILD_GO_IMAGE='your-registry/library/golang:1.23-alpine'
+export INDIE_RUNTIME_IMAGE='your-registry/library/alpine:3.20'
+export POSTGRES_IMAGE='your-registry/library/postgres:16-alpine'
+export REDIS_IMAGE='your-registry/library/redis:7-alpine'
+export NGINX_IMAGE='your-registry/library/nginx:1.27-alpine'
+export MOCK_ECHO_IMAGE='your-registry/mendhak/http-https-echo:31'
+bash ./scripts/check_release.sh --cluster-mode docker
+
+export CLUSTER_SHARED_POSTGRES_DSN='postgres://indie:indie@127.0.0.1:5432/indie?sslmode=disable'
+export CLUSTER_COORD_REDIS_URL='redis://127.0.0.1:6379/0'
+bash ./scripts/check_release.sh --cluster-mode local
+```
+
+`check-release` 默认包含：
+
+- `check_all_scenarios.sh`
+- `test_perf_baseline_report.sh`
+- cluster E2E（docker 或 local 二选一，覆盖 L-HTTP、single-entry、C-HTTPS 和 worker failover）
 
 ## 2. 鉴权访问
 
@@ -163,7 +200,74 @@ curl -s -H "Authorization: Bearer <ACCESS_TOKEN>" \
   "http://127.0.0.1:17800/api/approvals/history?status=DENIED&window=24h&limit=200"
 ```
 
+## 5.1 策略工具、建议规则与配置历史
+
+本版本已支持本地策略校验/测试、建议规则草稿、配置版本历史与回滚。
+
+常用 CLI：
+
+```bash
+indie policy validate --file ./policy.default.yaml
+indie policy test --file ./policy.default.yaml
+indie policy test --file ./policy.default.yaml --payload 'rm -rf /tmp'
+```
+
+Dashboard / API 入口：
+
+- `Policy Ops`：审核 `GUARD / RELAX` 建议、编辑 draft、执行 `validate / test / apply / dismiss`
+- 配置版本列表：`GET /api/config/versions`
+- 配置回滚：`POST /api/config/rollback`
+- 建议规则列表：`GET /api/policy/suggestions`
+- 建议规则动作：`POST /api/policy/suggestions/action`
+- 建议规则升级为新版本：`POST /api/policy/suggestions/promote`
+
+运行建议：
+
+1. 先 `validate`，再 `test`，最后 `apply`；不要跳过校验直接生效。
+2. 所有建议规则默认只会停留在 draft/pending，不会自动生效。
+3. 每次 `Settings` 保存后，到 `Config Versions` 核对 `version/source/applied_kind`。
+4. 执行回滚后，核对 `applied_runtime_fields`、`restart_required_fields` 与 `handoff_status` 是否符合预期。
+
+快速示例：
+
+```bash
+curl -s -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  http://127.0.0.1:17800/api/config/versions
+
+curl -s -X POST \
+  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"version":2,"reason":"rollback acceptance"}' \
+  http://127.0.0.1:17800/api/config/rollback
+```
+
+## 5.2 性能基线
+
+标准入口：
+
+```bash
+make perf-baseline
+```
+
+输出：
+
+- 时间戳目录：默认 `/tmp/indie-perf-baseline-*`
+- 汇总报告：`report.md`
+- 原始结果：`policy_bench.txt`、`audit_bench.txt`、`session_bench.txt`、`sidecar_bench.txt`、`memory_footprint.txt`
+
+当前基线关注 6 项：
+
+- `P0 intercept latency`
+- `Triad association latency`
+- `Audit write latency`
+- `Concurrent session support`
+- `Sidecar pass-through latency`
+- `Memory footprint`
+
+详细格式与目标阈值见 `docs/PERFORMANCE_BASELINE.md`。
+
 ## 6. 常见告警与处置
+
 
 ### 6.1 readiness 失败
 
@@ -246,6 +350,29 @@ M1 -> M2 -> M3 的灰度与回滚开关清单见：
 - Outbox 溢出淘汰：`bash ./scripts/fault_outbox_overflow.sh`
 - 控制面断连：`bash ./scripts/fault_control_disconnect.sh`
 
+### 9.5 Control Plane MVP
+
+控制面单机版 MVP 已可运行，运维说明见：
+
+- `docs/CONTROL_PLANE_MVP.md`
+
+最小操作顺序：
+
+```bash
+go build -o ./bin/control-plane ./cmd/control-plane
+./bin/control-plane --config ./indie.yaml
+./bin/indie exec --config ./indie.yaml -- ./bin/demo-mcp
+```
+
+控制面常用入口：
+
+- Dashboard：`http://127.0.0.1:17820/?token=<CONTROL_PLANE_TOKEN>`
+- Overview：`GET /api/v1/cluster/overview`
+- Nodes：`GET /api/v1/cluster/nodes`
+- Publish：`POST /api/v1/policies/publish`
+- Deliveries：`GET /api/v1/policies/deliveries`
+- Audit ingest：`POST /api/v1/audit/ingest`（兼容 `/ws/api/v1/audit/ingest`）
+
 ## 10. DoD 验收清单（V4 Enterprise）
 
 - [ ] 控制链路：WebSocket+TLS 能连接并断线重连
@@ -322,3 +449,46 @@ bash ./scripts/host_guard_exec.sh --session-id s-demo -- rm -rf ./tmp
 4. Dashboard 校验：
    - `HOST-GUARD` 状态为 `disabled`
    - `L-IPC/L-HTTP/C-HTTPS` 状态仍为 `ready` 或 `starting`
+
+## 10. Cluster Active-Active Runbook
+
+支持口径：
+
+- `single-node`: `Redis` 可选
+- `clustered-active-active`: 支持拓扑要求 `LB + Postgres + Redis`
+
+运维入口：
+
+- 参考部署：`deploy/cluster/docker-compose.yaml`
+- 详细说明：`docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`
+- 状态检查脚本：`scripts/check_cluster_support.sh`
+
+建议的 cluster 启动后核对命令：
+
+```bash
+bash ./scripts/check_cluster_support.sh \
+  --url http://127.0.0.1:27801 \
+  --token cluster-demo-token \
+  --expect-supported true \
+  --require-node-count 2
+```
+
+如果输出 warning，优先检查：
+
+1. `storage.shared_state.driver` 是否为 `postgres`
+2. `storage.shared_state.postgres_dsn` 是否可连通
+3. `storage.coordination.driver` 是否为 `redis`
+4. `storage.coordination.redis_url` 是否可连通
+5. worker 是否都注册到同一个 `deployment.cluster_id`
+
+Cluster 运维面板重点字段：
+
+- `cluster_support.supported_topology`
+- `cluster_support.warnings[]`
+- `cluster_operations.node_count`
+- `cluster_operations.stale_nodes`
+- `cluster_operations.state_counts`
+- `cluster_operations.pending_approval_count`
+- `cluster_operations.recent_config_versions[]`
+
+说明：`L-IPC / HOST-GUARD` 继续保持 node-local；即使 cluster 已启用，也不应作为 LB 后的共享入口来理解。

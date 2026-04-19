@@ -19,6 +19,7 @@ type Options struct {
 	AssociationWindow      time.Duration
 	UnknownEgressAllowlist []string
 	LocalhostBypass        bool
+	DisableTriad           bool
 }
 
 type Engine struct {
@@ -51,9 +52,12 @@ type fileConfig struct {
 }
 
 type fileRule struct {
-	ID     string         `yaml:"id"`
-	Action model.Decision `yaml:"action"`
-	Match  matchRule      `yaml:"match"`
+	ID          string         `yaml:"id"`
+	Category    string         `yaml:"category,omitempty"`
+	Description string         `yaml:"description,omitempty"`
+	References  []string       `yaml:"references,omitempty"`
+	Action      model.Decision `yaml:"action"`
+	Match       matchRule      `yaml:"match"`
 }
 
 type matchRule struct {
@@ -77,7 +81,7 @@ func NewEngineFromYAML(data []byte, opts Options) (*Engine, error) {
 	}
 	return &Engine{
 		rules: rules,
-		triad: newTriadEvaluator(opts),
+		triad: buildTriad(opts),
 	}, nil
 }
 
@@ -88,8 +92,15 @@ func NewEngineWithOptions(policyFile string, opts Options) (*Engine, error) {
 	}
 	return &Engine{
 		rules: rules,
-		triad: newTriadEvaluator(opts),
+		triad: buildTriad(opts),
 	}, nil
+}
+
+func buildTriad(opts Options) *triadEvaluator {
+	if opts.DisableTriad {
+		return nil
+	}
+	return newTriadEvaluator(opts)
 }
 
 func (e *Engine) Evaluate(_ context.Context, call *model.ToolCall, session *model.SessionContext) (model.Decision, string, error) {

@@ -378,6 +378,7 @@ rules:
 		nil,
 		nil,
 		nil,
+		newChannelStatusTracker(cfg, true),
 	)
 	if err != nil {
 		t.Fatalf("newCHTTPSServer: %v", err)

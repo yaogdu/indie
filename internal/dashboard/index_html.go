@@ -763,6 +763,168 @@ const indexHTML = `<!doctype html>
       font-weight: 700;
     }
 
+    .policy-shell {
+      display: grid;
+      grid-template-columns: 340px minmax(0, 1fr);
+      gap: 10px;
+      margin-top: 10px;
+      margin-bottom: 10px;
+    }
+
+    .policy-list {
+      padding: 10px;
+      display: grid;
+      gap: 8px;
+      max-height: 640px;
+      overflow: auto;
+    }
+
+    .policy-item {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #ffffff;
+      padding: 10px;
+      display: grid;
+      gap: 6px;
+      cursor: pointer;
+      transition: border-color .12s ease, box-shadow .12s ease, transform .12s ease;
+    }
+
+    .policy-item:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 16px rgba(18, 38, 58, 0.08);
+      border-color: #b6ccdf;
+    }
+
+    .policy-item.active {
+      border-color: #90bcdf;
+      background: #eef7ff;
+    }
+
+    .policy-item .title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #14304d;
+    }
+
+    .policy-item .meta {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .policy-item .summary {
+      font-size: 12px;
+      color: #31485f;
+      line-height: 1.45;
+    }
+
+    .policy-editor {
+      padding: 10px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .policy-empty {
+      padding: 18px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .policy-summary-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .policy-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 8px;
+    }
+
+    .policy-kv {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #f9fcff;
+      padding: 8px;
+      display: grid;
+      gap: 4px;
+    }
+
+    .policy-kv .k {
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .policy-kv .v {
+      color: #17304b;
+      font-size: 12px;
+      font-family: var(--mono);
+      word-break: break-word;
+    }
+
+    .policy-field {
+      display: grid;
+      gap: 6px;
+    }
+
+    .policy-field label {
+      font-size: 12px;
+      font-weight: 700;
+      color: #17304b;
+    }
+
+    .policy-input,
+    .policy-textarea,
+    .policy-select {
+      width: 100%;
+      font: inherit;
+      font-family: var(--mono);
+      font-size: 12px;
+      border: 1px solid var(--line-strong);
+      background: #f9fcff;
+      border-radius: 10px;
+      padding: 8px 10px;
+      color: #16263e;
+    }
+
+    .policy-textarea {
+      min-height: 74px;
+      resize: vertical;
+    }
+
+    .policy-textarea.code {
+      min-height: 260px;
+    }
+
+    .policy-report {
+      border: 1px dashed var(--line-strong);
+      border-radius: 10px;
+      background: #f8fcff;
+      padding: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: #1d3852;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .policy-version-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+
     .login-gate {
       position: fixed;
       inset: 0;
@@ -821,6 +983,8 @@ const indexHTML = `<!doctype html>
 
     @media (max-width: 1260px) {
       .cards { grid-template-columns: repeat(3, minmax(120px, 1fr)); }
+      .policy-shell,
+      .policy-version-grid { grid-template-columns: 1fr; }
     }
 
     @media (max-width: 920px) {
@@ -873,6 +1037,8 @@ const indexHTML = `<!doctype html>
       trafficProtocol: 'ALL',
       trafficProvider: 'ALL',
       trafficModel: 'ALL',
+      trafficNode: 'ALL',
+      trafficDeploymentMode: 'ALL',
       trafficRepo: 'ALL',
       trafficSession: '',
       trafficAPIKey: '',
@@ -884,12 +1050,16 @@ const indexHTML = `<!doctype html>
       costWindow: '24h',
       costAPIKey: '',
       costRepo: '',
+      costNode: '',
+      costDeploymentMode: 'ALL',
       auditItems: [],
       auditWindow: '24h',
       auditDecision: 'ALL',
       auditChannel: 'ALL',
       auditProtocol: 'ALL',
       auditProvider: 'ALL',
+      auditNode: 'ALL',
+      auditDeploymentMode: 'ALL',
       auditRepo: 'ALL',
       auditSession: '',
       auditAPIKey: '',
@@ -905,6 +1075,12 @@ const indexHTML = `<!doctype html>
       loginControlsBound: false,
       settingsDirty: false,
       settingsSaving: false,
+      policySuggestions: [],
+      policySuggestionStatus: 'ALL',
+      selectedPolicySuggestionID: 0,
+      policyVersions: [],
+      configVersions: [],
+      policyBusy: false,
       fieldMap: {}
     };
 
@@ -1097,6 +1273,7 @@ const indexHTML = `<!doctype html>
         {id: 'traffic', label: 'Traffic Logs'},
         {id: 'semantic', label: 'Semantic Alerts'},
         {id: 'history', label: 'Approval History'},
+        {id: 'policy', label: 'Policy Ops'},
         {id: 'settings', label: 'Settings'}
       ];
       root.innerHTML = items.map(function(item) {
@@ -1122,6 +1299,8 @@ const indexHTML = `<!doctype html>
         audit_channel: state.auditChannel,
         audit_protocol: state.auditProtocol,
         audit_provider: state.auditProvider,
+        audit_node: state.auditNode,
+        audit_deployment_mode: state.auditDeploymentMode,
         audit_repo: state.auditRepo,
         audit_session: state.auditSession,
         audit_api_key: state.auditAPIKey,
@@ -1146,6 +1325,8 @@ const indexHTML = `<!doctype html>
       state.auditChannel = pick('audit_channel', 'ALL') || 'ALL';
       state.auditProtocol = pick('audit_protocol', 'ALL') || 'ALL';
       state.auditProvider = pick('audit_provider', 'ALL') || 'ALL';
+      state.auditNode = pick('audit_node', 'ALL') || 'ALL';
+      state.auditDeploymentMode = pick('audit_deployment_mode', 'ALL') || 'ALL';
       state.auditRepo = pick('audit_repo', 'ALL') || 'ALL';
       state.auditSession = pick('audit_session', '');
       state.auditAPIKey = pick('audit_api_key', '');
@@ -1159,6 +1340,8 @@ const indexHTML = `<!doctype html>
       state.auditChannel = 'ALL';
       state.auditProtocol = 'ALL';
       state.auditProvider = 'ALL';
+      state.auditNode = 'ALL';
+      state.auditDeploymentMode = 'ALL';
       state.auditRepo = 'ALL';
       state.auditSession = '';
       state.auditAPIKey = '';
@@ -1176,6 +1359,8 @@ const indexHTML = `<!doctype html>
       const channel = String(state.auditChannel || 'ALL').toLowerCase();
       const protocol = String(state.auditProtocol || 'ALL').toLowerCase();
       const provider = String(state.auditProvider || 'ALL').toLowerCase();
+      const node = String(state.auditNode || 'ALL').toLowerCase();
+      const deploymentMode = String(state.auditDeploymentMode || 'ALL').toLowerCase();
       const repo = String(state.auditRepo || 'ALL').toLowerCase();
       const sessionNeedle = String(state.auditSession || '').trim().toLowerCase();
       const apiKeyNeedle = String(state.auditAPIKey || '').trim().toLowerCase();
@@ -1196,6 +1381,10 @@ const indexHTML = `<!doctype html>
         if (protocol !== 'all' && itemProtocol !== protocol) return false;
         const itemProvider = inferAuditProvider(item).toLowerCase();
         if (provider !== 'all' && itemProvider !== provider) return false;
+        const itemNode = auditNodeID(item).toLowerCase();
+        if (node !== 'all' && itemNode !== node) return false;
+        const itemDeploymentMode = auditDeploymentMode(item).toLowerCase();
+        if (deploymentMode !== 'all' && itemDeploymentMode !== deploymentMode) return false;
         const itemRepo = auditRepo(item).toLowerCase();
         if (repo !== 'all' && itemRepo !== repo) return false;
         const itemSession = String(item && item.session_id ? item.session_id : '').toLowerCase();
@@ -1214,6 +1403,8 @@ const indexHTML = `<!doctype html>
             String(item && item.method ? item.method : '').toLowerCase(),
             itemProtocol,
             itemProvider,
+            itemNode,
+            itemDeploymentMode,
             itemRepo,
             itemChannel,
             itemAPIKey,
@@ -1277,6 +1468,52 @@ const indexHTML = `<!doctype html>
       return '';
     }
 
+
+    function auditNodeID(item) {
+      const direct = String(item && item.node_id ? item.node_id : '').trim();
+      if (direct) return direct;
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      return String(identity.node_id || '').trim();
+    }
+
+    function auditDeploymentMode(item) {
+      const direct = String(item && item.deployment_mode ? item.deployment_mode : '').trim();
+      if (direct) return direct;
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      return String(identity.deployment_mode || '').trim();
+    }
+
+    function nodeDisplayLabel(nodeID, deploymentMode) {
+      const node = String(nodeID == null ? '' : nodeID).trim() || '-';
+      const mode = String(deploymentMode == null ? '' : deploymentMode).trim();
+      return mode ? (node + ' · ' + mode) : node;
+    }
+
+    function costNodeBreakdowns(item) {
+      const list = Array.isArray(item && item.node_breakdown) ? item.node_breakdown.filter(Boolean) : [];
+      if (list.length) return list;
+      const nodeID = auditNodeID(item);
+      const deploymentMode = auditDeploymentMode(item);
+      if (!nodeID && !deploymentMode) return [];
+      return [{
+        node_id: nodeID,
+        deployment_mode: deploymentMode,
+        requests: Number(item && item.requests || 0),
+        total_usd: Number(item && item.total_usd || 0),
+        last_seen: String(item && item.last_seen || '')
+      }];
+    }
+
+    function summarizeNodeBreakdowns(item, limit) {
+      const nodes = costNodeBreakdowns(item);
+      if (!nodes.length) return '-';
+      const counts = new Map();
+      nodes.forEach(function(node) {
+        bumpCountMap(counts, nodeDisplayLabel(node.node_id, node.deployment_mode), Number(node.requests || 0) || 1);
+      });
+      return summarizeCountMap(counts, limit || 3);
+    }
+
     function syncCostStateFromControls() {
       const pick = function(id, fallback) {
         const node = document.getElementById(id);
@@ -1286,6 +1523,8 @@ const indexHTML = `<!doctype html>
       state.costWindow = pick('cost_window', '24h') || '24h';
       state.costAPIKey = pick('cost_api_key', '');
       state.costRepo = pick('cost_repo', '');
+      state.costNode = pick('cost_node', '');
+      state.costDeploymentMode = pick('cost_deployment_mode', 'ALL') || 'ALL';
     }
 
     function applyCostStateToControls() {
@@ -1293,6 +1532,8 @@ const indexHTML = `<!doctype html>
         cost_window: state.costWindow,
         cost_api_key: state.costAPIKey,
         cost_repo: state.costRepo,
+        cost_node: state.costNode,
+        cost_deployment_mode: state.costDeploymentMode,
       };
       for (const key of Object.keys(map)) {
         const node = document.getElementById(key);
@@ -1305,6 +1546,8 @@ const indexHTML = `<!doctype html>
       state.costWindow = '24h';
       state.costAPIKey = '';
       state.costRepo = '';
+      state.costNode = '';
+      state.costDeploymentMode = 'ALL';
       applyCostStateToControls();
       renderCostAnalytics();
     }
@@ -1472,6 +1715,8 @@ const indexHTML = `<!doctype html>
       update('traffic_protocol', 'Protocol: ALL', uniqueTrafficValues(items.map(function(it) { return {protocol: inferAuditProtocol(it)}; }), 'protocol'), state.trafficProtocol);
       update('traffic_provider', 'Provider: ALL', uniqueTrafficValues(items.map(function(it) { return {provider: inferAuditProvider(it)}; }), 'provider'), state.trafficProvider);
       update('traffic_model', 'Model: ALL', uniqueTrafficValues(items.map(function(it) { return {model: auditModel(it)}; }), 'model'), state.trafficModel);
+      update('traffic_node', 'Node: ALL', uniqueTrafficValues(items.map(function(it) { return {node_id: auditNodeID(it)}; }), 'node_id'), state.trafficNode);
+      update('traffic_deployment_mode', 'Deployment: ALL', uniqueTrafficValues(items.map(function(it) { return {deployment_mode: auditDeploymentMode(it)}; }), 'deployment_mode'), state.trafficDeploymentMode);
       update('traffic_repo', 'Repo: ALL', uniqueTrafficRepoValues(items), state.trafficRepo);
     }
 
@@ -1488,6 +1733,8 @@ const indexHTML = `<!doctype html>
       update('audit_channel', 'Channel: ALL', uniqueTrafficValues(items, 'channel'), state.auditChannel);
       update('audit_protocol', 'Protocol: ALL', uniqueTrafficValues(items.map(function(it) { return {protocol: inferAuditProtocol(it)}; }), 'protocol'), state.auditProtocol);
       update('audit_provider', 'Provider: ALL', uniqueTrafficValues(items.map(function(it) { return {provider: inferAuditProvider(it)}; }), 'provider'), state.auditProvider);
+      update('audit_node', 'Node: ALL', uniqueTrafficValues(items.map(function(it) { return {node_id: auditNodeID(it)}; }), 'node_id'), state.auditNode);
+      update('audit_deployment_mode', 'Deployment: ALL', uniqueTrafficValues(items.map(function(it) { return {deployment_mode: auditDeploymentMode(it)}; }), 'deployment_mode'), state.auditDeploymentMode);
       update('audit_repo', 'Repo: ALL', uniqueTrafficRepoValues(items), state.auditRepo);
     }
 
@@ -1499,6 +1746,8 @@ const indexHTML = `<!doctype html>
       const protocol = String(state.trafficProtocol || 'ALL').toLowerCase();
       const provider = String(state.trafficProvider || 'ALL').toLowerCase();
       const model = String(state.trafficModel || 'ALL').toLowerCase();
+      const node = String(state.trafficNode || 'ALL').toLowerCase();
+      const deploymentMode = String(state.trafficDeploymentMode || 'ALL').toLowerCase();
       const repo = String(state.trafficRepo || 'ALL').toLowerCase();
       const sessionNeedle = String(state.trafficSession || '').trim().toLowerCase();
       const apiKeyNeedle = String(state.trafficAPIKey || '').trim().toLowerCase();
@@ -1522,6 +1771,10 @@ const indexHTML = `<!doctype html>
         if (protocol !== 'all' && itemProtocol !== protocol) return false;
         const itemProvider = inferAuditProvider(item).toLowerCase();
         if (provider !== 'all' && itemProvider !== provider) return false;
+        const itemNode = auditNodeID(item).toLowerCase();
+        if (node !== 'all' && itemNode !== node) return false;
+        const itemDeploymentMode = auditDeploymentMode(item).toLowerCase();
+        if (deploymentMode !== 'all' && itemDeploymentMode !== deploymentMode) return false;
         const itemModel = auditModel(item).toLowerCase();
         if (model !== 'all' && itemModel !== model) return false;
         const itemRepo = auditRepo(item).toLowerCase();
@@ -1542,6 +1795,8 @@ const indexHTML = `<!doctype html>
             String(item && item.method ? item.method : '').toLowerCase(),
             itemProtocol,
             itemProvider,
+            itemNode,
+            itemDeploymentMode,
             itemModel,
             itemRepo,
             itemTarget,
@@ -1624,6 +1879,10 @@ const indexHTML = `<!doctype html>
         function(item) { return apiKeyLabel(item && item.api_key); },
         function(item) { return inferAuditProvider(item) || ''; },
         6);
+      const nodes = trafficAggRows(filtered,
+        function(item) { return auditNodeID(item); },
+        function(item) { return auditDeploymentMode(item) || ''; },
+        6);
       const models = trafficAggRows(filtered,
         function(item) { return auditModel(item); },
         function(item) { return inferAuditProvider(item) || inferAuditProtocol(item) || ''; },
@@ -1642,6 +1901,9 @@ const indexHTML = `<!doctype html>
           return '<div class="ops-row">' + trafficHotKey(row.key, '') + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
         }),
         section('Active API Keys', keys, function(row) {
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+        }),
+        section('Active Nodes', nodes, function(row) {
           return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
         }),
         section('Active Models', models, function(row) {
@@ -1682,7 +1944,7 @@ const indexHTML = `<!doctype html>
       const sizeSel = document.getElementById('traffic_page_size');
       if (sizeSel) sizeSel.value = String(state.trafficPageSize);
       if (shown.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="18" style="color:#607186;">No traffic logs matched current filters.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="20" style="color:#607186;">No traffic logs matched current filters.</td></tr>';
         return;
       }
       tbody.innerHTML = shown.map(function(item) {
@@ -1698,6 +1960,8 @@ const indexHTML = `<!doctype html>
           '<td>' + esc(item.timestamp) + '</td>' +
           '<td>' + esc(item.request_id) + '</td>' +
           '<td>' + esc(item.session_id) + '</td>' +
+          '<td>' + esc(auditNodeID(item) || '-') + '</td>' +
+          '<td>' + esc(auditDeploymentMode(item) || '-') + '</td>' +
           '<td>' + esc(repo || '-') + '</td>' +
           '<td>' + esc(target || '-') + '</td>' +
           '<td>' + esc(path) + '</td>' +
@@ -1712,7 +1976,11 @@ const indexHTML = `<!doctype html>
           '<td>' + esc(item.tool_name) + '</td>' +
           '<td>' + decisionBadge(item.decision) + '</td>' +
           '<td><span title="' + esc(item.reason) + '">' + esc(shortReason(item.reason)) + '</span></td>' +
-          '<td><button class="btn-small" data-traffic-request="' + encodeURIComponent(String(item.request_id || '')) + '">DETAILS</button></td>' +
+          '<td><div class="action-row">' +
+            '<button class="btn-small" data-traffic-request="' + encodeURIComponent(String(item.request_id || '')) + '">DETAILS</button>' +
+            '<button class="btn-small" data-policy-promote-mode="guardrail" data-policy-request="' + encodeURIComponent(String(item.request_id || '')) + '" data-policy-record="' + esc(String(Number(item.record_id || 0))) + '">GUARD</button>' +
+            '<button class="btn-small warn" data-policy-promote-mode="exception" data-policy-request="' + encodeURIComponent(String(item.request_id || '')) + '" data-policy-record="' + esc(String(Number(item.record_id || 0))) + '">RELAX</button>' +
+          '</div></td>' +
           '</tr>';
       }).join('');
     }
@@ -1731,6 +1999,8 @@ const indexHTML = `<!doctype html>
       if (col.key === 'api_key') return esc(apiKeyLabel(value));
       if (col.key === 'protocol') return esc(inferAuditProtocol(item) || '-');
       if (col.key === 'provider') return esc(inferAuditProvider(item) || '-');
+      if (col.key === 'node_id') return esc(auditNodeID(item) || '-');
+      if (col.key === 'deployment_mode') return esc(auditDeploymentMode(item) || '-');
       if (col.key === 'model') return esc(auditModel(item) || '-');
       if (kind === 'decision_badge') return decisionBadge(value);
       if (kind === 'reason_short') return '<span title="' + esc(value) + '">' + esc(shortReason(value)) + '</span>';
@@ -1741,6 +2011,15 @@ const indexHTML = `<!doctype html>
         return '<div class="action-row">' +
           '<button class="btn-small allow" data-approval-request="' + encodeURIComponent(requestID) + '" data-approval-nonce="' + encodeURIComponent(nonce) + '" data-approval-decision="ALLOW">ALLOW</button>' +
           '<button class="btn-small deny" data-approval-request="' + encodeURIComponent(requestID) + '" data-approval-nonce="' + encodeURIComponent(nonce) + '" data-approval-decision="DENY">DENY</button>' +
+          '</div>';
+      }
+      if (kind === 'policy_suggestion_actions') {
+        const requestID = String(item.request_id || '');
+        const recordID = Number(item && item.record_id || 0);
+        if (!requestID && recordID <= 0) return '-';
+        return '<div class="action-row">' +
+          '<button class="btn-small" data-policy-promote-mode="guardrail" data-policy-request="' + encodeURIComponent(requestID) + '" data-policy-record="' + esc(String(recordID)) + '">GUARD</button>' +
+          '<button class="btn-small warn" data-policy-promote-mode="exception" data-policy-request="' + encodeURIComponent(requestID) + '" data-policy-record="' + esc(String(recordID)) + '">RELAX</button>' +
           '</div>';
       }
       if (kind === 'semantic_unblock_actions') {
@@ -2200,6 +2479,36 @@ const indexHTML = `<!doctype html>
         ['last_reload_at', fmtTime(process.last_reload_at)]
       ], handoffTail + reloadTail);
 
+      const clusterSupport = system.cluster_support || {};
+      const clusterOps = system.cluster_operations || {};
+      const stateCounts = clusterOps.state_counts || {};
+      const supportWarnings = Array.isArray(clusterSupport.warnings) ? clusterSupport.warnings : [];
+      const supportTail = supportWarnings.length
+        ? '<div style="margin-top:6px;color:var(--warn);">' + supportWarnings.map(function(item) { return '<div>' + esc(String(item || '')) + '</div>'; }).join('') + '</div>'
+        : '';
+      renderOpsRows('ops_cluster_support', [
+        ['enabled', clusterSupport.enabled],
+        ['supported_topology', clusterSupport.supported_topology],
+        ['shared_state_driver', clusterSupport.shared_state_driver || '-'],
+        ['coordination_driver', clusterSupport.coordination_driver || '-'],
+        ['warning_count', supportWarnings.length]
+      ], supportTail);
+
+      const versions = Array.isArray(clusterOps.recent_config_versions) ? clusterOps.recent_config_versions : [];
+      const approvals = Array.isArray(clusterOps.recent_approval_history) ? clusterOps.recent_approval_history : [];
+      const clusterTail =
+        (versions.length ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;"><div style="margin-bottom:4px;color:var(--muted);">Recent config versions</div>' + versions.slice(0, 6).map(function(item) { return '<div class="ops-row"><span class="k">' + esc(String(item.version || '-')) + '</span><span class="v">' + esc(fmtTime(item.applied_at) + ' @ ' + String(item.node_id || '-')) + '</span></div>'; }).join('') + '</div>' : '') +
+        (approvals.length ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;"><div style="margin-bottom:4px;color:var(--muted);">Recent approvals</div>' + approvals.slice(0, 6).map(function(item) { return '<div class="ops-row"><span class="k">' + esc(String(item.request_id || '-')) + '</span><span class="v">' + esc(String(item.status || '-') + ' · ' + fmtTime(item.updated_at || item.created_at)) + '</span></div>'; }).join('') + '</div>' : '');
+      renderOpsRows('ops_cluster_coordination', [
+        ['cluster_id', clusterOps.cluster_id || '-'],
+        ['node_count', clusterOps.node_count || 0],
+        ['ready_nodes', stateCounts.READY || 0],
+        ['draining_nodes', stateCounts.DRAINING || 0],
+        ['stale_nodes', clusterOps.stale_nodes || stateCounts.STALE || 0],
+        ['pending_approvals', clusterOps.pending_approval_count || 0],
+        ['max_heartbeat_lag_seconds', clusterOps.max_heartbeat_lag_seconds || 0]
+      ], clusterTail);
+
       const sse = system.sse || {};
       renderOpsRows('ops_sse', [
         ['enabled', sse.enabled],
@@ -2219,19 +2528,276 @@ const indexHTML = `<!doctype html>
       ], '');
     }
 
+    function refreshCostFilterOptions(sessions) {
+      const node = document.getElementById('cost_deployment_mode');
+      if (!node) return;
+      const values = uniqueTrafficValues((sessions || []).map(function(item) {
+        return {deployment_mode: auditDeploymentMode(item)};
+      }), 'deployment_mode');
+      const known = ['ALL'].concat(values || []);
+      node.innerHTML = known.map(function(v) {
+        return '<option value="' + esc(v) + '">' + esc(v === 'ALL' ? 'Deployment: ALL' : v) + '</option>';
+      }).join('');
+      node.value = known.includes(state.costDeploymentMode) ? state.costDeploymentMode : 'ALL';
+    }
+
+    function joinList(values, limit) {
+      const items = Array.isArray(values) ? values.filter(Boolean).map(function(item) {
+        return String(item).trim();
+      }).filter(Boolean) : [];
+      if (!items.length) return '-';
+      const max = Math.max(1, Number(limit) || 3);
+      if (items.length <= max) return items.join(', ');
+      return items.slice(0, max).join(', ') + ' +' + String(items.length - max);
+    }
+
+    function policyKindBadge(kind) {
+      const raw = String(kind || '').trim().toLowerCase();
+      if (raw === 'exception') return '<span class="badge approve">exception</span>';
+      return '<span class="badge hot">' + esc(raw || 'guardrail') + '</span>';
+    }
+
+    function policyStatusBadge(status) {
+      const raw = String(status || '').trim().toLowerCase();
+      let cls = 'approve';
+      if (raw === 'validated') cls = 'hot';
+      if (raw === 'tested' || raw === 'applied') cls = 'allow';
+      if (raw === 'dismissed') cls = 'deny';
+      return '<span class="badge ' + cls + '">' + esc(raw || '-') + '</span>';
+    }
+
+    function ensureSelectedPolicySuggestion() {
+      const items = Array.isArray(state.policySuggestions) ? state.policySuggestions : [];
+      if (!items.length) {
+        state.selectedPolicySuggestionID = 0;
+        return null;
+      }
+      const want = Number(state.selectedPolicySuggestionID || 0);
+      const found = items.find(function(item) {
+        return Number(item && item.id || 0) === want;
+      });
+      if (found) return found;
+      state.selectedPolicySuggestionID = Number(items[0] && items[0].id || 0);
+      return items[0];
+    }
+
+    function currentPolicySuggestion() {
+      return ensureSelectedPolicySuggestion();
+    }
+
+    function renderVersionRows(targetID, items, emptyLabel) {
+      const tbody = document.getElementById(targetID);
+      if (!tbody) return;
+      const rows = Array.isArray(items) ? items : [];
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="7" style="color:#607186;">No ' + esc(emptyLabel) + ' versions yet.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(function(item) {
+        return '<tr>' +
+          '<td>' + esc(fmtTime(item.created_at)) + '</td>' +
+          '<td>' + esc(item.source || '-') + '</td>' +
+          '<td><span title="' + esc(item.summary || '') + '">' + esc(shortPreview(item.summary || '-')) + '</span></td>' +
+          '<td><span title="' + esc(joinList(item.changed_fields, 8)) + '">' + esc(joinList(item.changed_fields, 3)) + '</span></td>' +
+          '<td><span title="' + esc(joinList(item.applied_fields, 8)) + '">' + esc(joinList(item.applied_fields, 3)) + '</span></td>' +
+          '<td><span title="' + esc(joinList(item.restart_fields, 8)) + '">' + esc(joinList(item.restart_fields, 3)) + '</span></td>' +
+          '<td><button class="btn-small warn" data-config-rollback="' + esc(String(Number(item.id || 0))) + '">ROLLBACK</button></td>' +
+          '</tr>';
+      }).join('');
+    }
+
+    function renderPolicyOps() {
+      const items = Array.isArray(state.policySuggestions) ? state.policySuggestions : [];
+      const summary = document.getElementById('policy_summary');
+      if (summary) {
+        summary.innerHTML = 'matched=' + esc(String(items.length)) + ' suggestions, config_versions=' + esc(String((state.configVersions || []).length)) + ', policy_versions=' + esc(String((state.policyVersions || []).length));
+      }
+      const statusSel = document.getElementById('policy_status');
+      if (statusSel) statusSel.value = String(state.policySuggestionStatus || 'ALL');
+
+      const list = document.getElementById('policy_suggestion_list');
+      if (list) {
+        if (!items.length) {
+          list.innerHTML = '<div class="policy-empty">No policy suggestions yet. Use GUARD or RELAX from Audit Timeline or Traffic Logs to create one.</div>';
+        } else {
+          list.innerHTML = items.map(function(item) {
+            const id = Number(item && item.id || 0);
+            const active = id === Number(state.selectedPolicySuggestionID || 0) ? ' active' : '';
+            const repo = auditRepo(item) || '-';
+            return '<div class="policy-item' + active + '" data-policy-select="' + esc(String(id)) + '">' +
+              '<div class="title">' + esc(item.title || ('Suggestion #' + String(id))) + '</div>' +
+              '<div class="meta">' + policyStatusBadge(item.status) + policyKindBadge(item.kind) + '<span>' + esc(fmtTime(item.updated_at || item.created_at)) + '</span></div>' +
+              '<div class="summary">' + esc(item.summary || shortReason(item.reason || '-')) + '</div>' +
+              '<div class="meta"><span>' + esc(String(item.channel || '-')) + '</span><span>' + esc(String(item.tool_name || '-')) + '</span><span>' + esc(repo) + '</span></div>' +
+            '</div>';
+          }).join('');
+        }
+      }
+
+      const item = ensureSelectedPolicySuggestion();
+      const editor = document.getElementById('policy_editor');
+      if (editor) {
+        if (!item) {
+          editor.innerHTML = '<div class="policy-empty">Select a suggestion to edit and validate it.</div>';
+        } else {
+          editor.innerHTML =
+            '<div class="policy-summary-row">' +
+              policyStatusBadge(item.status) +
+              policyKindBadge(item.kind) +
+              (item.validation_ok ? '<span class="badge allow">validate ok</span>' : '<span class="badge approve">validate pending</span>') +
+              (item.test_ok ? '<span class="badge allow">tests ok</span>' : '<span class="badge approve">tests pending</span>') +
+              (Number(item.applied_version_id || 0) > 0 ? '<span class="badge hot">version ' + esc(String(Number(item.applied_version_id || 0))) + '</span>' : '') +
+            '</div>' +
+            '<div class="policy-meta-grid">' +
+              '<div class="policy-kv"><div class="k">Evidence</div><div class="v">' + esc(String(item.evidence_type || '-') + ' / ' + String(item.evidence_ref || '-')) + '</div></div>' +
+              '<div class="policy-kv"><div class="k">Request</div><div class="v">' + esc(String(item.request_id || '-')) + '</div></div>' +
+              '<div class="policy-kv"><div class="k">Channel</div><div class="v">' + esc(String(item.channel || '-')) + '</div></div>' +
+              '<div class="policy-kv"><div class="k">Tool</div><div class="v">' + esc(String(item.tool_name || '-')) + '</div></div>' +
+              '<div class="policy-kv"><div class="k">Repo</div><div class="v">' + esc(auditRepo(item) || '-') + '</div></div>' +
+              '<div class="policy-kv"><div class="k">Reason</div><div class="v">' + esc(String(item.reason || '-')) + '</div></div>' +
+            '</div>' +
+            '<div class="policy-field"><label for="policy_title">Title</label><input id="policy_title" class="policy-input" value="' + esc(String(item.title || '')) + '" /></div>' +
+            '<div class="policy-field"><label for="policy_summary_text">Summary</label><textarea id="policy_summary_text" class="policy-textarea">' + esc(String(item.summary || '')) + '</textarea></div>' +
+            '<div class="policy-field"><label for="policy_insert_before">Insert Before Rule</label><input id="policy_insert_before" class="policy-input" value="' + esc(String(item.insert_before_rule_id || '')) + '" placeholder="SEC-004" /></div>' +
+            '<div class="policy-field"><label for="policy_review_note">Review Note</label><textarea id="policy_review_note" class="policy-textarea">' + esc(String(item.review_note || '')) + '</textarea></div>' +
+            '<div class="policy-field"><label for="policy_dismiss_reason">Dismiss Reason</label><input id="policy_dismiss_reason" class="policy-input" value="' + esc(String(item.dismissed_reason || '')) + '" placeholder="required for dismiss" /></div>' +
+            '<div class="policy-field"><label for="policy_draft_rule">Draft Rule YAML</label><textarea id="policy_draft_rule" class="policy-textarea code">' + esc(String(item.draft_rule_yaml || '')) + '</textarea></div>' +
+            '<div class="action-row">' +
+              '<button class="btn-small" data-policy-action="save">SAVE</button>' +
+              '<button class="btn-small warn" data-policy-action="validate">VALIDATE</button>' +
+              '<button class="btn-small warn" data-policy-action="test">RUN TESTS</button>' +
+              '<button class="btn-small allow" data-policy-action="apply">APPLY</button>' +
+              '<button class="btn-small deny" data-policy-action="dismiss">DISMISS</button>' +
+            '</div>' +
+            '<div class="policy-field"><label>Validation Report</label><div class="policy-report">' + esc(String(item.validation_report || 'No validation report yet.')) + '</div></div>' +
+            '<div class="policy-field"><label>Test Report</label><div class="policy-report">' + esc(String(item.test_report || 'No test report yet.')) + '</div></div>';
+        }
+      }
+
+      renderVersionRows('config_versions_tbody', state.configVersions, 'config');
+      renderVersionRows('policy_versions_tbody', state.policyVersions, 'policy');
+    }
+
+    function collectPolicySuggestionEdits() {
+      const item = currentPolicySuggestion();
+      if (!item) throw new Error('No policy suggestion selected');
+      return {
+        id: Number(item.id || 0),
+        title: String((document.getElementById('policy_title') || {}).value || '').trim(),
+        summary: String((document.getElementById('policy_summary_text') || {}).value || '').trim(),
+        insert_before_rule_id: String((document.getElementById('policy_insert_before') || {}).value || '').trim(),
+        review_note: String((document.getElementById('policy_review_note') || {}).value || '').trim(),
+        dismiss_reason: String((document.getElementById('policy_dismiss_reason') || {}).value || '').trim(),
+        draft_rule_yaml: String((document.getElementById('policy_draft_rule') || {}).value || '')
+      };
+    }
+
+    async function promotePolicySuggestion(requestID, recordID, mode) {
+      if (state.policyBusy) return;
+      if (!requestID && Number(recordID || 0) <= 0) return;
+      state.policyBusy = true;
+      try {
+        const res = await fetchJSON(state.schema.endpoints.policy_promote || '/api/policy/suggestions/promote', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({request_id: requestID || '', record_id: Number(recordID || 0), mode: mode || 'guardrail'})
+        });
+        if (res && res.item && res.item.id) {
+          state.selectedPolicySuggestionID = Number(res.item.id || 0);
+        }
+        showPanel('policy');
+        renderStatus('Policy suggestion created from evidence');
+        await refreshAll(true);
+      } catch (err) {
+        renderStatus('Policy suggestion create failed: ' + (err && err.message ? err.message : err), 'warn');
+      } finally {
+        state.policyBusy = false;
+      }
+    }
+
+    async function runPolicySuggestionAction(action) {
+      if (state.policyBusy) return;
+      let payload = null;
+      try {
+        payload = collectPolicySuggestionEdits();
+      } catch (err) {
+        renderStatus(err && err.message ? err.message : String(err), 'warn');
+        return;
+      }
+      if (action === 'dismiss' && !payload.dismiss_reason) {
+        renderStatus('Dismiss reason is required', 'warn');
+        return;
+      }
+      payload.action = action;
+      state.policyBusy = true;
+      try {
+        const res = await fetchJSON(state.schema.endpoints.policy_action || '/api/policy/suggestions/action', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(payload)
+        });
+        if (res && res.item && res.item.id) {
+          state.selectedPolicySuggestionID = Number(res.item.id || 0);
+        }
+        renderStatus('Policy action ' + action + ' completed');
+        await refreshAll(true);
+      } catch (err) {
+        renderStatus('Policy action failed: ' + (err && err.message ? err.message : err), 'warn');
+      } finally {
+        state.policyBusy = false;
+      }
+    }
+
+    async function rollbackRuntimeVersionRequest(versionID) {
+      if (state.policyBusy || Number(versionID || 0) <= 0) return;
+      state.policyBusy = true;
+      try {
+        await fetchJSON(state.schema.endpoints.config_rollback || '/api/config/rollback', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({version_id: Number(versionID || 0)})
+        });
+        renderStatus('Rollback applied for version ' + String(Number(versionID || 0)));
+        await refreshAll(true);
+      } catch (err) {
+        renderStatus('Rollback failed: ' + (err && err.message ? err.message : err), 'warn');
+      } finally {
+        state.policyBusy = false;
+      }
+    }
+
     function renderCostAnalytics() {
       const cost = (state.overview && state.overview.cost) || {};
       const sessions = Array.isArray(cost.sessions) ? cost.sessions.slice() : [];
+      refreshCostFilterOptions(sessions);
+      syncCostStateFromControls();
       const now = Date.now();
       const windowMS = costWindowMillis(state.costWindow);
       const apiKeyNeedle = String(state.costAPIKey || '').trim().toLowerCase();
       const repoNeedle = String(state.costRepo || '').trim().toLowerCase();
+      const nodeNeedle = String(state.costNode || '').trim().toLowerCase();
+      const deploymentMode = String(state.costDeploymentMode || 'ALL').trim().toLowerCase();
 
       const inWindow = function(lastSeen) {
         if (windowMS <= 0) return true;
         const ts = new Date(String(lastSeen || ''));
         if (Number.isNaN(ts.getTime())) return false;
         return (now - ts.getTime()) <= windowMS;
+      };
+      const matchesNode = function(item) {
+        const nodes = costNodeBreakdowns(item);
+        if (!nodeNeedle && deploymentMode === 'all') return true;
+        if (!nodes.length) {
+          if (nodeNeedle) return false;
+          return deploymentMode === 'all';
+        }
+        return nodes.some(function(node) {
+          const id = String(node && node.node_id || '').toLowerCase();
+          const mode = String(node && node.deployment_mode || '').toLowerCase();
+          if (nodeNeedle && !id.includes(nodeNeedle)) return false;
+          if (deploymentMode !== 'all' && mode !== deploymentMode) return false;
+          return true;
+        });
       };
 
       const filteredSessions = sessions.filter(function(item) {
@@ -2240,18 +2806,29 @@ const indexHTML = `<!doctype html>
         const apiKey = apiKeyLabel(item && item.api_key).toLowerCase();
         if (repoNeedle && !repo.includes(repoNeedle)) return false;
         if (apiKeyNeedle && !apiKey.includes(apiKeyNeedle)) return false;
+        if (!matchesNode(item)) return false;
         return true;
       });
 
       const keyBuckets = new Map();
       const repoBuckets = new Map();
+      const modelBuckets = new Map();
       let filteredTotalUSD = 0;
+      const accumulateNodes = function(target, item, fallbackRequests) {
+        const list = costNodeBreakdowns(item);
+        if (!list.length) return;
+        list.forEach(function(node) {
+          bumpCountMap(target, nodeDisplayLabel(node.node_id, node.deployment_mode), Number(node && node.requests || 0) || fallbackRequests || 1);
+        });
+      };
+
       for (const item of filteredSessions) {
         const provider = String(item && item.provider || '-');
         const apiKeyRaw = String(item && item.api_key || '');
         const apiKeyText = apiKeyLabel(apiKeyRaw);
         const repoPath = String(item && item.repo_path || '-');
         const model = String(item && item.model || '').trim();
+        const protocol = String(item && item.protocol || '').trim();
         const totalUSD = Number(item && item.total_usd || 0);
         const input = Number(item && item.input_tokens || 0);
         const output = Number(item && item.output_tokens || 0);
@@ -2275,6 +2852,7 @@ const indexHTML = `<!doctype html>
             session_count: 0,
             repos: new Set(),
             models: new Map(),
+            nodes: new Map(),
           };
           keyBuckets.set(keyID, keyItem);
         }
@@ -2286,6 +2864,7 @@ const indexHTML = `<!doctype html>
         keyItem.session_count += 1;
         keyItem.repos.add(repoPath);
         bumpCountMap(keyItem.models, model, requests);
+        accumulateNodes(keyItem.nodes, item, requests);
         if (String(lastSeen).localeCompare(String(keyItem.last_seen || '')) > 0) {
           keyItem.last_seen = lastSeen;
         }
@@ -2303,6 +2882,7 @@ const indexHTML = `<!doctype html>
             total_usd: 0,
             last_seen: lastSeen,
             models: new Map(),
+            nodes: new Map(),
           };
           repoBuckets.set(repoPath, repoItem);
         }
@@ -2314,8 +2894,42 @@ const indexHTML = `<!doctype html>
         repoItem.requests += requests;
         repoItem.total_usd += totalUSD;
         bumpCountMap(repoItem.models, model, requests);
+        accumulateNodes(repoItem.nodes, item, requests);
         if (String(lastSeen).localeCompare(String(repoItem.last_seen || '')) > 0) {
           repoItem.last_seen = lastSeen;
+        }
+
+        if (model) {
+          const modelID = provider + '\n' + protocol + '\n' + model;
+          let modelItem = modelBuckets.get(modelID);
+          if (!modelItem) {
+            modelItem = {
+              provider: provider,
+              protocol: protocol,
+              model: model,
+              sessions: 0,
+              repos: new Set(),
+              api_keys: new Set(),
+              input_tokens: 0,
+              output_tokens: 0,
+              requests: 0,
+              total_usd: 0,
+              last_seen: lastSeen,
+              nodes: new Map(),
+            };
+            modelBuckets.set(modelID, modelItem);
+          }
+          modelItem.sessions += 1;
+          modelItem.repos.add(repoPath);
+          modelItem.api_keys.add(provider + '\n' + apiKeyText);
+          modelItem.input_tokens += input;
+          modelItem.output_tokens += output;
+          modelItem.requests += requests;
+          modelItem.total_usd += totalUSD;
+          accumulateNodes(modelItem.nodes, item, requests);
+          if (String(lastSeen).localeCompare(String(modelItem.last_seen || '')) > 0) {
+            modelItem.last_seen = lastSeen;
+          }
         }
       }
 
@@ -2326,6 +2940,7 @@ const indexHTML = `<!doctype html>
           repo_count: item.repos.size,
           sessions: item.session_count,
           models: summarizeCountMap(item.models, 3),
+          nodes: summarizeCountMap(item.nodes, 3),
           input_tokens: item.input_tokens,
           output_tokens: item.output_tokens,
           requests: item.requests,
@@ -2346,6 +2961,28 @@ const indexHTML = `<!doctype html>
           sessions: item.sessions,
           blocked_sessions: item.blocked_sessions,
           models: summarizeCountMap(item.models, 4),
+          nodes: summarizeCountMap(item.nodes, 3),
+          input_tokens: item.input_tokens,
+          output_tokens: item.output_tokens,
+          requests: item.requests,
+          total_usd: item.total_usd,
+          last_seen: item.last_seen,
+        };
+      }).sort(function(a, b) {
+        const diff = Number(b && b.total_usd || 0) - Number(a && a.total_usd || 0);
+        if (diff !== 0) return diff;
+        return String(b && b.last_seen || '').localeCompare(String(a && a.last_seen || ''));
+      });
+
+      const filteredModels = Array.from(modelBuckets.values()).map(function(item) {
+        return {
+          provider: item.provider,
+          protocol: item.protocol,
+          model: item.model,
+          sessions: item.sessions,
+          repo_count: item.repos.size,
+          api_key_count: item.api_keys.size,
+          nodes: summarizeCountMap(item.nodes, 3),
           input_tokens: item.input_tokens,
           output_tokens: item.output_tokens,
           requests: item.requests,
@@ -2363,6 +3000,7 @@ const indexHTML = `<!doctype html>
         summary.innerHTML =
           '<span>api_keys=' + esc(String(filteredKeys.length)) + '</span>' +
           '<span>repos=' + esc(String(filteredRepos.length)) + '</span>' +
+          '<span>models=' + esc(String(filteredModels.length)) + '</span>' +
           '<span>source_sessions=' + esc(String(filteredSessions.length)) + '</span>' +
           '<span>window=' + esc(String(state.costWindow || '24h')) + '</span>' +
           '<span>budget_usd=' + esc(formatValue(cost.budget_usd || 0, 'number:4')) + '</span>' +
@@ -2372,13 +3010,14 @@ const indexHTML = `<!doctype html>
       const keyBody = document.getElementById('cost_key_tbody');
       if (keyBody) {
         if (filteredKeys.length === 0) {
-          keyBody.innerHTML = '<tr><td colspan="10" style="color:#607186;">No API key cost records matched current filters. Only traffic that actually traversed indie is counted here.</td></tr>';
+          keyBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">No API key cost records matched current filters. Only traffic that actually traversed indie is counted here.</td></tr>';
         } else {
           keyBody.innerHTML = filteredKeys.map(function(item) {
             return '<tr>' +
               '<td>' + esc(String(item.provider || '-')) + '</td>' +
               '<td>' + esc(String(item.api_key || '-')) + '</td>' +
               '<td><span title="' + esc(String(item.models || '-')) + '">' + esc(item.models ? shortPreview(item.models) : '-') + '</span></td>' +
+              '<td><span title="' + esc(String(item.nodes || '-')) + '">' + esc(item.nodes ? shortPreview(item.nodes) : '-') + '</span></td>' +
               '<td>' + esc(String(Math.trunc(Number(item.repo_count || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.sessions || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.input_tokens || 0)))) + '</td>' +
@@ -2394,12 +3033,13 @@ const indexHTML = `<!doctype html>
       const repoBody = document.getElementById('cost_repo_tbody');
       if (repoBody) {
         if (filteredRepos.length === 0) {
-          repoBody.innerHTML = '<tr><td colspan="10" style="color:#607186;">No repo cost records matched current filters. If your current repo is not shown, its traffic likely is not traversing indie yet.</td></tr>';
+          repoBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">No repo cost records matched current filters. If your current repo is not shown, its traffic likely is not traversing indie yet.</td></tr>';
         } else {
           repoBody.innerHTML = filteredRepos.map(function(item) {
             return '<tr>' +
               '<td>' + esc(String(item.repo_path || '-')) + '</td>' +
               '<td><span title="' + esc(String(item.models || '-')) + '">' + esc(item.models ? shortPreview(item.models) : '-') + '</span></td>' +
+              '<td><span title="' + esc(String(item.nodes || '-')) + '">' + esc(item.nodes ? shortPreview(item.nodes) : '-') + '</span></td>' +
               '<td>' + esc(String(Math.trunc(Number(item.api_key_count || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.sessions || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.blocked_sessions || 0)))) + '</td>' +
@@ -2408,6 +3048,29 @@ const indexHTML = `<!doctype html>
               '<td>' + esc(String(Math.trunc(Number(item.requests || 0)))) + '</td>' +
               '<td>' + esc(Number(item.total_usd || 0).toFixed(4)) + '</td>' +
               '<td>' + esc(fmtTime(item.last_seen)) + '</td>' +
+              '</tr>';
+          }).join('');
+        }
+      }
+
+      const modelBody = document.getElementById('cost_model_tbody');
+      if (modelBody) {
+        if (filteredModels.length === 0) {
+          modelBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">No model cost records matched current filters.</td></tr>';
+        } else {
+          modelBody.innerHTML = filteredModels.map(function(item) {
+            return '<tr>' +
+              '<td>' + esc(String(item.provider || '-')) + '</td>' +
+              '<td>' + esc(String(item.protocol || '-')) + '</td>' +
+              '<td>' + esc(String(item.model || '-')) + '</td>' +
+              '<td><span title="' + esc(String(item.nodes || '-')) + '">' + esc(item.nodes ? shortPreview(item.nodes) : '-') + '</span></td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.repo_count || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.api_key_count || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.sessions || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.requests || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.input_tokens || 0)))) + '</td>' +
+              '<td>' + esc(String(Math.trunc(Number(item.output_tokens || 0)))) + '</td>' +
+              '<td>' + esc(Number(item.total_usd || 0).toFixed(4)) + '</td>' +
               '</tr>';
           }).join('');
         }
@@ -2718,6 +3381,8 @@ const indexHTML = `<!doctype html>
         traffic_protocol: state.trafficProtocol,
         traffic_provider: state.trafficProvider,
         traffic_model: state.trafficModel,
+        traffic_node: state.trafficNode,
+        traffic_deployment_mode: state.trafficDeploymentMode,
         traffic_repo: state.trafficRepo,
         traffic_session: state.trafficSession,
         traffic_api_key: state.trafficAPIKey,
@@ -2743,6 +3408,8 @@ const indexHTML = `<!doctype html>
       state.trafficProtocol = pick('traffic_protocol', 'ALL') || 'ALL';
       state.trafficProvider = pick('traffic_provider', 'ALL') || 'ALL';
       state.trafficModel = pick('traffic_model', 'ALL') || 'ALL';
+      state.trafficNode = pick('traffic_node', 'ALL') || 'ALL';
+      state.trafficDeploymentMode = pick('traffic_deployment_mode', 'ALL') || 'ALL';
       state.trafficRepo = pick('traffic_repo', 'ALL') || 'ALL';
       state.trafficSession = pick('traffic_session', '');
       state.trafficAPIKey = pick('traffic_api_key', '');
@@ -2757,6 +3424,8 @@ const indexHTML = `<!doctype html>
       state.trafficProtocol = 'ALL';
       state.trafficProvider = 'ALL';
       state.trafficModel = 'ALL';
+      state.trafficNode = 'ALL';
+      state.trafficDeploymentMode = 'ALL';
       state.trafficRepo = 'ALL';
       state.trafficSession = '';
       state.trafficAPIKey = '';
@@ -2779,6 +3448,19 @@ const indexHTML = `<!doctype html>
       document.getElementById('btn_pause').onclick = togglePause;
       document.getElementById('btn_save_settings').onclick = saveSettings;
       document.getElementById('btn_discard_settings').onclick = discardSettingsEdits;
+      const policyStatus = document.getElementById('policy_status');
+      if (policyStatus) {
+        policyStatus.onchange = function(e) {
+          state.policySuggestionStatus = String(e.target.value || 'ALL');
+          refreshAll(true);
+        };
+      }
+      const policyRefresh = document.getElementById('btn_policy_refresh');
+      if (policyRefresh) {
+        policyRefresh.onclick = function() {
+          refreshAll(true);
+        };
+      }
 
       document.getElementById('refresh_select').onchange = function(e) {
         setRefreshInterval(Number(e.target.value));
@@ -2812,6 +3494,8 @@ const indexHTML = `<!doctype html>
         'traffic_protocol',
         'traffic_provider',
         'traffic_model',
+        'traffic_node',
+        'traffic_deployment_mode',
         'traffic_repo',
         'traffic_session',
         'traffic_api_key',
@@ -2858,7 +3542,7 @@ const indexHTML = `<!doctype html>
           renderTrafficLogs();
         };
       }
-      const costInputs = ['cost_window', 'cost_api_key', 'cost_repo'];
+      const costInputs = ['cost_window', 'cost_api_key', 'cost_repo', 'cost_node', 'cost_deployment_mode'];
       for (const id of costInputs) {
         const node = document.getElementById(id);
         if (!node) continue;
@@ -2904,6 +3588,8 @@ const indexHTML = `<!doctype html>
         'audit_channel',
         'audit_protocol',
         'audit_provider',
+        'audit_node',
+        'audit_deployment_mode',
         'audit_repo',
         'audit_session',
         'audit_api_key',
@@ -2942,6 +3628,32 @@ const indexHTML = `<!doctype html>
           const nextValue = nextRaw === 'true';
           const label = String(toggleBtn.getAttribute('data-toggle-label') || key);
           quickToggleSetting(key, nextValue, label);
+          return;
+        }
+        const policySelect = evt.target.closest('[data-policy-select]');
+        if (policySelect) {
+          state.selectedPolicySuggestionID = Number(policySelect.getAttribute('data-policy-select') || 0);
+          renderPolicyOps();
+          return;
+        }
+        const policyPromoteBtn = evt.target.closest('button[data-policy-promote-mode]');
+        if (policyPromoteBtn) {
+          const requestID = decodeURIComponent(policyPromoteBtn.getAttribute('data-policy-request') || '');
+          const recordID = Number(policyPromoteBtn.getAttribute('data-policy-record') || 0);
+          const mode = String(policyPromoteBtn.getAttribute('data-policy-promote-mode') || 'guardrail');
+          promotePolicySuggestion(requestID, recordID, mode);
+          return;
+        }
+        const policyActionBtn = evt.target.closest('button[data-policy-action]');
+        if (policyActionBtn) {
+          const action = String(policyActionBtn.getAttribute('data-policy-action') || 'save');
+          runPolicySuggestionAction(action);
+          return;
+        }
+        const rollbackBtn = evt.target.closest('button[data-config-rollback]');
+        if (rollbackBtn) {
+          const versionID = Number(rollbackBtn.getAttribute('data-config-rollback') || 0);
+          rollbackRuntimeVersionRequest(versionID);
           return;
         }
         const closeModalBtn = evt.target.closest('[data-close-traffic-details]');
@@ -3029,6 +3741,8 @@ const indexHTML = `<!doctype html>
       const metaItems = [
         ['Timestamp', item.timestamp || '-'],
         ['Session', item.session_id || '-'],
+        ['Node', auditNodeID(item) || '-'],
+        ['Deployment', auditDeploymentMode(item) || '-'],
         ['Protocol', inferAuditProtocol(item) || '-'],
         ['Provider', inferAuditProvider(item) || '-'],
         ['Model', auditModel(item) || '-'],
@@ -3059,16 +3773,35 @@ const indexHTML = `<!doctype html>
         const overviewURL = buildURLWithQuery(state.schema.endpoints.overview, query);
         const auditsURL = buildURLWithQuery(state.schema.endpoints.audits || '/api/audits', {mode: 'timeline', source_limit: 5000});
         const trafficURL = buildURLWithQuery(state.schema.endpoints.traffic || '/api/traffic', {mode: 'traffic', source_limit: 5000});
-        const [overview, settings, audits, traffic] = await Promise.all([
+        const policySuggestionsURL = buildURLWithQuery(state.schema.endpoints.policy_suggestions || '/api/policy/suggestions', {
+          status: state.policySuggestionStatus === 'ALL' ? '' : state.policySuggestionStatus,
+          limit: 200
+        });
+        const configVersionsURL = buildURLWithQuery(state.schema.endpoints.config_versions || '/api/config/versions', {
+          scope: 'config',
+          limit: 100
+        });
+        const policyVersionsURL = buildURLWithQuery(state.schema.endpoints.config_versions || '/api/config/versions', {
+          scope: 'policy',
+          limit: 100
+        });
+        const [overview, settings, audits, traffic, policySuggestions, configVersions, policyVersions] = await Promise.all([
           fetchJSON(overviewURL),
           fetchJSON(state.schema.endpoints.settings || '/api/settings'),
           fetchJSON(auditsURL),
-          fetchJSON(trafficURL)
+          fetchJSON(trafficURL),
+          fetchJSON(policySuggestionsURL),
+          fetchJSON(configVersionsURL),
+          fetchJSON(policyVersionsURL)
         ]);
 
         state.overview = overview || {};
         state.auditItems = Array.isArray(audits && audits.items) ? audits.items : [];
         state.trafficItems = Array.isArray(traffic && traffic.items) ? traffic.items : [];
+        state.policySuggestions = Array.isArray(policySuggestions && policySuggestions.items) ? policySuggestions.items : [];
+        state.configVersions = Array.isArray(configVersions && configVersions.items) ? configVersions.items : [];
+        state.policyVersions = Array.isArray(policyVersions && policyVersions.items) ? policyVersions.items : [];
+        ensureSelectedPolicySuggestion();
         if (!state.settingsDirty || force) {
           state.settings = settings || {values: {}, fields: []};
           renderSettingsForm();
@@ -3080,6 +3813,7 @@ const indexHTML = `<!doctype html>
         renderTrafficLogs();
         renderOperations();
         renderCostAnalytics();
+        renderPolicyOps();
         renderFreshness();
         renderStatus('Live data updated');
       } catch (err) {
@@ -3218,6 +3952,12 @@ const indexHTML = `<!doctype html>
           <select id="audit_provider">
             <option value="ALL" selected>Provider: ALL</option>
           </select>
+          <select id="audit_node">
+            <option value="ALL" selected>Node: ALL</option>
+          </select>
+          <select id="audit_deployment_mode">
+            <option value="ALL" selected>Deployment: ALL</option>
+          </select>
           <select id="audit_repo">
             <option value="ALL" selected>Repo: ALL</option>
           </select>
@@ -3274,6 +4014,12 @@ const indexHTML = `<!doctype html>
           <select id="traffic_model">
             <option value="ALL" selected>Model: ALL</option>
           </select>
+          <select id="traffic_node">
+            <option value="ALL" selected>Node: ALL</option>
+          </select>
+          <select id="traffic_deployment_mode">
+            <option value="ALL" selected>Deployment: ALL</option>
+          </select>
           <select id="traffic_repo">
             <option value="ALL" selected>Repo: ALL</option>
           </select>
@@ -3284,7 +4030,7 @@ const indexHTML = `<!doctype html>
           <button id="btn_traffic_clear">Clear Filters</button>
         </div>
         <div id="traffic_summary" class="traffic-summary"></div>
-        <div id="traffic_hotspots" class="ops-grid" style="grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top:8px;"></div>
+        <div id="traffic_hotspots" class="ops-grid" style="grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top:8px;"></div>
         <div class="traffic-summary">
           <select id="traffic_page_size">
             <option value="50">Traffic Page Size: 50</option>
@@ -3303,6 +4049,8 @@ const indexHTML = `<!doctype html>
                 <th>Timestamp</th>
                 <th>Request ID</th>
                 <th>Session ID</th>
+                <th>Node</th>
+                <th>Deployment</th>
                 <th>Repo</th>
                 <th>Target</th>
                 <th>Path</th>
@@ -3379,6 +4127,14 @@ const indexHTML = `<!doctype html>
             <h3>Process & Reload</h3>
             <div class="ops-body" id="ops_process"></div>
           </section>
+          <section class="ops-card">
+            <h3>Cluster Support</h3>
+            <div class="ops-body" id="ops_cluster_support"></div>
+          </section>
+          <section class="ops-card">
+            <h3>Cluster Coordination</h3>
+            <div class="ops-body" id="ops_cluster_coordination"></div>
+          </section>
           <section class="ops-card" style="grid-column: 1 / -1;">
             <h3>SSE Analyzer</h3>
             <div class="ops-body" id="ops_sse"></div>
@@ -3402,6 +4158,10 @@ const indexHTML = `<!doctype html>
           </select>
           <input id="cost_api_key" placeholder="API key contains..." />
           <input id="cost_repo" placeholder="Repo contains..." />
+          <input id="cost_node" placeholder="Node contains..." />
+          <select id="cost_deployment_mode">
+            <option value="ALL" selected>Deployment: ALL</option>
+          </select>
           <button id="btn_cost_clear">Clear Filters</button>
         </div>
         <div id="cost_summary" class="traffic-summary"></div>
@@ -3415,6 +4175,7 @@ const indexHTML = `<!doctype html>
                   <th>Provider</th>
                   <th>API Key</th>
                   <th>Models</th>
+                  <th>Nodes</th>
                   <th>Repos</th>
                   <th>Sessions</th>
                   <th>Input</th>
@@ -3437,6 +4198,7 @@ const indexHTML = `<!doctype html>
                 <tr>
                   <th>Repo</th>
                   <th>Models</th>
+                  <th>Nodes</th>
                   <th>API Keys</th>
                   <th>Sessions</th>
                   <th>Blocked Sessions</th>
@@ -3451,6 +4213,99 @@ const indexHTML = `<!doctype html>
             </table>
           </div>
         </section>
+
+        <section class="table-section">
+          <h3 class="table-title">By Model</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Provider</th>
+                  <th>Protocol</th>
+                  <th>Model</th>
+                  <th>Nodes</th>
+                  <th>Repos</th>
+                  <th>API Keys</th>
+                  <th>Sessions</th>
+                  <th>Requests</th>
+                  <th>Input</th>
+                  <th>Output</th>
+                  <th>Total USD</th>
+                </tr>
+              </thead>
+              <tbody id="cost_model_tbody"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <section id="panel_policy" class="panel">
+        <div class="panel-head">
+          <h2>Policy Ops</h2>
+          <p class="hint">Evidence-driven policy suggestions with validate, test, apply, dismiss, and rollback controls.</p>
+        </div>
+        <div class="settings-toolbar">
+          <select id="policy_status" class="policy-select">
+            <option value="ALL" selected>Status: ALL</option>
+            <option value="pending_review">Status: pending_review</option>
+            <option value="validated">Status: validated</option>
+            <option value="tested">Status: tested</option>
+            <option value="applied">Status: applied</option>
+            <option value="dismissed">Status: dismissed</option>
+          </select>
+          <button id="btn_policy_refresh">Refresh</button>
+          <div id="policy_summary" class="status"></div>
+        </div>
+        <div class="policy-shell">
+          <section class="ops-card">
+            <h3>Suggestions</h3>
+            <div id="policy_suggestion_list" class="policy-list"></div>
+          </section>
+          <section class="ops-card">
+            <h3>Draft Editor</h3>
+            <div id="policy_editor" class="policy-editor"></div>
+          </section>
+        </div>
+        <div class="policy-version-grid">
+          <section class="table-section">
+            <h3 class="table-title">Config Versions</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Created</th>
+                    <th>Source</th>
+                    <th>Summary</th>
+                    <th>Changed</th>
+                    <th>Applied</th>
+                    <th>Restart</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="config_versions_tbody"></tbody>
+              </table>
+            </div>
+          </section>
+          <section class="table-section">
+            <h3 class="table-title">Policy Versions</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Created</th>
+                    <th>Source</th>
+                    <th>Summary</th>
+                    <th>Changed</th>
+                    <th>Applied</th>
+                    <th>Restart</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="policy_versions_tbody"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
       </section>
 
       <section id="panel_settings" class="panel">

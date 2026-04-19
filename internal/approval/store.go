@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -108,6 +110,9 @@ func NewStoreWithOptions(opts StoreOptions) (*Store, error) {
 		stopCh:            make(chan struct{}),
 	}
 	if strings.TrimSpace(opts.SQLitePath) != "" {
+		if err := os.MkdirAll(filepath.Dir(opts.SQLitePath), 0o755); err != nil {
+			return nil, fmt.Errorf("create approval sqlite directory: %w", err)
+		}
 		db, err := sql.Open("sqlite", opts.SQLitePath)
 		if err != nil {
 			return nil, fmt.Errorf("open approval sqlite: %w", err)

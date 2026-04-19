@@ -54,11 +54,26 @@ type Snapshot struct {
 	Sessions           []SessionSnapshot `json:"sessions,omitempty"`
 	Repos              []RepoSnapshot    `json:"repos,omitempty"`
 	APIKeys            []APIKeySnapshot  `json:"api_keys,omitempty"`
+	Models             []ModelSnapshot   `json:"models,omitempty"`
+}
+
+type NodeCostBreakdown struct {
+	NodeID            string    `json:"node_id,omitempty"`
+	DeploymentMode    string    `json:"deployment_mode,omitempty"`
+	Sessions          int       `json:"sessions,omitempty"`
+	InputTokens       int64     `json:"input_tokens"`
+	OutputTokens      int64     `json:"output_tokens"`
+	Requests          int64     `json:"requests"`
+	EstimatedRequests int64     `json:"estimated_requests"`
+	TotalUSD          float64   `json:"total_usd"`
+	LastSeen          time.Time `json:"last_seen"`
 }
 
 type SessionSnapshot struct {
 	SessionID         string               `json:"session_id"`
 	RepoPath          string               `json:"repo_path,omitempty"`
+	NodeID            string               `json:"node_id,omitempty"`
+	DeploymentMode    string               `json:"deployment_mode,omitempty"`
 	Protocol          string               `json:"protocol"`
 	Channel           model.TrafficChannel `json:"channel,omitempty"`
 	Provider          string               `json:"provider"`
@@ -71,18 +86,20 @@ type SessionSnapshot struct {
 	TotalUSD          float64              `json:"total_usd"`
 	Blocked           bool                 `json:"blocked"`
 	LastSeen          time.Time            `json:"last_seen"`
+	NodeBreakdown     []NodeCostBreakdown  `json:"node_breakdown,omitempty"`
 }
 
 type RepoSnapshot struct {
-	RepoPath          string    `json:"repo_path"`
-	Sessions          int       `json:"sessions"`
-	BlockedSessions   int       `json:"blocked_sessions"`
-	InputTokens       int64     `json:"input_tokens"`
-	OutputTokens      int64     `json:"output_tokens"`
-	Requests          int64     `json:"requests"`
-	EstimatedRequests int64     `json:"estimated_requests"`
-	TotalUSD          float64   `json:"total_usd"`
-	LastSeen          time.Time `json:"last_seen"`
+	RepoPath          string              `json:"repo_path"`
+	Sessions          int                 `json:"sessions"`
+	BlockedSessions   int                 `json:"blocked_sessions"`
+	InputTokens       int64               `json:"input_tokens"`
+	OutputTokens      int64               `json:"output_tokens"`
+	Requests          int64               `json:"requests"`
+	EstimatedRequests int64               `json:"estimated_requests"`
+	TotalUSD          float64             `json:"total_usd"`
+	LastSeen          time.Time           `json:"last_seen"`
+	NodeBreakdown     []NodeCostBreakdown `json:"node_breakdown,omitempty"`
 }
 
 type APIKeySnapshot struct {
@@ -99,6 +116,25 @@ type APIKeySnapshot struct {
 	TotalUSD          float64              `json:"total_usd"`
 	Blocked           bool                 `json:"blocked"`
 	LastSeen          time.Time            `json:"last_seen"`
+	NodeBreakdown     []NodeCostBreakdown  `json:"node_breakdown,omitempty"`
+}
+
+type ModelSnapshot struct {
+	Provider          string               `json:"provider"`
+	Protocol          string               `json:"protocol"`
+	Channel           model.TrafficChannel `json:"channel,omitempty"`
+	Model             string               `json:"model"`
+	Sessions          int                  `json:"sessions"`
+	RepoCount         int                  `json:"repo_count"`
+	APIKeyCount       int                  `json:"api_key_count"`
+	InputTokens       int64                `json:"input_tokens"`
+	OutputTokens      int64                `json:"output_tokens"`
+	Requests          int64                `json:"requests"`
+	EstimatedRequests int64                `json:"estimated_requests"`
+	TotalUSD          float64              `json:"total_usd"`
+	Blocked           bool                 `json:"blocked"`
+	LastSeen          time.Time            `json:"last_seen"`
+	NodeBreakdown     []NodeCostBreakdown  `json:"node_breakdown,omitempty"`
 }
 
 type Engine struct {
@@ -115,19 +151,34 @@ type Engine struct {
 }
 
 type entry struct {
-	lastSeen          time.Time
-	totalUSD          float64
-	blocked           bool
+	lastSeen           time.Time
+	totalUSD           float64
+	blocked            bool
+	inputTokens        int64
+	outputTokens       int64
+	requests           int64
+	estimatedRequests  int64
+	lastModel          string
+	lastProtocol       string
+	lastChannel        model.TrafficChannel
+	lastProvider       string
+	lastAPIKey         string
+	lastRepoPath       string
+	lastNodeID         string
+	lastDeploymentMode string
+	nodeBreakdown      map[string]*nodeCostEntry
+}
+
+type nodeCostEntry struct {
+	nodeID            string
+	deploymentMode    string
+	sessions          int
 	inputTokens       int64
 	outputTokens      int64
 	requests          int64
 	estimatedRequests int64
-	lastModel         string
-	lastProtocol      string
-	lastChannel       model.TrafficChannel
-	lastProvider      string
-	lastAPIKey        string
-	lastRepoPath      string
+	totalUSD          float64
+	lastSeen          time.Time
 }
 
 type apiKeyEntry struct {
@@ -201,6 +252,7 @@ func (e *Engine) ObserveAt(call *model.ToolCall, now time.Time) Result {
 	provider := normalizeProvider(call.Provider)
 	apiKey := strings.TrimSpace(call.APIKey)
 	repoPath := repoPathFromCall(call)
+	nodeID, deploymentMode := nodeIdentityFromCall(call)
 
 	res := Result{
 		SessionID: sessionID,
@@ -233,6 +285,12 @@ func (e *Engine) ObserveAt(call *model.ToolCall, now time.Time) Result {
 	if repoPath == "" {
 		repoPath = item.lastRepoPath
 	}
+	if nodeID == "" {
+		nodeID = item.lastNodeID
+	}
+	if deploymentMode == "" {
+		deploymentMode = item.lastDeploymentMode
+	}
 	if provider != "" {
 		item.lastProvider = provider
 	}
@@ -242,8 +300,15 @@ func (e *Engine) ObserveAt(call *model.ToolCall, now time.Time) Result {
 	if repoPath != "" {
 		item.lastRepoPath = repoPath
 	}
+	if nodeID != "" {
+		item.lastNodeID = nodeID
+	}
+	if deploymentMode != "" {
+		item.lastDeploymentMode = deploymentMode
+	}
 	if item.blocked {
 		item.requests++
+		e.observeSessionNodeLocked(item, item.lastNodeID, item.lastDeploymentMode, 0, 0, false, 0, now)
 		e.observeAPIKeyLocked(sessionID, item.lastProvider, item.lastAPIKey, item.lastProtocol, item.lastChannel, item.lastModel, 0, 0, false, 0, true, now)
 		res.TotalUSD = item.totalUSD
 		res.OverBudget = true
@@ -280,6 +345,7 @@ func (e *Engine) ObserveAt(call *model.ToolCall, now time.Time) Result {
 	if e.cfg.TaskBudgetUSD > 0 && item.totalUSD > e.cfg.TaskBudgetUSD {
 		item.blocked = true
 	}
+	e.observeSessionNodeLocked(item, item.lastNodeID, item.lastDeploymentMode, input, output, estimated, delta, now)
 	e.observeAPIKeyLocked(sessionID, item.lastProvider, item.lastAPIKey, item.lastProtocol, item.lastChannel, item.lastModel, input, output, estimated, delta, item.blocked, now)
 
 	e.enforceCapLocked()
@@ -318,23 +384,13 @@ func (e *Engine) Snapshot() Snapshot {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	var total float64
-	blocked := 0
-	blockedAPIKeys := 0
 	sessions := make([]SessionSnapshot, 0, len(e.sessions))
-	reposByPath := make(map[string]*RepoSnapshot, len(e.sessions))
-	repos := make([]RepoSnapshot, 0, len(e.sessions))
-	apiKeys := make([]APIKeySnapshot, 0, len(e.apiKeys))
-	for _, item := range e.sessions {
-		total += item.totalUSD
-		if item.blocked {
-			blocked++
-		}
-	}
 	for sessionID, item := range e.sessions {
 		sessions = append(sessions, SessionSnapshot{
 			SessionID:         sessionID,
 			RepoPath:          item.lastRepoPath,
+			NodeID:            item.lastNodeID,
+			DeploymentMode:    item.lastDeploymentMode,
 			Protocol:          item.lastProtocol,
 			Channel:           item.lastChannel,
 			Provider:          item.lastProvider,
@@ -347,84 +403,10 @@ func (e *Engine) Snapshot() Snapshot {
 			TotalUSD:          item.totalUSD,
 			Blocked:           item.blocked,
 			LastSeen:          item.lastSeen.UTC(),
-		})
-		repoPath := strings.TrimSpace(item.lastRepoPath)
-		if repoPath != "" {
-			repo := reposByPath[repoPath]
-			if repo == nil {
-				repo = &RepoSnapshot{RepoPath: repoPath}
-				reposByPath[repoPath] = repo
-			}
-			repo.Sessions++
-			if item.blocked {
-				repo.BlockedSessions++
-			}
-			repo.InputTokens += item.inputTokens
-			repo.OutputTokens += item.outputTokens
-			repo.Requests += item.requests
-			repo.EstimatedRequests += item.estimatedRequests
-			repo.TotalUSD += item.totalUSD
-			if item.lastSeen.After(repo.LastSeen) {
-				repo.LastSeen = item.lastSeen.UTC()
-			}
-		}
-	}
-	for _, repo := range reposByPath {
-		repos = append(repos, *repo)
-	}
-	for _, item := range e.apiKeys {
-		if item.blocked {
-			blockedAPIKeys++
-		}
-		apiKeys = append(apiKeys, APIKeySnapshot{
-			Provider:          item.provider,
-			APIKey:            item.apiKey,
-			Protocol:          item.lastProtocol,
-			Channel:           item.lastChannel,
-			Model:             item.lastModel,
-			InputTokens:       item.inputTokens,
-			OutputTokens:      item.outputTokens,
-			Requests:          item.requests,
-			EstimatedRequests: item.estimatedRequests,
-			Sessions:          len(item.sessions),
-			TotalUSD:          item.totalUSD,
-			Blocked:           item.blocked,
-			LastSeen:          item.lastSeen.UTC(),
+			NodeBreakdown:     cloneNodeBreakdowns(item.nodeBreakdown),
 		})
 	}
-	sort.Slice(sessions, func(i, j int) bool {
-		if sessions[i].TotalUSD == sessions[j].TotalUSD {
-			return sessions[i].LastSeen.After(sessions[j].LastSeen)
-		}
-		return sessions[i].TotalUSD > sessions[j].TotalUSD
-	})
-	sort.Slice(repos, func(i, j int) bool {
-		if repos[i].TotalUSD == repos[j].TotalUSD {
-			return repos[i].LastSeen.After(repos[j].LastSeen)
-		}
-		return repos[i].TotalUSD > repos[j].TotalUSD
-	})
-	sort.Slice(apiKeys, func(i, j int) bool {
-		if apiKeys[i].TotalUSD == apiKeys[j].TotalUSD {
-			return apiKeys[i].LastSeen.After(apiKeys[j].LastSeen)
-		}
-		return apiKeys[i].TotalUSD > apiKeys[j].TotalUSD
-	})
-	return Snapshot{
-		Enabled:            e.cfg.Enabled,
-		BudgetUSD:          e.cfg.TaskBudgetUSD,
-		ActiveSessions:     len(e.sessions),
-		BlockedSessions:    blocked,
-		ActiveRepos:        len(repos),
-		ActiveAPIKeys:      len(e.apiKeys),
-		BlockedAPIKeys:     blockedAPIKeys,
-		TotalUSD:           total,
-		DefaultInputPer1K:  e.rates.Default.InputPer1KUSD,
-		DefaultOutputPer1K: e.rates.Default.OutputPer1KUSD,
-		Sessions:           sessions,
-		Repos:              repos,
-		APIKeys:            apiKeys,
-	}
+	return SnapshotFromSessions(e.cfg, e.rates, sessions)
 }
 
 func (e *Engine) janitor() {
@@ -556,6 +538,305 @@ func (e *Engine) observeAPIKeyLocked(
 	if strings.TrimSpace(sessionID) != "" {
 		item.sessions[sessionID] = struct{}{}
 	}
+}
+
+func (e *Engine) observeSessionNodeLocked(item *entry, nodeID, deploymentMode string, input, output int64, estimated bool, delta float64, now time.Time) {
+	if item == nil {
+		return
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	deploymentMode = strings.TrimSpace(deploymentMode)
+	if nodeID == "" && deploymentMode == "" {
+		return
+	}
+	if item.nodeBreakdown == nil {
+		item.nodeBreakdown = make(map[string]*nodeCostEntry, 4)
+	}
+	key := nodeBreakdownKey(nodeID, deploymentMode)
+	node := item.nodeBreakdown[key]
+	if node == nil {
+		node = &nodeCostEntry{nodeID: nodeID, deploymentMode: deploymentMode, sessions: 1}
+		item.nodeBreakdown[key] = node
+	}
+	node.lastSeen = now.UTC()
+	node.requests++
+	node.inputTokens += input
+	node.outputTokens += output
+	node.totalUSD += delta
+	if estimated {
+		node.estimatedRequests++
+	}
+}
+
+func SnapshotFromSessions(cfg Config, rates pricing.Rates, sessions []SessionSnapshot) Snapshot {
+	normalized := make([]SessionSnapshot, 0, len(sessions))
+	for _, session := range sessions {
+		session.LastSeen = session.LastSeen.UTC()
+		session.NodeID = strings.TrimSpace(session.NodeID)
+		session.DeploymentMode = strings.TrimSpace(session.DeploymentMode)
+		session.Protocol = strings.TrimSpace(session.Protocol)
+		session.Provider = strings.TrimSpace(session.Provider)
+		session.APIKey = strings.TrimSpace(session.APIKey)
+		session.Model = strings.TrimSpace(session.Model)
+		session.RepoPath = strings.TrimSpace(session.RepoPath)
+		session.NodeBreakdown = normalizeSessionNodeBreakdowns(session)
+		normalized = append(normalized, session)
+	}
+	sort.Slice(normalized, func(i, j int) bool {
+		if normalized[i].TotalUSD == normalized[j].TotalUSD {
+			return normalized[i].LastSeen.After(normalized[j].LastSeen)
+		}
+		return normalized[i].TotalUSD > normalized[j].TotalUSD
+	})
+
+	reposByPath := make(map[string]*repoAggregate, len(normalized))
+	apiKeysByID := make(map[string]*apiKeyAggregate, len(normalized))
+	modelsByID := make(map[string]*modelAggregate, len(normalized))
+	snapshot := Snapshot{
+		Enabled:            cfg.Enabled,
+		BudgetUSD:          cfg.TaskBudgetUSD,
+		DefaultInputPer1K:  rates.Default.InputPer1KUSD,
+		DefaultOutputPer1K: rates.Default.OutputPer1KUSD,
+		Sessions:           normalized,
+		ActiveSessions:     len(normalized),
+	}
+	for _, session := range normalized {
+		snapshot.TotalUSD += session.TotalUSD
+		if session.Blocked {
+			snapshot.BlockedSessions++
+		}
+		repoPath := strings.TrimSpace(session.RepoPath)
+		if repoPath != "" {
+			repo := reposByPath[repoPath]
+			if repo == nil {
+				repo = &repoAggregate{item: RepoSnapshot{RepoPath: repoPath}, nodes: make(map[string]*nodeCostEntry)}
+				reposByPath[repoPath] = repo
+			}
+			repo.item.Sessions++
+			if session.Blocked {
+				repo.item.BlockedSessions++
+			}
+			repo.item.InputTokens += session.InputTokens
+			repo.item.OutputTokens += session.OutputTokens
+			repo.item.Requests += session.Requests
+			repo.item.EstimatedRequests += session.EstimatedRequests
+			repo.item.TotalUSD += session.TotalUSD
+			if session.LastSeen.After(repo.item.LastSeen) {
+				repo.item.LastSeen = session.LastSeen
+			}
+			mergeNodeBreakdowns(repo.nodes, effectiveNodeBreakdowns(session))
+		}
+		provider := normalizeProvider(session.Provider)
+		apiKey := strings.TrimSpace(session.APIKey)
+		if provider != "" && apiKey != "" {
+			apiKeyID := provider + "\x00" + apiKey
+			key := apiKeysByID[apiKeyID]
+			if key == nil {
+				key = &apiKeyAggregate{item: APIKeySnapshot{Provider: provider, APIKey: apiKey}, nodes: make(map[string]*nodeCostEntry)}
+				apiKeysByID[apiKeyID] = key
+			}
+			key.item.Protocol = session.Protocol
+			key.item.Channel = session.Channel
+			key.item.Model = session.Model
+			key.item.InputTokens += session.InputTokens
+			key.item.OutputTokens += session.OutputTokens
+			key.item.Requests += session.Requests
+			key.item.EstimatedRequests += session.EstimatedRequests
+			key.item.Sessions++
+			key.item.TotalUSD += session.TotalUSD
+			if session.LastSeen.After(key.item.LastSeen) {
+				key.item.LastSeen = session.LastSeen
+			}
+			mergeNodeBreakdowns(key.nodes, effectiveNodeBreakdowns(session))
+		}
+		modelName := strings.TrimSpace(session.Model)
+		if modelName != "" {
+			modelID := provider + "\x00" + strings.TrimSpace(session.Protocol) + "\x00" + modelName
+			modelAgg := modelsByID[modelID]
+			if modelAgg == nil {
+				modelAgg = &modelAggregate{item: ModelSnapshot{Provider: provider, Protocol: session.Protocol, Channel: session.Channel, Model: modelName}, repos: make(map[string]struct{}, 4), apiKeys: make(map[string]struct{}, 4), nodes: make(map[string]*nodeCostEntry)}
+				modelsByID[modelID] = modelAgg
+			}
+			modelAgg.item.InputTokens += session.InputTokens
+			modelAgg.item.OutputTokens += session.OutputTokens
+			modelAgg.item.Requests += session.Requests
+			modelAgg.item.EstimatedRequests += session.EstimatedRequests
+			modelAgg.item.Sessions++
+			modelAgg.item.TotalUSD += session.TotalUSD
+			if session.Blocked {
+				modelAgg.item.Blocked = true
+			}
+			if session.LastSeen.After(modelAgg.item.LastSeen) {
+				modelAgg.item.LastSeen = session.LastSeen
+			}
+			if repoPath != "" {
+				modelAgg.repos[repoPath] = struct{}{}
+			}
+			if provider != "" && apiKey != "" {
+				modelAgg.apiKeys[provider+"\x00"+apiKey] = struct{}{}
+			}
+			mergeNodeBreakdowns(modelAgg.nodes, effectiveNodeBreakdowns(session))
+		}
+	}
+	for _, repo := range reposByPath {
+		repo.item.NodeBreakdown = cloneNodeBreakdowns(repo.nodes)
+		snapshot.Repos = append(snapshot.Repos, repo.item)
+	}
+	for _, key := range apiKeysByID {
+		key.item.NodeBreakdown = cloneNodeBreakdowns(key.nodes)
+		if cfg.TaskBudgetUSD > 0 && key.item.TotalUSD > cfg.TaskBudgetUSD {
+			key.item.Blocked = true
+			snapshot.BlockedAPIKeys++
+		}
+		snapshot.APIKeys = append(snapshot.APIKeys, key.item)
+	}
+	for _, modelAgg := range modelsByID {
+		modelAgg.item.RepoCount = len(modelAgg.repos)
+		modelAgg.item.APIKeyCount = len(modelAgg.apiKeys)
+		modelAgg.item.NodeBreakdown = cloneNodeBreakdowns(modelAgg.nodes)
+		snapshot.Models = append(snapshot.Models, modelAgg.item)
+	}
+	snapshot.ActiveRepos = len(snapshot.Repos)
+	snapshot.ActiveAPIKeys = len(snapshot.APIKeys)
+	sort.Slice(snapshot.Repos, func(i, j int) bool {
+		if snapshot.Repos[i].TotalUSD == snapshot.Repos[j].TotalUSD {
+			return snapshot.Repos[i].LastSeen.After(snapshot.Repos[j].LastSeen)
+		}
+		return snapshot.Repos[i].TotalUSD > snapshot.Repos[j].TotalUSD
+	})
+	sort.Slice(snapshot.APIKeys, func(i, j int) bool {
+		if snapshot.APIKeys[i].TotalUSD == snapshot.APIKeys[j].TotalUSD {
+			return snapshot.APIKeys[i].LastSeen.After(snapshot.APIKeys[j].LastSeen)
+		}
+		return snapshot.APIKeys[i].TotalUSD > snapshot.APIKeys[j].TotalUSD
+	})
+	sort.Slice(snapshot.Models, func(i, j int) bool {
+		if snapshot.Models[i].TotalUSD == snapshot.Models[j].TotalUSD {
+			return snapshot.Models[i].LastSeen.After(snapshot.Models[j].LastSeen)
+		}
+		return snapshot.Models[i].TotalUSD > snapshot.Models[j].TotalUSD
+	})
+	return snapshot
+}
+
+type repoAggregate struct {
+	item  RepoSnapshot
+	nodes map[string]*nodeCostEntry
+}
+
+type apiKeyAggregate struct {
+	item  APIKeySnapshot
+	nodes map[string]*nodeCostEntry
+}
+
+type modelAggregate struct {
+	item    ModelSnapshot
+	repos   map[string]struct{}
+	apiKeys map[string]struct{}
+	nodes   map[string]*nodeCostEntry
+}
+
+func effectiveNodeBreakdowns(session SessionSnapshot) []NodeCostBreakdown {
+	if len(session.NodeBreakdown) > 0 {
+		return session.NodeBreakdown
+	}
+	nodeID := strings.TrimSpace(session.NodeID)
+	deploymentMode := strings.TrimSpace(session.DeploymentMode)
+	if nodeID == "" && deploymentMode == "" {
+		return nil
+	}
+	return []NodeCostBreakdown{{
+		NodeID:            nodeID,
+		DeploymentMode:    deploymentMode,
+		Sessions:          1,
+		InputTokens:       session.InputTokens,
+		OutputTokens:      session.OutputTokens,
+		Requests:          session.Requests,
+		EstimatedRequests: session.EstimatedRequests,
+		TotalUSD:          session.TotalUSD,
+		LastSeen:          session.LastSeen.UTC(),
+	}}
+}
+
+func normalizeSessionNodeBreakdowns(session SessionSnapshot) []NodeCostBreakdown {
+	breakdowns := effectiveNodeBreakdowns(session)
+	if len(breakdowns) == 0 {
+		return nil
+	}
+	nodes := make(map[string]*nodeCostEntry, len(breakdowns))
+	mergeNodeBreakdowns(nodes, breakdowns)
+	return cloneNodeBreakdowns(nodes)
+}
+
+func cloneNodeBreakdowns(nodes map[string]*nodeCostEntry) []NodeCostBreakdown {
+	if len(nodes) == 0 {
+		return nil
+	}
+	out := make([]NodeCostBreakdown, 0, len(nodes))
+	for _, node := range nodes {
+		out = append(out, NodeCostBreakdown{
+			NodeID:            strings.TrimSpace(node.nodeID),
+			DeploymentMode:    strings.TrimSpace(node.deploymentMode),
+			Sessions:          node.sessions,
+			InputTokens:       node.inputTokens,
+			OutputTokens:      node.outputTokens,
+			Requests:          node.requests,
+			EstimatedRequests: node.estimatedRequests,
+			TotalUSD:          node.totalUSD,
+			LastSeen:          node.lastSeen.UTC(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TotalUSD == out[j].TotalUSD {
+			if out[i].LastSeen.Equal(out[j].LastSeen) {
+				if out[i].NodeID == out[j].NodeID {
+					return out[i].DeploymentMode < out[j].DeploymentMode
+				}
+				return out[i].NodeID < out[j].NodeID
+			}
+			return out[i].LastSeen.After(out[j].LastSeen)
+		}
+		return out[i].TotalUSD > out[j].TotalUSD
+	})
+	return out
+}
+
+func mergeNodeBreakdowns(dst map[string]*nodeCostEntry, src []NodeCostBreakdown) {
+	for _, item := range src {
+		key := nodeBreakdownKey(item.NodeID, item.DeploymentMode)
+		node := dst[key]
+		if node == nil {
+			node = &nodeCostEntry{nodeID: strings.TrimSpace(item.NodeID), deploymentMode: strings.TrimSpace(item.DeploymentMode)}
+			dst[key] = node
+		}
+		node.sessions += maxInt(item.Sessions, 1)
+		node.inputTokens += item.InputTokens
+		node.outputTokens += item.OutputTokens
+		node.requests += item.Requests
+		node.estimatedRequests += item.EstimatedRequests
+		node.totalUSD += item.TotalUSD
+		if item.LastSeen.After(node.lastSeen) {
+			node.lastSeen = item.LastSeen.UTC()
+		}
+	}
+}
+
+func nodeIdentityFromCall(call *model.ToolCall) (string, string) {
+	if call == nil || call.Identity == nil {
+		return "", ""
+	}
+	return strings.TrimSpace(call.Identity["node_id"]), strings.TrimSpace(call.Identity["deployment_mode"])
+}
+
+func nodeBreakdownKey(nodeID, deploymentMode string) string {
+	return strings.TrimSpace(nodeID) + "\x00" + strings.TrimSpace(deploymentMode)
+}
+
+func maxInt(v, fallback int) int {
+	if v > 0 {
+		return v
+	}
+	return fallback
 }
 
 func ExtractUsage(paramsRaw, argsRaw json.RawMessage) (int64, int64, string, bool) {

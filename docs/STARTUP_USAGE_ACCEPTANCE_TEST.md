@@ -1,6 +1,6 @@
 # indie 启动到验收操作手册
 
-适用版本：`indie 0.4.0-p0`（执行 `indie version` 可确认）。
+适用版本：`indie 0.6.0`（执行 `indie version` 可确认）。
 
 ## 步骤 0：准备环境
 
@@ -130,6 +130,7 @@ http://127.0.0.1:17800/
 - `Traffic Logs`
 - `Semantic Alerts`
 - `Approval History`
+- `Policy Ops`
 - `Settings`
 
 执行基础 API 检查（token 换成你的值）：
@@ -146,7 +147,38 @@ curl -H "Authorization: Bearer <ACCESS_TOKEN>" http://127.0.0.1:17800/api/system
 - `applied_runtime_fields`（热生效字段）
 - `restart_required_fields`（需要重启字段）
 
+## 步骤 3.0b：验证策略工具、配置历史与回滚
+
+先跑本地策略 CLI：
+
+```bash
+./bin/indie policy validate --file ./policy.default.yaml
+./bin/indie policy test --file ./policy.default.yaml
+./bin/indie policy test --file ./policy.default.yaml --payload 'rm -rf /tmp'
+```
+
+通过标准：
+
+- `policy validate` 返回 `OK` 或等价成功信息
+- `policy test` 能输出场景通过结果
+- 单 payload 测试能打印匹配规则与最终决策
+
+再核对 Dashboard：
+
+- `Policy Ops` 面板可看到 `Suggested Rules / Config Versions / Rollback` 三块内容
+- 从 `Traffic Logs` 或 `Audit Timeline` 触发 `GUARD` / `RELAX` 后，会生成 draft suggestion，而不是自动生效
+- 在 `Config Versions` 中能看到刚才 `Settings` 保存生成的新版本记录
+- 点击 `Rollback` 后，版本历史新增一条 `rollback` 来源记录，且配置回到目标版本
+
+API 侧可补充核对：
+
+```bash
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" http://127.0.0.1:17800/api/config/versions
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" http://127.0.0.1:17800/api/policy/suggestions
+```
+
 ## 步骤 3.0：验证平滑重启接管
+
 
 在 Dashboard 顶部点击 `Restart Service`，或者直接调用：
 
@@ -279,6 +311,11 @@ make check-full
 
 ```bash
 make walkthrough-p0
+make walkthrough-host-guard
+make walkthrough-dashboard-full
+make walkthrough-control-plane-ha
+make walkthrough-cluster-compose   # Docker 模式 cluster E2E
+make walkthrough-cluster-local     # 普通模式 cluster E2E，需要真实 Postgres + Redis
 ```
 
 推荐直接使用一键场景矩阵（覆盖测试 + 烟测 + 走查 + enterprise fault）：
@@ -287,19 +324,49 @@ make walkthrough-p0
 make check-scenarios
 ```
 
-该矩阵全量模式会额外执行 `walkthrough_dashboard_full`，自动校验：
+该矩阵全量模式会额外执行 `walkthrough_dashboard_full` 与 `walkthrough_control_plane_ha`，自动校验：
 
 - Dashboard token 登录与 cookie 鉴权
 - `Settings` 热更新字段/重启字段回执
 - `Pending Approvals` 自动发现 + API 自动审批
 - 审批 webhook 回调投递（本地 mock）
 - `Traffic Logs` / `Audit Timeline` / `Approval History` / `Cost` / `System` 数据完整性
+- `Policy Ops / Config Versions / Rollback` API 数据完整性
 - 审计哈希链校验 `ok=true`
+- 多实例 control-plane HA 的真实启动、leader 可见性、非 leader 拒写、leader failover 后接管成功
 
 日常快速门禁（跳过 walkthrough 与部分 enterprise fault）：
 
 ```bash
 make check-scenarios-quick
+```
+
+发布前推荐再跑一次统一 release gate：
+
+```bash
+make check-release
+```
+
+如果 Docker daemon 可用但拉镜像慢或经常超时，也可以先指定 Docker 镜像源：
+
+```bash
+export INDIE_BUILD_GO_IMAGE='your-registry/library/golang:1.23-alpine'
+export INDIE_RUNTIME_IMAGE='your-registry/library/alpine:3.20'
+export POSTGRES_IMAGE='your-registry/library/postgres:16-alpine'
+export REDIS_IMAGE='your-registry/library/redis:7-alpine'
+export NGINX_IMAGE='your-registry/library/nginx:1.27-alpine'
+export MOCK_ECHO_IMAGE='your-registry/mendhak/http-https-echo:31'
+
+make walkthrough-cluster-compose
+```
+
+无 Docker daemon 时，可切到普通模式（local cluster）：
+
+```bash
+export CLUSTER_SHARED_POSTGRES_DSN='postgres://indie:indie@127.0.0.1:5432/indie?sslmode=disable'
+export CLUSTER_COORD_REDIS_URL='redis://127.0.0.1:6379/0'
+
+bash ./scripts/check_release.sh --cluster-mode local
 ```
 
 需要额外调试信息时可直接运行脚本参数：
@@ -315,6 +382,18 @@ bash ./scripts/check_all_scenarios.sh --with-slm --continue-on-fail --keep-logs
 - 输出包含 `[7/7] PASS`
 - 输出包含 `api/audits/verify: {"ok":true,...}`
 - 输出包含 Dashboard 地址
+
+补充：执行一次性能基线留档
+
+```bash
+make perf-baseline
+```
+
+通过标准：
+
+- 输出包含 `Performance baseline report saved to:`
+- `report.md` 的 Summary 中 6 个指标都有结果
+- Raw Outputs 部分包含 5 个 fenced code blocks（policy/audit/session/sidecar/memory）
 
 补充：可再执行一次 Dashboard 层面验收
 
@@ -437,3 +516,93 @@ bash ./scripts/indie_start.sh --build --replace --wait-ready 10 -- ./bin/demo-mc
 - `USAGE.md`
 - `docs/OPERATIONS.md`
 - `docs/FEATURES_IMPLEMENTED.md`
+
+## 步骤 8：Clustered active-active 验收
+
+日常手动启动可直接使用：
+
+```bash
+make cluster-docker-up
+make cluster-docker-status
+
+# 只起共享依赖，给本地 cluster 复用
+make cluster-local-ready
+make cluster-local-status
+```
+
+如果要验收 cluster / HA 路线，现在有两种自动化路径：
+
+1. Docker Compose（自带 Postgres / Redis / LB）
+
+```bash
+make walkthrough-cluster-compose
+```
+
+2. Non-Docker local runner（本地起 worker/LB/mock upstream，外部提供真实 Postgres / Redis）
+
+```bash
+export CLUSTER_SHARED_POSTGRES_DSN='postgres://indie:indie@127.0.0.1:5432/indie?sslmode=disable'
+export CLUSTER_COORD_REDIS_URL='redis://127.0.0.1:6379/0'
+make walkthrough-cluster-local
+```
+
+统一 release gate：
+
+```bash
+make check-release
+bash ./scripts/check_release.sh --cluster-mode docker
+bash ./scripts/check_release.sh --cluster-mode local
+```
+
+Cluster 参考入口：
+
+- Docker Compose：固定端口 `27780 / 27781 / 27801 / 27802`，共享依赖端口 `25432 / 26379`
+- Docker deps-only：`make cluster-docker-deps-up` 后暴露 `25432 / 26379`
+- local runner：固定端口 `28780 / 28781 / 28801 / 28802`
+- local 默认共享依赖：`postgres://indie:indie@127.0.0.1:25432/indie_local?sslmode=disable` 和 `redis://127.0.0.1:26379/1`
+- Token: `cluster-demo-token`
+
+验收重点：
+
+- `Operations -> Cluster Support` 显示 `supported_topology=true`
+- `Operations -> Cluster Coordination` 显示至少 2 个 worker
+- `Traffic Logs` / `Audit Timeline` 可以按 `node`、`deployment` 过滤
+- `Cost Analytics` 可按 `repo / api_key / model` 聚合，并显示 `node breakdown`
+- worker 重启或 drain 后，cluster 视图能看到 `ready / draining / stale` 转换
+- cluster 自动化会额外校验 `C-HTTPS CONNECT` 允许与 unknown egress 拒绝
+
+详细步骤见：
+
+- `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`
+
+## 附录：Control Plane MVP 启动与验收
+
+如果本次验收要同时覆盖控制面单机版 MVP，按下面顺序执行：
+
+```bash
+mkdir -p ./bin
+go build -o ./bin/control-plane ./cmd/control-plane
+go build -o ./bin/indie ./cmd/indie
+go build -o ./bin/demo-mcp ./cmd/demo-mcp
+./bin/control-plane --config ./indie.yaml
+./bin/indie exec --config ./indie.yaml -- ./bin/demo-mcp
+```
+
+最小核对项：
+
+- `curl -s http://127.0.0.1:17820/readyz` 返回 `{"ok":true}`
+- `curl -s -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" http://127.0.0.1:17820/api/v1/cluster/overview` 能看到 `connected_nodes`
+- 发布策略后，`/api/v1/policies/deliveries` 能看到 `SENT / APPLIED / TIMEOUT` 状态之一
+- 控制面 Dashboard `http://127.0.0.1:17820/?token=<CONTROL_PLANE_TOKEN>` 能看到 Nodes / Policy Versions / Policy Deliveries / Audit ingest 摘要
+
+更完整的控制面操作说明见：
+
+- `docs/CONTROL_PLANE_MVP.md`
+
+推荐自动化门禁：
+
+```bash
+GOCACHE=/tmp/indie-go-cache go test ./internal/cp ./internal/config ./internal/runner ./internal/enterprise -count=1
+GOCACHE=/tmp/indie-go-cache go test ./internal/integration -count=1
+GOCACHE=/tmp/indie-go-cache go test ./...
+```

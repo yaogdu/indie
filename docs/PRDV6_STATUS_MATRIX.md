@@ -1,6 +1,6 @@
 # PRDv6 Current Status Matrix
 
-> Last updated: 2026-04-16
+> Last updated: 2026-04-19
 > Scope: compare the rewritten roadmap PRD (`docs/prdv6.md`) against the current repository implementation.
 > Backup note: the original pre-rewrite PRD is preserved at `docs/prdv6.recovered.md`.
 
@@ -31,10 +31,10 @@ Use it for three things:
 
 | Bucket | Count | Notes |
 |--------|-------|-------|
-| Current | 12 | Sidecar, channels, dashboard, audit, cost, host-guard, enterprise client foundations |
-| In Progress | 2 | Graceful restart / worker handoff, observability polish |
-| Planned | 6 | Default policy expansion, policy CLI, config DB-ization, control plane server, control plane dashboard/templates, storage abstraction |
-| Out of Scope | 3 | Cluster/HA, SSO/RBAC/multi-tenant governance, Windows host-guard/transparent onboarding |
+| Current | 26 | Sidecar baseline, hardened policy pack, policy CLI, runtime config history, graceful restart, perf baseline, dashboard, control-plane MVP, ops dashboard, templates, settings governance, enterprise client foundations, active-active worker cluster baseline, deployment contract, multi-node ops views, multi-control-plane HA/failover |
+| In Progress | 0 | No blocker remains inside the single-node sidecar baseline |
+| Planned | 0 | No committed roadmap item remains outside the current baseline matrix |
+| Out of Scope | 2 | SSO/RBAC/multi-tenant governance, Windows host-guard/transparent onboarding |
 
 ## Global Assessment
 
@@ -42,9 +42,9 @@ Use it for three things:
 |-----------|------------|
 | Product baseline | The local sidecar is already beyond a simple prototype and is suitable as the current product baseline |
 | Biggest documentation risk | Old PRD mixed current state and roadmap, which caused acceptance ambiguity |
-| Biggest product gap | Default enterprise policy pack is still too thin |
-| Biggest engineering gap | Control-plane server side is still not implemented |
-| Biggest operational gap | Graceful restart still leaves duplicate workers/listeners in steady state |
+| Biggest product gap | Shared config-center ergonomics and operator UX still need hardening beyond the delivered HA baseline |
+| Biggest engineering gap | Config governance still relies on YAML write-back plus runtime history rather than a dedicated shared config database |
+| Biggest operational gap | Multi-instance failover/runbook soak and richer cross-view operations UX are now the next operational hardening layer |
 
 ---
 
@@ -56,7 +56,7 @@ Use it for three things:
 |----------|--------|-----------------|---------------|-----------------|
 | Product positioning as local AI safety sidecar | Current | Matches implementation | `cmd/indie/main.go`, `docs/FEATURES_IMPLEMENTED.md` | None |
 | Sidecar-first architecture | Current | Fully true; local sidecar is the actual product base today | `internal/runner/`, `internal/dashboard/`, `internal/policy/` | None |
-| Control plane as part of architecture | Planned | Only sidecar-facing enterprise client foundations exist; no server implementation yet | `internal/enterprise/`, `internal/runner/enterprise_runtime.go` | Build control-plane server in a later milestone |
+| Control plane as part of architecture | Current | Control-plane now covers single-node operation plus multi-instance HA with leader-gated writes, publish handoff, session ownership, and operator visibility | `cmd/control-plane/main.go`, `internal/cp/`, `internal/cp/ha.go`, `docs/CONTROL_PLANE_MVP.md` | Continue operator/runbook polish only |
 
 ### B. Runtime and Interception Channels
 
@@ -78,16 +78,16 @@ Use it for three things:
 | P0 hard deny semantics | Current | Implemented via policy cascade and static security signatures | `internal/policy/engine.go`, `internal/risk/signature.go` | None |
 | Triad aggregation | Current | Implemented and tested | `internal/policy/triad.go`, `internal/policy/engine_test.go` | None |
 | Session anti-slicing risk accumulation | Current | Implemented | `internal/policy/`, `internal/semantic/` | None |
-| Enterprise-scale default rule set from PRD section 2.1 | Planned | Current default YAML still has only four baseline rules | `policy.default.yaml` | Expand default pack into the categories defined in PRD |
-| Rule coverage with positive/negative/bypass tests for every new class | Planned | Only partial coverage exists for current baseline and engine behaviors | `internal/policy/engine_test.go` | Add category-driven test matrix |
+| Enterprise-scale default rule set from PRD section 2.1 | Current | Implemented with filesystem destruction, exfiltration, privilege escalation, persistence, and destructive DB categories | `policy.default.yaml` | None |
+| Rule coverage with positive/negative/bypass tests for every new class | Current | Implemented with category-driven regression coverage | `internal/policy/engine_test.go`, `internal/policy/tooling_test.go` | None |
 
 ### D. Policy Tooling
 
 | PRD Area | Status | Current Reality | Main Evidence | Gap / Next Step |
 |----------|--------|-----------------|---------------|-----------------|
-| `indie policy validate` | Planned | Not implemented | `cmd/indie/main.go` shows no policy subcommand | Add CLI + validator logic |
-| `indie policy test` | Planned | Not implemented | `cmd/indie/main.go`, no `internal/policy/testdata/scenarios.yaml` | Add scenario library and report output |
-| Policy conflict/redundancy analysis | Planned | Not implemented | No validator package exists for this purpose | Implement as part of policy tooling milestone |
+| `indie policy validate` | Current | Implemented with YAML/schema, regex, and conflict checks | `cmd/indie/main.go`, `internal/policy/validate.go` | None |
+| `indie policy test` | Current | Implemented with scenario library and single-payload evaluation | `cmd/indie/main.go`, `internal/policy/test.go`, `internal/policy/testdata/scenarios.yaml` | None |
+| Policy conflict/redundancy analysis | Current | Implemented for duplicate, redundant, conflict, and obvious shadowing cases | `internal/policy/tooling.go`, `internal/policy/tooling_test.go` | None |
 
 ### E. HITL and Approval Flow
 
@@ -136,7 +136,7 @@ Use it for three things:
 | Channel enable/disable from dashboard | Current | Implemented | settings pipeline in `internal/runner/exec.go`, UI in `internal/dashboard/` | None |
 | Traffic Logs page | Current | Implemented | `internal/dashboard/index_html.go` | Continue UX polish |
 | Cost Analytics page | Current | Implemented | `internal/dashboard/index_html.go` | Continue aggregation polish |
-| Restart Service from dashboard | Current | Implemented | `internal/dashboard/server.go`, `internal/runner/graceful_restart.go` | Reliability still not fully closed |
+| Restart Service from dashboard | Current | Implemented and handoff-safe for the local sidecar baseline | `internal/dashboard/server.go`, `internal/runner/graceful_restart.go`, `internal/integration/graceful_restart_test.go` | None |
 
 ### J. Runtime Config Management
 
@@ -144,15 +144,15 @@ Use it for three things:
 |----------|--------|-----------------|---------------|-----------------|
 | YAML-backed config loading | Current | Implemented | `internal/config/config.go` | None |
 | Dashboard settings write-back + reload | Current | Implemented | `internal/runner/exec.go`, `internal/dashboard/server.go` | None |
-| SQLite-backed runtime config with history/rollback | Planned | Not implemented as described in PRD | No `internal/config/runtime.go` or config SQLite store exists | Introduce config history/rollback design |
-| Control-plane-aligned config persistence model | Planned | Not implemented | Current model is file write-back + runtime reload | Revisit after control-plane MVP |
+| SQLite-backed runtime config with history/rollback | Current | Implemented with local config version history, rollback, and suggestion persistence | `internal/runtimeconfig/store.go`, `internal/runner/runtime_versions.go`, `internal/dashboard/server.go` | None |
+| Control-plane-aligned config persistence model | Current | Implemented as authenticated settings APIs with YAML write-back, local config version history, rollback, runtime hot/restart classification, and HA leader gating for mutating paths | `internal/cp/settings.go`, `internal/cp/settings_handlers.go`, `internal/runtimeconfig/store.go`, `internal/cp/dashboard_html.go`, `internal/cp/ha.go` | Dedicated shared config DB/history remains future hardening, not a current blocker |
 
 ### K. Graceful Restart and Process Model
 
 | PRD Area | Status | Current Reality | Main Evidence | Gap / Next Step |
 |----------|--------|-----------------|---------------|-----------------|
-| Restart API and handoff metadata | In Progress | Implemented and visible | `internal/runner/graceful_restart.go`, `internal/runner/graceful_restart_test.go` | None at API level |
-| Nginx-style seamless worker handoff | In Progress | Partially implemented, but not stable enough to declare complete | live verification plus `internal/runner/graceful_restart.go` | Fix old-worker drain/exit and duplicate-listener steady-state |
+| Restart API and handoff metadata | Current | Implemented and visible end-to-end | `internal/runner/graceful_restart.go`, `internal/runner/graceful_restart_test.go`, `internal/integration/graceful_restart_test.go` | None |
+| Nginx-style seamless worker handoff | Current | Completed for the single-node sidecar baseline | `internal/runner/graceful_restart.go`, `internal/integration/graceful_restart_test.go` | None |
 | Scripted restart for local ops | Current | Implemented | `scripts/indie_restart.sh` | Note that script still uses stop/start, not graceful dashboard handoff |
 
 ### L. Enterprise / Control Plane Foundations
@@ -162,25 +162,25 @@ Use it for three things:
 | Sidecar WebSocket control link client | Current | Implemented | `internal/enterprise/control_link.go` | None |
 | Token refresh manager | Current | Implemented | `internal/enterprise/token_manager.go` | None |
 | Signed policy verification | Current | Implemented | `internal/enterprise/policy_verifier.go` | None |
-| Audit outbox / at-least-once backfill | Current | Implemented on sidecar side | `internal/enterprise/outbox.go`, `internal/runner/enterprise_runtime.go` | Control-plane ingest endpoint not yet implemented |
+| Audit outbox / at-least-once backfill | Current | Sidecar outbox plus control-plane ingest/ACK are implemented end-to-end | `internal/enterprise/outbox.go`, `internal/runner/enterprise_runtime.go`, `internal/cp/server.go` | None |
 | Asset sync and BYO CA boundaries | Current | Implemented on sidecar side | `internal/enterprise/asset_cache.go`, `internal/enterprise/byoca.go` | Needs server counterpart later |
-| Control-plane server (`cmd/control-plane`, `internal/cp/*`) | Planned | Not implemented | Repository has no such server tree | Build single-node control-plane MVP |
+| Control-plane server (`cmd/control-plane`, `internal/cp/*`) | Current | Implemented with HTTP API, WebSocket control-link, publish workflow, ingest ACK, HA leader lease/presence, remote publish handoff, and explicit non-leader write responses | `cmd/control-plane/main.go`, `internal/cp/server.go`, `internal/cp/ha.go`, `internal/cp/runtime_store.go` | Keep extending failover soak and deployment validation |
 
 ### M. Control Plane UI and Policy Marketplace
 
 | PRD Area | Status | Current Reality | Main Evidence | Gap / Next Step |
 |----------|--------|-----------------|---------------|-----------------|
-| Control-plane dashboard | Planned | Not implemented | No control-plane frontend/server exists | Build after control-plane MVP |
-| Policy templates / marketplace | Planned | Not implemented | No template store or control-plane template API exists | Build after control-plane CRUD is available |
-| Server-side policy validate/test API | Planned | Not implemented | No `internal/cp/api` tree exists | Build after local CLI validator/tester lands |
+| Control-plane dashboard | Current | Implemented as an operations UI for overview, contract, sidecars, policies, audit, settings governance, and HA topology/leader visibility | `internal/cp/dashboard_html.go`, `internal/cp/server.go`, `internal/cp/cluster_contract.go`, `internal/cp/ha.go` | Continue UX polish and cross-view drill-down only |
+| Policy templates / marketplace | Current | Implemented with built-in template catalog, preview, and draft creation workflow | `internal/cp/policy_templates.go`, `internal/cp/server.go`, `internal/cp/ops_dashboard_test.go` | External marketplace sync remains out of scope |
+| Server-side policy validate/test API | Current | Implemented on the control-plane publish surface and explicit validate/test endpoints | `internal/cp/server.go`, `internal/policy/tooling.go` | None |
 
 ### N. Storage Abstraction
 
 | PRD Area | Status | Current Reality | Main Evidence | Gap / Next Step |
 |----------|--------|-----------------|---------------|-----------------|
 | Sidecar local SQLite storage | Current | Implemented | `internal/audit/`, `internal/approval/`, `internal/enterprise/outbox.go` | None |
-| Control-plane storage abstraction | Planned | Not implemented | No control-plane store layer exists yet | Introduce with server build |
-| PostgreSQL support | Planned | Not implemented | No PG implementation exists | Defer until after control-plane MVP |
+| Control-plane storage abstraction | Current | Implemented with runtime-store abstraction and SQL backends | `internal/cp/runtime_store.go`, `internal/cp/bootstrap.go` | Keep expanding operational tooling around backend choice |
+| PostgreSQL support | Current | Control-plane runtime store and shared-state stores both support PostgreSQL and serve as the durable state layer for clustered worker/control-plane deployments | `internal/cp/runtime_store.go`, `internal/clusterstate/sql_stores.go`, `internal/cp/bootstrap.go` | Keep deployment assets and operational guidance aligned |
 
 ### O. Testing and Verification
 
@@ -189,14 +189,23 @@ Use it for three things:
 | Full automated sidecar regression | Current | Implemented | `make check-full`, `scripts/check_all_scenarios.sh` | Keep expanding coverage |
 | Walkthrough acceptance scripts | Current | Implemented | `scripts/walkthrough_p0.sh`, `scripts/walkthrough_host_guard.sh`, `scripts/walkthrough_dashboard_full.sh` | Keep stable |
 | Fault injection scripts | Current | Implemented | `scripts/fault_*.sh` | None |
-| `make perf-baseline` target | Planned | Not implemented under that exact target | `Makefile` has `load-baseline`, not `perf-baseline` | Add explicit perf target and baseline doc |
-| Control-plane test suite (`internal/cp/*`) | Planned | Not implemented | No control-plane server exists | Add when server work starts |
+| `make perf-baseline` target | Current | Implemented with canonical script, report doc, and fixture-backed report smoke test | `Makefile`, `scripts/perf_baseline.sh`, `scripts/test_perf_baseline_report.sh`, `docs/PERFORMANCE_BASELINE.md` | None |
+| Control-plane test suite (`internal/cp/*`) | Current | Implemented with auth, reconnect, publish/ACK, ingest dedupe, bootstrap, settings update, version history, rollback, cluster contract API, HA leader gating, publish handoff, dashboard, and operator script coverage | `internal/cp/server_test.go`, `internal/cp/control_plane_flow_test.go`, `internal/cp/ops_dashboard_test.go`, `internal/cp/cluster_contract_test.go`, `internal/cp/ha_test.go` | Keep extending with higher-level multi-process scenarios |
 
-### P. Scope Boundaries
+### P. Cluster / HA Roadmap
 
 | PRD Area | Status | Current Reality | Main Evidence | Gap / Next Step |
 |----------|--------|-----------------|---------------|-----------------|
-| Cluster / HA | Out of Scope | Explicitly not part of the current line | `docs/prdv6.md`, `docs/FEATURES_IMPLEMENTED.md` | None |
+| Active-active cluster deployment model | Current | Same binary now supports the worker cluster runtime, shared-state inventory, readiness/drain semantics, reference deployment assets, and can be paired with HA control-plane instances behind ingress | `internal/runner/cluster_runtime.go`, `deploy/cluster/`, `openspec/changes/add-active-active-cluster-ha/`, `openspec/changes/add-control-plane-ha-failover/` | Keep deployment assets and operator validation evolving |
+| Cluster prerequisite contract (`LB + Postgres + Redis`) | Current | Implemented through worker support metadata, control-plane cluster contract aggregation, and operator validation script thresholds | `internal/runner/exec.go`, `internal/cp/cluster_contract.go`, `scripts/check_cluster_support.sh`, `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md` | Keep deployment assets and operator docs aligned |
+| Node-local boundary for `L-IPC / HOST-GUARD` in cluster | Current | Explicit in runtime metadata, support warnings, docs, and cluster contract reporting; only gateway channels participate in cluster ingress | `internal/runner/cluster_runtime.go`, `internal/runner/exec.go`, `docs/prdv6.md` | None |
+| Multi-node control-plane operations view | Current | Control-plane can now aggregate shared-state worker inventory, contract status, config convergence, policy convergence, sidecar drill-down, and HA instance/session topology across the cluster | `internal/cp/dashboard_html.go`, `internal/cp/cluster_contract.go`, `internal/cp/sidecar_ops.go`, `internal/cp/ha.go` | Continue operator UX polish only |
+| Multi-control-plane HA / failover | Current | Control-plane now supports multi-instance deployment with coordinator-backed leader lease, instance/session presence, remote publish handoff, write gating, and dashboard/API visibility | `cmd/control-plane/main.go`, `internal/cp/ha.go`, `internal/clusterstate/coordination.go`, `internal/cp/dashboard_html.go`, `docs/CONTROL_PLANE_MVP.md` | Keep adding higher-level failover soak tests and operator drills |
+
+### Q. Scope Boundaries
+
+| PRD Area | Status | Current Reality | Main Evidence | Gap / Next Step |
+|----------|--------|-----------------|---------------|-----------------|
 | SSO / RBAC / multi-tenant governance | Out of Scope | Explicitly not part of the current line | `docs/prdv6.md`, `docs/FEATURES_IMPLEMENTED.md` | None |
 | Windows host-guard / transparent onboarding | Out of Scope | Explicitly excluded | `openspec/specs/transparent-agent-onboarding/spec.md`, `docs/prdv6.md` | None |
 
@@ -213,10 +222,9 @@ Use this matrix as the rule for release conversations:
 
 ## Recommended Next Milestone Order
 
-1. Expand the default enterprise policy pack.
-2. Add `indie policy validate` and `indie policy test`.
-3. Close graceful restart steady-state duplication.
-4. Add explicit performance baseline target and report.
-5. Revisit config history/rollback design.
-6. Start control-plane server MVP only after sidecar baseline is stable.
+1. Promote control-plane config governance from YAML write-back to a stronger shared config DB/control-center model.
+2. Add multi-process failover and chaos-style regression for control-plane HA beyond unit/integration coverage.
+3. Continue policy evolution assist and operator suggestion loops on top of the existing audit/traffic substrate.
+4. Keep refining dashboard drill-down, ranking, and multi-node operator UX.
+5. Keep deployment assets and cluster/control-plane runbooks aligned with supported topology.
 

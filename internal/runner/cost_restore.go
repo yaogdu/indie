@@ -55,6 +55,12 @@ func costRestoreCallFromAudit(event model.AuditEvent) (*model.ToolCall, bool) {
 	if strings.TrimSpace(event.Repo) != "" && strings.TrimSpace(identity["repo_path"]) == "" {
 		identity["repo_path"] = strings.TrimSpace(event.Repo)
 	}
+	if strings.TrimSpace(event.NodeID) != "" && strings.TrimSpace(identity["node_id"]) == "" {
+		identity["node_id"] = strings.TrimSpace(event.NodeID)
+	}
+	if strings.TrimSpace(event.DeploymentMode) != "" && strings.TrimSpace(identity["deployment_mode"]) == "" {
+		identity["deployment_mode"] = strings.TrimSpace(event.DeploymentMode)
+	}
 	params := map[string]any{}
 	if modelName := strings.TrimSpace(identity["model"]); modelName != "" {
 		params["model"] = modelName

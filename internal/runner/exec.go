@@ -32,6 +32,7 @@ import (
 	"indie/internal/audit"
 	"indie/internal/auth"
 	"indie/internal/channel"
+	"indie/internal/clusterstate"
 	"indie/internal/config"
 	"indie/internal/cost"
 	"indie/internal/dashboard"
@@ -47,6 +48,7 @@ import (
 	"indie/internal/process"
 	"indie/internal/protocol/codec"
 	"indie/internal/risk"
+	"indie/internal/runtimeconfig"
 	"indie/internal/semantic"
 	"indie/internal/session"
 	"indie/internal/sse"
@@ -461,13 +463,7 @@ func (s *runtimeState) SetEnterpriseIdentity(subject string, identity map[string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.subject = strings.TrimSpace(subject)
-	s.identity = make(map[string]string, len(identity))
-	for k, v := range identity {
-		if strings.TrimSpace(k) == "" {
-			continue
-		}
-		s.identity[k] = strings.TrimSpace(v)
-	}
+	s.identity = augmentRuntimeIdentity(s.cfg, identity)
 }
 
 func (s *runtimeState) EnterpriseIdentity() (string, map[string]string) {
@@ -478,6 +474,148 @@ func (s *runtimeState) EnterpriseIdentity() (string, map[string]string) {
 		copyIdentity[k] = v
 	}
 	return s.subject, copyIdentity
+}
+
+func augmentRuntimeIdentity(cfg config.Config, identity map[string]string) map[string]string {
+	augmented := make(map[string]string, len(identity)+6)
+	for k, v := range identity {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		augmented[key] = strings.TrimSpace(v)
+	}
+	augmented["deployment_mode"] = cfg.DeploymentMode()
+	if nodeID := deploymentNodeID(cfg); nodeID != "" {
+		augmented["node_id"] = nodeID
+	}
+	if clusterID := strings.TrimSpace(cfg.Deployment.ClusterID); clusterID != "" {
+		augmented["cluster_id"] = clusterID
+	}
+	augmented["l_ipc_scope"] = "node-local"
+	augmented["host_guard_scope"] = "node-local"
+	return augmented
+}
+
+func deploymentNodeID(cfg config.Config) string {
+	if nodeID := strings.TrimSpace(cfg.Deployment.NodeID); nodeID != "" {
+		return nodeID
+	}
+	if host, err := os.Hostname(); err == nil {
+		if host = strings.TrimSpace(host); host != "" {
+			return host
+		}
+	}
+	return "indie-node"
+}
+
+func deploymentSystemSnapshot(cfg config.Config) map[string]any {
+	nodeLocal := make([]string, 0, len(cfg.NodeLocalChannels()))
+	for _, ch := range cfg.NodeLocalChannels() {
+		nodeLocal = append(nodeLocal, string(ch))
+	}
+	gatewayIngress := make([]string, 0, len(cfg.GatewayIngressChannels()))
+	for _, ch := range cfg.GatewayIngressChannels() {
+		gatewayIngress = append(gatewayIngress, string(ch))
+	}
+	return map[string]any{
+		"mode":                     cfg.DeploymentMode(),
+		"node_id":                  deploymentNodeID(cfg),
+		"cluster_id":               strings.TrimSpace(cfg.Deployment.ClusterID),
+		"node_local_channels":      nodeLocal,
+		"gateway_ingress_channels": gatewayIngress,
+		"cluster_supported":        cfg.IsClusteredDeployment(),
+	}
+}
+
+func clusterSupportWarnings(cfg config.Config, sharedProfile clusterstate.Profile, coordinationProfile clusterstate.CoordinationProfile) []string {
+	if !cfg.IsClusteredDeployment() {
+		return nil
+	}
+	warnings := make([]string, 0, 4)
+	if sharedProfile.Analytics != clusterstate.BackendPostgres || sharedProfile.Audit != clusterstate.BackendPostgres || sharedProfile.Approvals != clusterstate.BackendPostgres || sharedProfile.ConfigVersions != clusterstate.BackendPostgres || sharedProfile.Nodes != clusterstate.BackendPostgres {
+		warnings = append(warnings, "clustered-active-active is only fully supported with shared_state driver=postgres")
+	}
+	if coordinationProfile.Driver != clusterstate.BackendRedis {
+		warnings = append(warnings, "clustered-active-active is only fully supported with coordination driver=redis")
+	}
+	return warnings
+}
+
+func clusterSupportSnapshot(cfg config.Config, sharedProfile clusterstate.Profile, coordinationProfile clusterstate.CoordinationProfile) map[string]any {
+	warnings := clusterSupportWarnings(cfg, sharedProfile, coordinationProfile)
+	return map[string]any{
+		"enabled":             cfg.IsClusteredDeployment(),
+		"supported_topology":  cfg.IsClusteredDeployment() && len(warnings) == 0,
+		"warnings":            warnings,
+		"shared_state_driver": cfg.SharedStateDriver(),
+		"coordination_driver": coordinationProfile.Driver,
+	}
+}
+
+func clusterOperationsSnapshot(cfg config.Config, stores *clusterstate.Stores, approvals approval.RuntimeStore, coordinationProfile clusterstate.CoordinationProfile, now time.Time) map[string]any {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	out := map[string]any{
+		"enabled":                 cfg.IsClusteredDeployment(),
+		"cluster_id":              strings.TrimSpace(cfg.Deployment.ClusterID),
+		"coordination_driver":     coordinationProfile.Driver,
+		"pending_approval_count":  0,
+		"state_counts":            map[string]int{},
+		"recent_config_versions":  []clusterstate.ConfigVersion{},
+		"recent_approval_history": []approval.Pending{},
+	}
+	if approvals != nil {
+		pending := approvals.ListPending(100)
+		history := approvals.QueryHistory(approval.HistoryFilter{Limit: 10})
+		out["pending_approval_count"] = len(pending)
+		out["recent_pending_approvals"] = pending
+		out["recent_approval_history"] = history
+	}
+	if stores == nil {
+		return out
+	}
+	if stores.ConfigVersions != nil {
+		if versions, err := stores.ConfigVersions.List(10); err == nil {
+			out["recent_config_versions"] = versions
+			if len(versions) > 0 {
+				out["latest_config_version"] = versions[0]
+			}
+		}
+	}
+	if stores.Nodes == nil {
+		return out
+	}
+	nodes, err := stores.Nodes.List(strings.TrimSpace(cfg.Deployment.ClusterID), 200)
+	if err != nil {
+		out["node_error"] = err.Error()
+		return out
+	}
+	stateCounts := map[string]int{}
+	staleCount := 0
+	maxHeartbeatLagSeconds := 0
+	heartbeatGrace := defaultClusterHeartbeatInterval * 3
+	for _, node := range nodes {
+		state := string(node.State)
+		if node.State != clusterstate.NodeStateExited && !node.LastHeartbeat.IsZero() {
+			lag := int(now.Sub(node.LastHeartbeat).Seconds())
+			if lag > maxHeartbeatLagSeconds {
+				maxHeartbeatLagSeconds = lag
+			}
+			if now.Sub(node.LastHeartbeat) > heartbeatGrace {
+				state = string(clusterstate.NodeStateStale)
+				staleCount++
+			}
+		}
+		stateCounts[state]++
+	}
+	out["nodes"] = nodes
+	out["node_count"] = len(nodes)
+	out["stale_nodes"] = staleCount
+	out["state_counts"] = stateCounts
+	out["max_heartbeat_lag_seconds"] = maxHeartbeatLagSeconds
+	return out
 }
 
 func (s *runtimeState) ConfigureIntercept(defaultAutoRecover time.Duration, hook func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time)) {
@@ -730,12 +868,13 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	defer ss.Close()
 
 	metric := metrics.NewEngine()
-	approvals, err := approval.NewStoreWithSQLite(cfg.Audit.SQLitePath)
+	localApprovals, err := approval.NewStoreWithSQLite(cfg.Audit.SQLitePath)
 	if err != nil {
 		ulog.Warn("approval_store_fallback", "error", err.Error())
-		approvals = approval.NewStore()
+		localApprovals = approval.NewStore()
 	}
-	defer approvals.Close()
+	defer localApprovals.Close()
+	var approvals approval.RuntimeStore = localApprovals
 	approvalCache := approval.NewCache(approval.CacheOptions{
 		TTL:        5 * time.Minute,
 		MaxEntries: maxInt(2048, cfg.Sessions.MaxSessions*8),
@@ -753,6 +892,22 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	defer func() {
 		_ = auditLogger.Close(context.Background())
 	}()
+
+	runtimeConfigStore, closeRuntimeConfigStore, err := initRuntimeConfigStore(cfg)
+	if err != nil {
+		return fmt.Errorf("init runtime config store: %w", err)
+	}
+	defer closeRuntimeConfigStore()
+	if strings.TrimSpace(configPath) != "" {
+		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, "startup", "startup config snapshot", nil, nil, nil, 0); err != nil {
+			return fmt.Errorf("record startup config version: %w", err)
+		}
+	}
+	if strings.TrimSpace(state.Config().PolicyFile) != "" {
+		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopePolicy, state.Config().PolicyFile, "startup", "startup policy snapshot", nil, nil, nil, 0); err != nil {
+			return fmt.Errorf("record startup policy version: %w", err)
+		}
+	}
 
 	defaultAutoRecover := time.Duration(cfg.Enterprise.Intercept.AutoRecoverMinutes) * time.Minute
 	state.ConfigureIntercept(defaultAutoRecover, func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time) {
@@ -859,6 +1014,48 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		ulog.Warn("cost_restore_failed", "error", restoreErr.Error())
 	} else if restored > 0 {
 		ulog.Info("cost_restored_from_audit", "sessions", restored)
+	}
+
+	sharedStores, stopSharedStores, err := initSharedStateStores(cfg, rates)
+	if err != nil {
+		return fmt.Errorf("init shared-state stores: %w", err)
+	}
+	defer stopSharedStores()
+	approvals = selectApprovalRuntimeStore(cfg, approvals, sharedStores)
+
+	coordination, stopCoordination, coordinationProfile, err := initClusterCoordination(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("init cluster coordination: %w", err)
+	}
+	defer stopCoordination()
+	_ = coordination
+
+	clusterRuntime := newClusterNodeRuntime(cfg, sharedStores.Nodes, sharedStores.Profile(), coordinationProfile)
+	if err := clusterRuntime.start(ctx); err != nil {
+		return fmt.Errorf("init cluster node runtime: %w", err)
+	}
+	defer func() {
+		if err := clusterRuntime.Shutdown(); err != nil {
+			ulog.Warn("cluster_node_exit_failed", "node_id", deploymentNodeID(cfg), "error", err.Error())
+		}
+	}()
+	var gatewayReadyCheck func() (bool, string)
+	if clusterRuntime != nil {
+		gatewayReadyCheck = clusterRuntime.ReadyStatus
+	}
+	if _, ok, err := storeClusterConfigVersion(sharedStores, cfg, configPath, "startup", time.Now()); err != nil {
+		ulog.Warn("cluster_config_version_store_failed", "node_id", deploymentNodeID(cfg), "source", "startup", "error", err.Error())
+	} else if ok {
+		ulog.Info("cluster_config_version_stored", "node_id", deploymentNodeID(cfg), "source", "startup")
+	}
+	markClusterDraining := func(reason string) {
+		if clusterRuntime == nil {
+			return
+		}
+		if err := clusterRuntime.MarkDraining(); err != nil {
+			ulog.Warn("cluster_node_drain_failed", "node_id", deploymentNodeID(cfg), "reason", strings.TrimSpace(reason), "error", err.Error())
+		}
+		publishClusterRolloutSignal(ctx, coordination, state.Config(), clusterstate.NodeStateDraining, reason)
 	}
 
 	stopPricingSync, err := pricing.StartRemoteSync(ctx, pricing.RemoteSyncOptions{
@@ -1043,11 +1240,22 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 				c["tier"] = runtimeCfg.HostGuard.Tier
 			}
 			system := map[string]any{
-				"pricing":    pricingState.Snapshot(),
-				"process":    lifecycle.Snapshot(),
-				"enterprise": enterpriseStatus.Snapshot(),
-				"host_guard": hostStatus.Snapshot(),
-				"channels":   channelSnapshot,
+				"deployment":      deploymentSystemSnapshot(runtimeCfg),
+				"cluster_runtime": clusterRuntime.Snapshot(),
+				"pricing":         pricingState.Snapshot(),
+				"process":         lifecycle.Snapshot(),
+				"enterprise":      enterpriseStatus.Snapshot(),
+				"host_guard":      hostStatus.Snapshot(),
+				"channels":        channelSnapshot,
+				"shared_state": map[string]any{
+					"driver":              runtimeCfg.SharedStateDriver(),
+					"sqlite_path":         runtimeCfg.SharedStateSQLitePath(),
+					"postgres_configured": runtimeCfg.SharedStatePostgresDSN() != "",
+					"profile":             sharedStores.Profile(),
+				},
+				"coordination":       coordinationProfile,
+				"cluster_support":    clusterSupportSnapshot(runtimeCfg, sharedStores.Profile(), coordinationProfile),
+				"cluster_operations": clusterOperationsSnapshot(runtimeCfg, sharedStores, approvals, coordinationProfile, time.Now().UTC()),
 			}
 			if sseEngine != nil {
 				system["sse"] = sseEngine.Snapshot()
@@ -1083,6 +1291,9 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 			return system
 		})
 		dash.SetRestartHook(scheduleRestart)
+		dash.SetApprovalResolveHook(func(item approval.Pending, decision model.Decision) {
+			publishClusterApprovalDecision(ctx, coordination, state.Config(), item, decision)
+		})
 		dash.SetSettingsUpdater(func(changes map[string]any) (map[string]any, error) {
 			settingsWriteMu.Lock()
 			defer settingsWriteMu.Unlock()
@@ -1102,16 +1313,35 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 					"settings":                buildDashboardSettingsSnapshot(state.Config()),
 				}, nil
 			}
+			localVersionID := int64(0)
+			if runtimeConfigStore != nil {
+				version, versionErr := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, result.ConfigPath, "dashboard_settings_api", fmt.Sprintf("dashboard settings update (%d fields)", len(result.ChangedFields)), result.ChangedFields, nil, nil, 0)
+				if versionErr != nil {
+					return nil, versionErr
+				}
+				localVersionID = version.ID
+			}
 			outcome, err := reloadRuntimeConfigFromPath("dashboard_settings_api", result.ConfigPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
 			if err != nil {
 				lifecycle.RecordReload("dashboard_settings_api", nil, err, time.Now())
 				return nil, err
 			}
 			lifecycle.RecordReload("dashboard_settings_api", &outcome, nil, time.Now())
+			if version, ok, verErr := storeClusterConfigVersion(sharedStores, outcome.Effective, result.ConfigPath, "dashboard_settings_api", time.Now()); verErr != nil {
+				ulog.Warn("cluster_config_version_store_failed", "node_id", deploymentNodeID(outcome.Effective), "source", "dashboard_settings_api", "error", verErr.Error())
+			} else if ok {
+				publishClusterConfigInvalidation(ctx, coordination, outcome.Effective, version)
+			}
 			applied, restart, unchanged := classifyDashboardSettingsChanges(result.ChangedFields, outcome)
+			if runtimeConfigStore != nil && localVersionID > 0 {
+				if _, err := runtimeConfigStore.UpdateVersionMetadata(localVersionID, applied, restart); err != nil {
+					return nil, err
+				}
+			}
 			return map[string]any{
 				"ok":                      true,
 				"config_path":             result.ConfigPath,
+				"version_id":              localVersionID,
 				"changed_fields":          result.ChangedFields,
 				"applied_runtime_fields":  applied,
 				"restart_required_fields": restart,
@@ -1120,6 +1350,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 				"settings":                buildDashboardSettingsSnapshot(outcome.Effective),
 			}, nil
 		})
+		bindPolicySuggestionDashboard(dash, runtimeConfigStore, auditLogger, configPath, state, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
 		dashLn, err := netutil.ListenTCP(cfg.Console.Listen)
 		if err != nil {
 			return fmt.Errorf("init dashboard listener: %w", err)
@@ -1157,6 +1388,26 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		channelStatus,
 		func(source string, outcome *runtimeReloadOutcome, reloadErr error) {
 			lifecycle.RecordReload(source, outcome, reloadErr, time.Now())
+			if reloadErr != nil || outcome == nil || strings.HasPrefix(source, "cluster_") {
+				return
+			}
+			if runtimeConfigStore != nil {
+				if strings.TrimSpace(configPath) != "" {
+					if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, source, "runtime config reload", nil, nil, nil, 0); err != nil {
+						ulog.Warn("runtime_config_version_store_failed", "scope", runtimeconfig.ScopeConfig, "source", source, "error", err.Error())
+					}
+				}
+				if strings.TrimSpace(outcome.Effective.PolicyFile) != "" {
+					if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopePolicy, outcome.Effective.PolicyFile, source, "runtime policy reload", nil, []string{"policy_file"}, nil, 0); err != nil {
+						ulog.Warn("runtime_config_version_store_failed", "scope", runtimeconfig.ScopePolicy, "source", source, "error", err.Error())
+					}
+				}
+			}
+			if version, ok, verErr := storeClusterConfigVersion(sharedStores, outcome.Effective, configPath, source, time.Now()); verErr != nil {
+				ulog.Warn("cluster_config_version_store_failed", "node_id", deploymentNodeID(outcome.Effective), "source", source, "error", verErr.Error())
+			} else if ok {
+				publishClusterConfigInvalidation(ctx, coordination, outcome.Effective, version)
+			}
 		},
 	)
 	if err != nil {
@@ -1223,6 +1474,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		obfuscationEngine,
 		egressStore,
 		func() { _ = terminateChild() },
+		gatewayReadyCheck,
 		hostStatus,
 		channelStatus,
 	)
@@ -1231,12 +1483,22 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	}
 	defer channelCleanup()
 
-	if err := writeManagedPIDFileFromEnv(os.Getpid()); err != nil {
+	if err := writeManagedPIDFile(configPath, os.Getpid()); err != nil {
 		ulog.Warn("managed_pid_file_write_failed", "error", err.Error())
 	}
+	if err := clusterRuntime.MarkReady(); err != nil {
+		return fmt.Errorf("mark cluster node ready: %w", err)
+	}
+	publishClusterRolloutSignal(ctx, coordination, state.Config(), clusterstate.NodeStateReady, "startup_ready")
 	if err := signalGracefulRestartReadyFromEnv(os.Getpid()); err != nil {
 		return fmt.Errorf("restart readiness signal: %w", err)
 	}
+
+	managedPIDLossCh := watchManagedPIDOwnership(ctx, managedPIDGuardOptions{
+		Path:          managedPIDFilePath(configPath),
+		SelfPID:       os.Getpid(),
+		CheckInterval: 750 * time.Millisecond,
+	})
 
 	proxyErrCh := make(chan error, 2)
 	waitErrCh := make(chan error, 1)
@@ -1257,9 +1519,27 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	for {
 		select {
 		case <-ctx.Done():
+			markClusterDraining("context_cancelled")
 			_ = process.Terminate(child, 3*time.Second)
 			lifecycle.SetChildExit(ctx.Err(), time.Now())
 			return ctx.Err()
+		case event, ok := <-managedPIDLossCh:
+			if !ok {
+				managedPIDLossCh = nil
+				continue
+			}
+			ulog.Warn("service_worker_superseded", "owner_pid", event.OwnerPID, "pid_file", event.Path)
+			markClusterDraining("worker_superseded")
+			dashCleanup()
+			channelCleanup()
+			_ = process.Terminate(child, 3*time.Second)
+			select {
+			case werr := <-waitErrCh:
+				lifecycle.SetChildExit(werr, time.Now())
+			case <-time.After(2 * time.Second):
+				lifecycle.SetChildExit(nil, time.Now())
+			}
+			return nil
 		case reason := <-restartReqCh:
 			now := time.Now()
 			if auditLogger != nil {
@@ -1284,6 +1564,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 				continue
 			}
 			lifecycle.MarkRestartDraining(reason, newPID, time.Now())
+			markClusterDraining(reason)
 			ulog.Info("service_restart_handoff_ready", "new_pid", newPID, "reason", reason)
 			dashCleanup()
 			channelCleanup()
@@ -1561,6 +1842,16 @@ var (
 		"host_guard.fail_strategy",
 	}
 	restartRequiredSettings = []string{
+		"deployment.mode",
+		"deployment.node_id",
+		"deployment.cluster_id",
+		"storage.shared_state.driver",
+		"storage.shared_state.sqlite_path",
+		"storage.shared_state.postgres_dsn",
+		"storage.coordination.driver",
+		"storage.coordination.redis_url",
+		"storage.coordination.prefix",
+		"storage.coordination.lock_ttl_seconds",
 		"protocol",
 		"channels.l_http.listen",
 		"channels.l_http.max_body_bytes",
@@ -1585,6 +1876,9 @@ var (
 func dashboardSettingsFields() []dashboardSettingField {
 	return []dashboardSettingField{
 		{Key: "mode", Group: "Runtime Guard", Label: "Mode", Type: "select", Help: "strict blocks by policy, observation only audits, manual_approval prefers HITL.", Reload: "hot", Options: []string{"strict", "observation", "manual_approval"}},
+		{Key: "deployment.mode", Group: "Deployment", Label: "Deployment Mode", Type: "select", Help: "single-node keeps local semantics; clustered-active-active enables cluster runtime contracts.", Reload: "restart", Options: []string{config.DeploymentModeSingleNode, config.DeploymentModeClusteredActiveNode}},
+		{Key: "deployment.node_id", Group: "Deployment", Label: "Node ID", Type: "string", Help: "Stable worker identity; defaults to hostname when empty.", Reload: "restart", Placeholder: "worker-a"},
+		{Key: "deployment.cluster_id", Group: "Deployment", Label: "Cluster ID", Type: "string", Help: "Cluster identifier required for clustered-active-active mode.", Reload: "restart", Placeholder: "indie-cluster-prod"},
 		{Key: "fail_strategy", Group: "Runtime Guard", Label: "Fail Strategy", Type: "select", Help: "fail_closed is safer; fail_open prioritizes availability.", Reload: "hot", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
 		{Key: "approval.timeout_seconds", Group: "Runtime Guard", Label: "Approval Timeout (s)", Type: "int", Help: "How long HITL requests can wait before timeout.", Reload: "hot"},
 		{Key: "approval.webhook_url", Group: "Runtime Guard", Label: "Approval Feishu Webhook URL", Type: "string", Help: "When set, pending HITL approvals trigger Feishu webhook notifications.", Reload: "hot", Placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/..."},
@@ -1642,6 +1936,13 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "audit.retention_days", Group: "Storage & Console", Label: "Audit Retention (days)", Type: "int", Help: "Retention window for audit data.", Reload: "restart"},
 		{Key: "audit.max_size_gb", Group: "Storage & Console", Label: "Audit Max Size (GB)", Type: "int64", Help: "Storage cap before pruning.", Reload: "restart"},
 		{Key: "audit.buffer", Group: "Storage & Console", Label: "Audit Async Buffer", Type: "int", Help: "Buffered channel size for async audit writer.", Reload: "restart"},
+		{Key: "storage.shared_state.driver", Group: "Storage & Console", Label: "Shared State Driver", Type: "select", Help: "Choose sqlite for local persistence or postgres for cluster-authoritative shared state.", Reload: "restart", Options: []string{"sqlite", "postgres"}},
+		{Key: "storage.shared_state.sqlite_path", Group: "Storage & Console", Label: "Shared State SQLite Path", Type: "string", Help: "Optional dedicated SQLite file for shared-state foundations; falls back to audit.sqlite_path when empty.", Reload: "restart", Placeholder: "./cluster-state.db"},
+		{Key: "storage.shared_state.postgres_dsn", Group: "Storage & Console", Label: "Shared State Postgres DSN", Type: "password", Help: "Cluster-authoritative Postgres connection string used when shared-state driver=postgres.", Reload: "restart", Placeholder: "postgres://user:pass@host:5432/indie"},
+		{Key: "storage.coordination.driver", Group: "Storage & Console", Label: "Coordination Driver", Type: "select", Help: "memory keeps single-node coordination local; redis enables shared cluster fanout and locks.", Reload: "restart", Options: []string{"memory", "redis"}},
+		{Key: "storage.coordination.redis_url", Group: "Storage & Console", Label: "Coordination Redis URL", Type: "password", Help: "Redis connection string used when coordination driver=redis.", Reload: "restart", Placeholder: "redis://127.0.0.1:6379/0"},
+		{Key: "storage.coordination.prefix", Group: "Storage & Console", Label: "Coordination Prefix", Type: "string", Help: "Redis key/pubsub prefix for cluster coordination primitives.", Reload: "restart", Placeholder: "indie:cluster"},
+		{Key: "storage.coordination.lock_ttl_seconds", Group: "Storage & Console", Label: "Coordination Lock TTL (s)", Type: "int", Help: "Default TTL for short-lived distributed locks.", Reload: "restart"},
 		{Key: "console.listen", Group: "Storage & Console", Label: "Dashboard Listen", Type: "string", Help: "Dashboard bind address.", Reload: "restart", Placeholder: "127.0.0.1:17800"},
 		{Key: "console.access_token", Group: "Storage & Console", Label: "Dashboard Token", Type: "password", Help: "Access token for dashboard login (stored in config).", Reload: "hot"},
 		{Key: "console.auto_generate_token", Group: "Storage & Console", Label: "Auto Generate Token", Type: "bool", Help: "Generate token automatically when empty.", Reload: "hot"},
@@ -1804,6 +2105,66 @@ func setDashboardSettingValue(cfg *config.Config, key string, value any) error {
 			return fmt.Errorf("%s: %w", key, err)
 		}
 		cfg.Mode = strings.TrimSpace(v)
+	case "deployment.mode":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Deployment.Mode = strings.TrimSpace(v)
+	case "deployment.node_id":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Deployment.NodeID = strings.TrimSpace(v)
+	case "deployment.cluster_id":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Deployment.ClusterID = strings.TrimSpace(v)
+	case "storage.shared_state.driver":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Storage.SharedState.Driver = strings.TrimSpace(v)
+	case "storage.shared_state.sqlite_path":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Storage.SharedState.SQLitePath = strings.TrimSpace(v)
+	case "storage.shared_state.postgres_dsn":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Storage.SharedState.PostgresDSN = strings.TrimSpace(v)
+	case "storage.coordination.driver":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Storage.Coordination.Driver = strings.TrimSpace(v)
+	case "storage.coordination.redis_url":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Storage.Coordination.RedisURL = strings.TrimSpace(v)
+	case "storage.coordination.prefix":
+		v, err := castString(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Storage.Coordination.Prefix = strings.TrimSpace(v)
+	case "storage.coordination.lock_ttl_seconds":
+		v, err := castInt(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Storage.Coordination.LockTTLSeconds = v
 	case "fail_strategy":
 		v, err := castFailStrategy(value)
 		if err != nil {
@@ -2455,6 +2816,26 @@ func dashboardSettingValue(cfg config.Config, key string) (any, bool) {
 	switch key {
 	case "mode":
 		return cfg.Mode, true
+	case "deployment.mode":
+		return cfg.DeploymentMode(), true
+	case "deployment.node_id":
+		return cfg.Deployment.NodeID, true
+	case "deployment.cluster_id":
+		return cfg.Deployment.ClusterID, true
+	case "storage.shared_state.driver":
+		return cfg.SharedStateDriver(), true
+	case "storage.shared_state.sqlite_path":
+		return cfg.Storage.SharedState.SQLitePath, true
+	case "storage.shared_state.postgres_dsn":
+		return cfg.Storage.SharedState.PostgresDSN, true
+	case "storage.coordination.driver":
+		return cfg.CoordinationDriver(), true
+	case "storage.coordination.redis_url":
+		return cfg.Storage.Coordination.RedisURL, true
+	case "storage.coordination.prefix":
+		return cfg.CoordinationPrefix(), true
+	case "storage.coordination.lock_ttl_seconds":
+		return cfg.Storage.Coordination.LockTTLSeconds, true
 	case "fail_strategy":
 		return cfg.FailStrategy, true
 	case "protocol":
@@ -2896,7 +3277,7 @@ func forwardClientToChild(
 	ss *session.Store,
 	metric *metrics.Engine,
 	auditLogger *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 	adapterRegistry *channel.Registry,
@@ -3463,6 +3844,65 @@ func findClaudeToolUse(v any) (map[string]any, bool) {
 		}
 	}
 	return nil, false
+}
+
+func initClusterCoordination(ctx context.Context, cfg config.Config) (clusterstate.Coordinator, func(), clusterstate.CoordinationProfile, error) {
+	opts := clusterstate.CoordinationOptions{
+		RedisURL:       cfg.CoordinationRedisURL(),
+		Prefix:         cfg.CoordinationPrefix(),
+		DefaultLockTTL: cfg.CoordinationLockTTL(),
+	}
+	switch cfg.CoordinationDriver() {
+	case "memory":
+		coordinator := clusterstate.NewMemoryCoordinator(opts)
+		return coordinator, func() { _ = coordinator.Close() }, clusterstate.CoordinationProfileFor(coordinator, opts), nil
+	case "redis":
+		coordinator, err := clusterstate.NewRedisCoordinator(ctx, opts)
+		if err != nil {
+			return nil, func() {}, clusterstate.CoordinationProfileFor(nil, opts), err
+		}
+		return coordinator, func() { _ = coordinator.Close() }, clusterstate.CoordinationProfileFor(coordinator, opts), nil
+	default:
+		return nil, func() {}, clusterstate.CoordinationProfileFor(nil, opts), fmt.Errorf("unsupported coordination driver %q", cfg.CoordinationDriver())
+	}
+}
+
+func initSharedStateStores(cfg config.Config, rates pricing.Rates) (*clusterstate.Stores, func(), error) {
+	opts := clusterstate.SQLRuntimeOptions{
+		AnalyticsConfig:      toCostConfig(cfg.Cost),
+		AnalyticsRates:       rates,
+		ApprovalPollInterval: 200 * time.Millisecond,
+	}
+	switch cfg.SharedStateDriver() {
+	case "sqlite":
+		db, err := clusterstate.OpenSQLiteDB(cfg.SharedStateSQLitePath())
+		if err != nil {
+			return nil, func() {}, err
+		}
+		stores, err := clusterstate.NewSQLiteStores(db, opts)
+		if err != nil {
+			_ = db.Close()
+			return nil, func() {}, err
+		}
+		return stores, func() { _ = db.Close() }, nil
+	case "postgres":
+		db, err := clusterstate.OpenPostgresDB(cfg.SharedStatePostgresDSN())
+		if err != nil {
+			return nil, func() {}, err
+		}
+		stores, err := clusterstate.NewPostgresStores(db, clusterstate.PostgresStoreOptions{
+			AnalyticsConfig:      toCostConfig(cfg.Cost),
+			AnalyticsRates:       rates,
+			ApprovalPollInterval: 200 * time.Millisecond,
+		})
+		if err != nil {
+			_ = db.Close()
+			return nil, func() {}, err
+		}
+		return stores, func() { _ = db.Close() }, nil
+	default:
+		return nil, func() {}, fmt.Errorf("unsupported shared-state driver %q", cfg.SharedStateDriver())
+	}
 }
 
 func toCostConfig(cfg config.CostConfig) cost.Config {

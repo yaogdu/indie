@@ -207,3 +207,17 @@ func TestQueryHistoryFilters(t *testing.T) {
 		t.Fatalf("expected empty result for invalid range, got %d", len(invalidRange))
 	}
 }
+
+func TestPersistentStoreCreatesParentDirectory(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "nested", "state", "approval.db")
+
+	s, err := NewStoreWithSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("new persistent store with nested path: %v", err)
+	}
+	defer s.Close()
+
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("expected sqlite file to exist at nested path: %v", err)
+	}
+}

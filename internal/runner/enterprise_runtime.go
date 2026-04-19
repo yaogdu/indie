@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -131,14 +132,14 @@ func startEnterpriseRuntime(
 	go outbox.Start(runtimeCtx)
 	var link *enterprise.ControlLink
 	link = enterprise.NewControlLink(enterprise.ControlLinkConfig{
-		Endpoint:       cfg.Enterprise.ControlPlane.URL,
+		Endpoint:       enterpriseControlPlaneEndpoint(cfg),
 		ConnectTimeout: cfg.EnterpriseConnectTimeout(),
 		Heartbeat:      cfg.EnterpriseHeartbeatInterval(),
 		ReconnectBase:  time.Duration(cfg.Enterprise.ControlPlane.ReconnectBaseMS) * time.Millisecond,
 		ReconnectMax:   time.Duration(cfg.Enterprise.ControlPlane.ReconnectMaxMS) * time.Millisecond,
 		TokenManager:   tokenMgr,
 		Dispatcher: func(msg enterprise.ControlMessage) {
-			handleEnterpriseControlMessage(msg, state, cfg, verifier, assetCache, status, auditLogger)
+			handleEnterpriseControlMessage(msg, state, cfg, verifier, assetCache, status, auditLogger, link)
 		},
 		OnConnected: func(endpoint string, now time.Time) {
 			status.SetControlConnected(endpoint, now)
@@ -212,6 +213,7 @@ func handleEnterpriseControlMessage(
 	assetCache *enterprise.AssetCache,
 	status *enterpriseStatusTracker,
 	auditLogger *audit.Logger,
+	link *enterprise.ControlLink,
 ) {
 	now := time.Now()
 	switch strings.TrimSpace(msg.Type) {
@@ -229,6 +231,7 @@ func handleEnterpriseControlMessage(
 			if err == enterprise.ErrPolicyClockSkew {
 				emitEnterprisePolicyAudit(auditLogger, model.Deny, "CLOCK_SKEW_WARN", fmt.Sprintf("%d", env.Version), env.JTI, now)
 			}
+			sendEnterprisePolicyAck(link, cfg, env, "", "REJECTED", reason, now)
 			return
 		}
 
@@ -237,13 +240,16 @@ func handleEnterpriseControlMessage(
 			reason := "POLICY_PAYLOAD_INVALID"
 			status.SetPolicyRejected(reason, now)
 			emitEnterprisePolicyAudit(auditLogger, model.Deny, reason, fmt.Sprintf("%d", env.Version), env.JTI, now)
+			sendEnterprisePolicyAck(link, cfg, env, "", "REJECTED", reason, now)
 			return
 		}
 		policyYAML := strings.TrimSpace(payload.PolicyYAML)
+		versionLabel := strings.TrimSpace(payload.VersionLabel)
 		if policyYAML == "" {
 			reason := "POLICY_PAYLOAD_EMPTY"
 			status.SetPolicyRejected(reason, now)
 			emitEnterprisePolicyAudit(auditLogger, model.Deny, reason, fmt.Sprintf("%d", env.Version), env.JTI, now)
+			sendEnterprisePolicyAck(link, cfg, env, versionLabel, "REJECTED", reason, now)
 			return
 		}
 		pe, err := policy.NewEngineFromYAML([]byte(policyYAML), policy.Options{
@@ -255,6 +261,7 @@ func handleEnterpriseControlMessage(
 			reason := "POLICY_APPLY_FAILED"
 			status.SetPolicyRejected(reason, now)
 			emitEnterprisePolicyAudit(auditLogger, model.Deny, reason, fmt.Sprintf("%d", env.Version), env.JTI, now)
+			sendEnterprisePolicyAck(link, cfg, env, versionLabel, "REJECTED", reason, now)
 			return
 		}
 
@@ -266,6 +273,7 @@ func handleEnterpriseControlMessage(
 			reason = "POLICY_ROLLBACK_APPLIED"
 		}
 		emitEnterprisePolicyAudit(auditLogger, model.Allow, reason, fmt.Sprintf("%d", env.Version), env.JTI, now)
+		sendEnterprisePolicyAck(link, cfg, env, versionLabel, "APPLIED", reason, now)
 	case enterprise.MessageTypeAssetUpdate:
 		var snap enterprise.AssetSnapshot
 		if err := json.Unmarshal(msg.Payload, &snap); err != nil {
@@ -328,7 +336,84 @@ func handleEnterpriseControlMessage(
 				Reason:    reason,
 			})
 		}
+		sendEnterpriseModeAck(link, cmd, now)
 	}
+}
+
+func sendEnterprisePolicyAck(link *enterprise.ControlLink, cfg config.Config, env enterprise.PolicyEnvelope, versionLabel string, status string, reason string, now time.Time) {
+	if link == nil {
+		return
+	}
+	payload, err := json.Marshal(enterprise.PolicyAckPayload{
+		Version:       env.Version,
+		VersionLabel:  strings.TrimSpace(versionLabel),
+		JTI:           env.JTI,
+		Status:        strings.ToUpper(strings.TrimSpace(status)),
+		Reason:        strings.TrimSpace(reason),
+		NodeID:        deploymentNodeID(cfg),
+		AppliedAtUnix: now.UTC().Unix(),
+	})
+	if err != nil {
+		return
+	}
+	_ = link.Send(enterprise.ControlMessage{Type: enterprise.MessageTypePolicyAck, Payload: payload})
+}
+
+func sendEnterpriseModeAck(link *enterprise.ControlLink, cmd enterprise.ModeCommand, now time.Time) {
+	if link == nil {
+		return
+	}
+	payload, err := json.Marshal(enterprise.ModeAckPayload{
+		Mode:          strings.TrimSpace(cmd.Mode),
+		Command:       strings.TrimSpace(cmd.Command),
+		Status:        "APPLIED",
+		Reason:        strings.TrimSpace(cmd.Reason),
+		AppliedAtUnix: now.UTC().Unix(),
+	})
+	if err != nil {
+		return
+	}
+	_ = link.Send(enterprise.ControlMessage{Type: enterprise.MessageTypeModeAck, Payload: payload})
+}
+
+func enterpriseControlPlaneEndpoint(cfg config.Config) string {
+	raw := strings.TrimSpace(cfg.Enterprise.ControlPlane.URL)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	query := parsed.Query()
+	query.Set("node_id", deploymentNodeID(cfg))
+	if clusterID := strings.TrimSpace(cfg.Deployment.ClusterID); clusterID != "" {
+		query.Set("cluster_id", clusterID)
+	}
+	query.Set("deployment_mode", cfg.DeploymentMode())
+	query.Set("version", runtimeBinaryVersion())
+	listenAddrs := clusterNodeListenAddrs(cfg)
+	if len(listenAddrs) > 0 {
+		query.Set("listen_addrs", strings.Join(listenAddrs, ","))
+	}
+	channels := clusterNodeChannels(cfg)
+	if len(channels) > 0 {
+		parts := make([]string, 0, len(channels))
+		for _, channel := range channels {
+			parts = append(parts, string(channel))
+		}
+		query.Set("channels", strings.Join(parts, ","))
+	}
+	for key, value := range clusterNodeMetadataForControlLink(cfg) {
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "" || value == "" {
+			continue
+		}
+		query.Set("meta_"+key, value)
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
 }
 
 func normalizeEnterprisePolicyRejectReason(err error) string {

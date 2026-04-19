@@ -1,14 +1,7 @@
-## ADDED Requirements
-
-### Requirement: Low-friction channel onboarding
-The system MUST provide onboarding paths that do not require repository code changes to route supported agent traffic into indie interception channels.
-
-#### Scenario: Proxy onboarding without repository edits
-- **WHEN** an operator enables transparent proxy onboarding for a workstation
-- **THEN** supported agent network traffic SHALL be routed through indie proxy channels without modifying project source files
+## MODIFIED Requirements
 
 ### Requirement: Runtime channel toggles with hot apply
-The system MUST allow MCP, forward proxy, reverse proxy, and host-guard channels to be enabled or disabled independently at runtime through dashboard-backed settings.
+The system MUST allow MCP, forward proxy, reverse proxy, and host-guard channels to be enabled or disabled independently at runtime through dashboard-backed settings, and restart-required channel changes MUST preserve operator continuity through graceful replacement handoff rather than abrupt process termination.
 
 #### Scenario: Disable a single channel without process termination
 - **WHEN** an operator disables one channel in settings and applies changes
@@ -18,16 +11,6 @@ The system MUST allow MCP, forward proxy, reverse proxy, and host-guard channels
 - **WHEN** an operator re-enables a previously disabled channel
 - **THEN** the runtime SHALL resume interception for that channel without requiring full process restart
 
-### Requirement: Deterministic onboarding state reporting
-The system MUST expose onboarding and channel state with explicit readiness/error signals for each channel.
-
-#### Scenario: Onboarding failure visibility
-- **WHEN** transparent onboarding setup for a channel fails
-- **THEN** the dashboard and status API SHALL report channel-specific failure reason and last update timestamp
-
-### Requirement: Platform constraint enforcement
-Transparent onboarding behavior that depends on host integrations MUST enforce platform constraints and SHALL document unsupported combinations.
-
-#### Scenario: Windows excluded from this capability
-- **WHEN** transparent host-integration onboarding is requested on Windows
-- **THEN** the system SHALL reject the request with an explicit unsupported message for this change scope
+#### Scenario: Restart-required channel change preserves continuity
+- **WHEN** an operator applies a channel change that requires graceful restart
+- **THEN** the runtime SHALL keep existing channel traffic and dashboard access available until the replacement worker is ready

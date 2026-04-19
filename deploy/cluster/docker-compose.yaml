@@ -1,0 +1,135 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    environment:
+      POSTGRES_DB: indie
+      POSTGRES_USER: indie
+      POSTGRES_PASSWORD: indie
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U indie -d indie"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - cluster_pg:/var/lib/postgresql/data
+    ports:
+      - "${CLUSTER_POSTGRES_HOST_PORT:-25432}:5432"
+    restart: unless-stopped
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7-alpine}
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    volumes:
+      - cluster_redis:/data
+    ports:
+      - "${CLUSTER_REDIS_HOST_PORT:-26379}:6379"
+    restart: unless-stopped
+
+  mock-openai:
+    image: ${MOCK_ECHO_IMAGE:-mendhak/http-https-echo:31}
+    hostname: mock-openai.local
+    networks:
+      default:
+        aliases:
+          - mock-openai.local
+    environment:
+      HTTP_PORT: 8080
+      HTTPS_PORT: 443
+    restart: unless-stopped
+
+  mock-claude:
+    image: ${MOCK_ECHO_IMAGE:-mendhak/http-https-echo:31}
+    hostname: mock-claude.local
+    networks:
+      default:
+        aliases:
+          - mock-claude.local
+    environment:
+      HTTP_PORT: 8080
+      HTTPS_PORT: 443
+    restart: unless-stopped
+
+  indie-a:
+    user: "0:0"
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        GO_IMAGE: ${INDIE_BUILD_GO_IMAGE:-golang:1.23-alpine}
+        RUNTIME_IMAGE: ${INDIE_RUNTIME_IMAGE:-alpine:3.20}
+    image: ${INDIE_CLUSTER_IMAGE:-indie:cluster-local}
+    entrypoint: ["/bin/sh", "-lc"]
+    command:
+      - tail -f /dev/null | /usr/local/bin/indie exec --config /etc/indie/worker-a.yaml -- /usr/local/bin/demo-mcp
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock-openai:
+        condition: service_started
+      mock-claude:
+        condition: service_started
+    volumes:
+      - ./worker-a.yaml:/etc/indie/worker-a.yaml:ro
+      - ../../policy.default.yaml:/etc/indie/policy.default.yaml:ro
+      - ../../pricing.json:/etc/indie/pricing.json:ro
+      - ../../certs:/etc/indie/certs:ro
+      - cluster_a_data:/var/lib/indie
+    ports:
+      - "${CLUSTER_DASH_A_HOST_PORT:-27801}:17800"
+    restart: unless-stopped
+
+  indie-b:
+    user: "0:0"
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        GO_IMAGE: ${INDIE_BUILD_GO_IMAGE:-golang:1.23-alpine}
+        RUNTIME_IMAGE: ${INDIE_RUNTIME_IMAGE:-alpine:3.20}
+    image: ${INDIE_CLUSTER_IMAGE:-indie:cluster-local}
+    entrypoint: ["/bin/sh", "-lc"]
+    command:
+      - tail -f /dev/null | /usr/local/bin/indie exec --config /etc/indie/worker-b.yaml -- /usr/local/bin/demo-mcp
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock-openai:
+        condition: service_started
+      mock-claude:
+        condition: service_started
+    volumes:
+      - ./worker-b.yaml:/etc/indie/worker-b.yaml:ro
+      - ../../policy.default.yaml:/etc/indie/policy.default.yaml:ro
+      - ../../pricing.json:/etc/indie/pricing.json:ro
+      - ../../certs:/etc/indie/certs:ro
+      - cluster_b_data:/var/lib/indie
+    ports:
+      - "${CLUSTER_DASH_B_HOST_PORT:-27802}:17800"
+    restart: unless-stopped
+
+  lb:
+    image: ${NGINX_IMAGE:-nginx:1.27-alpine}
+    depends_on:
+      - indie-a
+      - indie-b
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "${CLUSTER_LHTTP_HOST_PORT:-27780}:17780"
+      - "${CLUSTER_CHTTPS_HOST_PORT:-27781}:17781"
+    restart: unless-stopped
+
+volumes:
+  cluster_pg:
+  cluster_redis:
+  cluster_a_data:
+  cluster_b_data:

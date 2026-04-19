@@ -97,29 +97,31 @@ type SessionContext struct {
 }
 
 type AuditEvent struct {
-	Timestamp    time.Time         `json:"timestamp"`
-	RecordID     int64             `json:"record_id,omitempty"`
-	RequestID    string            `json:"request_id"`
-	SessionID    string            `json:"session_id"`
-	Repo         string            `json:"repo,omitempty"`
-	Protocol     string            `json:"protocol,omitempty"`
-	Provider     string            `json:"provider,omitempty"`
-	APIKey       string            `json:"api_key,omitempty"`
-	Subject      string            `json:"subject,omitempty"`
-	Identity     map[string]string `json:"identity,omitempty"`
-	Method       string            `json:"method"`
-	Action       string            `json:"action,omitempty"`
-	ToolName     string            `json:"tool_name"`
-	Channel      TrafficChannel    `json:"channel,omitempty"`
-	Direction    TrafficDirection  `json:"direction,omitempty"`
-	Decision     Decision          `json:"decision"`
-	Reason       string            `json:"reason"`
-	LatencyMs    int64             `json:"latency_ms"`
-	MaskStatus   string            `json:"mask_status,omitempty"`
-	UnmaskStatus string            `json:"unmask_status,omitempty"`
-	MappingRefs  []string          `json:"mapping_refs,omitempty"`
-	PrevHash     string            `json:"prev_hash,omitempty"`
-	EventHash    string            `json:"event_hash,omitempty"`
+	Timestamp      time.Time         `json:"timestamp"`
+	RecordID       int64             `json:"record_id,omitempty"`
+	RequestID      string            `json:"request_id"`
+	SessionID      string            `json:"session_id"`
+	Repo           string            `json:"repo,omitempty"`
+	NodeID         string            `json:"node_id,omitempty"`
+	DeploymentMode string            `json:"deployment_mode,omitempty"`
+	Protocol       string            `json:"protocol,omitempty"`
+	Provider       string            `json:"provider,omitempty"`
+	APIKey         string            `json:"api_key,omitempty"`
+	Subject        string            `json:"subject,omitempty"`
+	Identity       map[string]string `json:"identity,omitempty"`
+	Method         string            `json:"method"`
+	Action         string            `json:"action,omitempty"`
+	ToolName       string            `json:"tool_name"`
+	Channel        TrafficChannel    `json:"channel,omitempty"`
+	Direction      TrafficDirection  `json:"direction,omitempty"`
+	Decision       Decision          `json:"decision"`
+	Reason         string            `json:"reason"`
+	LatencyMs      int64             `json:"latency_ms"`
+	MaskStatus     string            `json:"mask_status,omitempty"`
+	UnmaskStatus   string            `json:"unmask_status,omitempty"`
+	MappingRefs    []string          `json:"mapping_refs,omitempty"`
+	PrevHash       string            `json:"prev_hash,omitempty"`
+	EventHash      string            `json:"event_hash,omitempty"`
 }
 
 type RPCError struct {

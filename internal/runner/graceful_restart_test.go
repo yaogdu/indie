@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,6 +23,103 @@ func TestWriteManagedPIDFileFromEnv(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(raw)); got != "43210" {
 		t.Fatalf("expected pid 43210, got %q", got)
+	}
+}
+
+func TestManagedPIDFilePathFallsBackToTempWhenEnvMissing(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "indie.yaml")
+	got := managedPIDFilePath(configPath)
+	wantPrefix := filepath.Clean(os.TempDir()) + string(os.PathSeparator)
+	if !strings.HasPrefix(filepath.Clean(got), wantPrefix) {
+		t.Fatalf("expected temp-dir pid path, got %q", got)
+	}
+	if !strings.HasSuffix(got, ".pid") {
+		t.Fatalf("expected .pid suffix, got %q", got)
+	}
+}
+
+func TestReconcileManagedPIDOwnershipReclaimsStaleOwner(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), "indie.pid")
+	if err := os.WriteFile(pidPath, []byte("222\n"), 0o644); err != nil {
+		t.Fatalf("seed pid file: %v", err)
+	}
+	event, lost, err := reconcileManagedPIDOwnership(pidPath, 111, func(int) bool { return false })
+	if err != nil {
+		t.Fatalf("reconcile ownership: %v", err)
+	}
+	if lost {
+		t.Fatalf("expected stale owner to be reclaimed, got lost event %+v", event)
+	}
+	raw, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("read pid file: %v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "111" {
+		t.Fatalf("expected pid file to be reclaimed by 111, got %q", got)
+	}
+}
+
+func TestReconcileManagedPIDOwnershipDetectsLiveOwner(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), "indie.pid")
+	if err := os.WriteFile(pidPath, []byte("222\n"), 0o644); err != nil {
+		t.Fatalf("seed pid file: %v", err)
+	}
+	event, lost, err := reconcileManagedPIDOwnership(pidPath, 111, func(pid int) bool { return pid == 222 })
+	if err != nil {
+		t.Fatalf("reconcile ownership: %v", err)
+	}
+	if !lost {
+		t.Fatalf("expected live owner to supersede current worker")
+	}
+	if event.OwnerPID != 222 {
+		t.Fatalf("expected owner pid 222, got %+v", event)
+	}
+}
+
+func TestWatchManagedPIDOwnershipEmitsSupersededEvent(t *testing.T) {
+	pidPath := filepath.Join(t.TempDir(), "indie.pid")
+	if err := os.WriteFile(pidPath, []byte("222\n"), 0o644); err != nil {
+		t.Fatalf("seed pid file: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := watchManagedPIDOwnership(ctx, managedPIDGuardOptions{
+		Path:          pidPath,
+		SelfPID:       111,
+		CheckInterval: 5 * time.Millisecond,
+		IsPIDAlive:    func(pid int) bool { return pid == 222 },
+	})
+	select {
+	case event, ok := <-ch:
+		if !ok {
+			t.Fatalf("expected superseded event, channel closed")
+		}
+		if event.OwnerPID != 222 {
+			t.Fatalf("expected owner pid 222, got %+v", event)
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("timed out waiting for managed pid guard event")
+	}
+}
+
+func TestWatchManagedPIDOwnershipSkipsWhenAllowMulti(t *testing.T) {
+	t.Setenv(allowMultiWorkersEnv, "1")
+	pidPath := filepath.Join(t.TempDir(), "indie.pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch := watchManagedPIDOwnership(ctx, managedPIDGuardOptions{
+		Path:          pidPath,
+		SelfPID:       111,
+		CheckInterval: 5 * time.Millisecond,
+		IsPIDAlive:    func(int) bool { return true },
+	})
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatal("expected watcher to close immediately when allow-multi is enabled")
+		}
+	case <-time.After(50 * time.Millisecond):
+		t.Fatal("expected watcher to close immediately")
 	}
 }
 

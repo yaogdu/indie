@@ -31,24 +31,47 @@ const authCookieName = "indie_dashboard_token"
 
 var ErrBadSettingsRequest = errors.New("bad settings request")
 
+type PolicySuggestionPromoteRequest struct {
+	RequestID string `json:"request_id"`
+	RecordID  int64  `json:"record_id"`
+	Mode      string `json:"mode"`
+}
+
+type PolicySuggestionActionRequest struct {
+	ID                 int64  `json:"id"`
+	Action             string `json:"action"`
+	Title              string `json:"title,omitempty"`
+	Summary            string `json:"summary,omitempty"`
+	DraftRuleYAML      string `json:"draft_rule_yaml,omitempty"`
+	InsertBeforeRuleID string `json:"insert_before_rule_id,omitempty"`
+	ReviewNote         string `json:"review_note,omitempty"`
+	DismissReason      string `json:"dismiss_reason,omitempty"`
+}
+
 type Server struct {
 	addr string
 
 	srvMu  sync.Mutex
 	server *http.Server
 
-	tokenMu     sync.RWMutex
-	accessToken string
-	rotateHook  func(string)
-	settingsFn  func() map[string]any
-	settingsSet func(map[string]any) (map[string]any, error)
-	systemFn    func() map[string]any
-	restartFn   func(string) error
-	startHook   func()
+	tokenMu             sync.RWMutex
+	accessToken         string
+	rotateHook          func(string)
+	approvalResolveHook func(approval.Pending, model.Decision)
+	settingsFn          func() map[string]any
+	settingsSet         func(map[string]any) (map[string]any, error)
+	systemFn            func() map[string]any
+	configVersionsFn    func(string, int) (map[string]any, error)
+	configRollbackFn    func(int64) (map[string]any, error)
+	policySuggestionsFn func(string, int) (map[string]any, error)
+	policyPromoteFn     func(PolicySuggestionPromoteRequest) (map[string]any, error)
+	policyActionFn      func(PolicySuggestionActionRequest) (map[string]any, error)
+	restartFn           func(string) error
+	startHook           func()
 
 	metric    *metrics.Engine
 	audit     *audit.Logger
-	approvals *approval.Store
+	approvals approval.RuntimeStore
 	cost      *cost.Engine
 	semantic  *semantic.Engine
 }
@@ -98,7 +121,7 @@ func NewServer(
 	accessToken string,
 	metric *metrics.Engine,
 	audit *audit.Logger,
-	approvals *approval.Store,
+	approvals approval.RuntimeStore,
 	costEngine *cost.Engine,
 	semanticEngine *semantic.Engine,
 ) *Server {
@@ -135,6 +158,11 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/semantic/alerts", s.withAuth(s.handleSemanticAlerts))
 	mux.HandleFunc("/api/semantic/unblock", s.withAuth(s.handleSemanticUnblock))
 	mux.HandleFunc("/api/settings", s.withAuth(s.handleSettings))
+	mux.HandleFunc("/api/config/versions", s.withAuth(s.handleConfigVersions))
+	mux.HandleFunc("/api/config/rollback", s.withAuth(s.handleConfigRollback))
+	mux.HandleFunc("/api/policy/suggestions", s.withAuth(s.handlePolicySuggestions))
+	mux.HandleFunc("/api/policy/suggestions/promote", s.withAuth(s.handlePolicySuggestionPromote))
+	mux.HandleFunc("/api/policy/suggestions/action", s.withAuth(s.handlePolicySuggestionAction))
 	mux.HandleFunc("/api/restart", s.withAuth(s.handleRestart))
 	mux.HandleFunc("/api/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("/api/token/rotate", s.withAuth(s.handleTokenRotate))
@@ -295,6 +323,12 @@ func (s *Server) SetRotateHook(hook func(string)) {
 	s.tokenMu.Unlock()
 }
 
+func (s *Server) SetApprovalResolveHook(hook func(approval.Pending, model.Decision)) {
+	s.tokenMu.Lock()
+	s.approvalResolveHook = hook
+	s.tokenMu.Unlock()
+}
+
 func (s *Server) SetSettingsProvider(provider func() map[string]any) {
 	s.tokenMu.Lock()
 	s.settingsFn = provider
@@ -310,6 +344,35 @@ func (s *Server) SetSettingsUpdater(updater func(map[string]any) (map[string]any
 func (s *Server) SetSystemProvider(provider func() map[string]any) {
 	s.tokenMu.Lock()
 	s.systemFn = provider
+	s.tokenMu.Unlock()
+}
+func (s *Server) SetConfigVersionsProvider(provider func(string, int) (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.configVersionsFn = provider
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetConfigRollbackHook(hook func(int64) (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.configRollbackFn = hook
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetPolicySuggestionsProvider(provider func(string, int) (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.policySuggestionsFn = provider
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetPolicySuggestionPromoteHook(hook func(PolicySuggestionPromoteRequest) (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.policyPromoteFn = hook
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetPolicySuggestionActionHook(hook func(PolicySuggestionActionRequest) (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.policyActionFn = hook
 	s.tokenMu.Unlock()
 }
 
@@ -721,6 +784,8 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 	channel := strings.ToUpper(strings.TrimSpace(values.Get("channel")))
 	protocol := strings.ToLower(strings.TrimSpace(values.Get("protocol")))
 	provider := strings.ToLower(strings.TrimSpace(values.Get("provider")))
+	deploymentMode := strings.ToLower(strings.TrimSpace(values.Get("deployment_mode")))
+	nodeID := strings.ToLower(strings.TrimSpace(values.Get("node_id")))
 	modelFilter := strings.ToLower(strings.TrimSpace(values.Get("model")))
 	repo := strings.ToLower(strings.TrimSpace(values.Get("repo")))
 	sessionNeedle := strings.ToLower(strings.TrimSpace(values.Get("session")))
@@ -782,6 +847,14 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 		if modelFilter != "" && modelFilter != "all" && itemModel != modelFilter {
 			continue
 		}
+		itemNodeID := strings.ToLower(strings.TrimSpace(auditNodeIDFromEvent(item)))
+		if nodeID != "" && nodeID != "all" && itemNodeID != nodeID {
+			continue
+		}
+		itemDeploymentMode := strings.ToLower(strings.TrimSpace(auditDeploymentModeFromEvent(item)))
+		if deploymentMode != "" && deploymentMode != "all" && itemDeploymentMode != deploymentMode {
+			continue
+		}
 		itemRepo := strings.ToLower(strings.TrimSpace(auditRepoFromEvent(item)))
 		if repo != "" && repo != "all" && itemRepo != repo {
 			continue
@@ -814,6 +887,8 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 				strings.ToLower(string(item.Channel)),
 				strings.ToLower(string(item.Decision)),
 				itemRepo,
+				itemNodeID,
+				itemDeploymentMode,
 				strings.ToLower(item.Protocol),
 				strings.ToLower(item.Provider),
 				itemModel,
@@ -915,6 +990,12 @@ func enrichAuditEventsWithCost(items []model.AuditEvent, snap cost.Snapshot) []m
 			if out[i].APIKey == "" {
 				out[i].APIKey = strings.TrimSpace(session.APIKey)
 			}
+			if strings.TrimSpace(out[i].NodeID) == "" {
+				out[i].NodeID = strings.TrimSpace(session.NodeID)
+			}
+			if strings.TrimSpace(out[i].DeploymentMode) == "" {
+				out[i].DeploymentMode = strings.TrimSpace(session.DeploymentMode)
+			}
 			if strings.TrimSpace(auditModelFromEvent(out[i])) == "" && strings.TrimSpace(session.Model) != "" {
 				if out[i].Identity == nil {
 					out[i].Identity = make(map[string]string, 1)
@@ -922,6 +1003,8 @@ func enrichAuditEventsWithCost(items []model.AuditEvent, snap cost.Snapshot) []m
 				out[i].Identity["model"] = strings.TrimSpace(session.Model)
 			}
 		}
+		out[i].NodeID = auditNodeIDFromEvent(out[i])
+		out[i].DeploymentMode = auditDeploymentModeFromEvent(out[i])
 		out[i].Protocol = inferAuditProtocol(out[i])
 		if strings.TrimSpace(out[i].Provider) == "" {
 			out[i].Provider = inferAuditProvider(out[i])
@@ -1028,6 +1111,30 @@ func inferAuditProvider(item model.AuditEvent) string {
 	default:
 		return ""
 	}
+}
+
+func auditNodeIDFromEvent(item model.AuditEvent) string {
+	if nodeID := strings.TrimSpace(item.NodeID); nodeID != "" {
+		return nodeID
+	}
+	if item.Identity != nil {
+		if nodeID := strings.TrimSpace(item.Identity["node_id"]); nodeID != "" {
+			return nodeID
+		}
+	}
+	return ""
+}
+
+func auditDeploymentModeFromEvent(item model.AuditEvent) string {
+	if mode := strings.TrimSpace(item.DeploymentMode); mode != "" {
+		return mode
+	}
+	if item.Identity != nil {
+		if mode := strings.TrimSpace(item.Identity["deployment_mode"]); mode != "" {
+			return mode
+		}
+	}
+	return ""
 }
 
 func auditModelFromEvent(item model.AuditEvent) string {
@@ -1275,6 +1382,9 @@ func (s *Server) handleApprovalResolve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if s.approvalResolveHook != nil {
+		s.approvalResolveHook(item, decision)
+	}
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -1400,6 +1510,141 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	}
+}
+
+func (s *Server) handleConfigVersions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.tokenMu.RLock()
+	provider := s.configVersionsFn
+	s.tokenMu.RUnlock()
+	if provider == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		return
+	}
+	limit := intQuery(r.URL.Query().Get("limit"), 50, 1, 1000)
+	result, err := provider(strings.TrimSpace(r.URL.Query().Get("scope")), limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleConfigRollback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.tokenMu.RLock()
+	hook := s.configRollbackFn
+	s.tokenMu.RUnlock()
+	if hook == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "config rollback is not enabled"})
+		return
+	}
+	var req struct {
+		VersionID int64 `json:"version_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid rollback payload"})
+		return
+	}
+	if req.VersionID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "version_id is required"})
+		return
+	}
+	result, err := hook(req.VersionID)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handlePolicySuggestions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.tokenMu.RLock()
+	provider := s.policySuggestionsFn
+	s.tokenMu.RUnlock()
+	if provider == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}})
+		return
+	}
+	limit := intQuery(r.URL.Query().Get("limit"), 100, 1, 1000)
+	result, err := provider(strings.TrimSpace(r.URL.Query().Get("status")), limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handlePolicySuggestionPromote(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.tokenMu.RLock()
+	hook := s.policyPromoteFn
+	s.tokenMu.RUnlock()
+	if hook == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "policy suggestion promote is not enabled"})
+		return
+	}
+	var req PolicySuggestionPromoteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid policy suggestion promote payload"})
+		return
+	}
+	if strings.TrimSpace(req.RequestID) == "" && req.RecordID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "request_id or record_id is required"})
+		return
+	}
+	result, err := hook(req)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handlePolicySuggestionAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.tokenMu.RLock()
+	hook := s.policyActionFn
+	s.tokenMu.RUnlock()
+	if hook == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "policy suggestion action is not enabled"})
+		return
+	}
+	var req PolicySuggestionActionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid policy suggestion action payload"})
+		return
+	}
+	if req.ID <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id is required"})
+		return
+	}
+	if strings.TrimSpace(req.Action) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "action is required"})
+		return
+	}
+	result, err := hook(req)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
@@ -1531,6 +1776,11 @@ func defaultUISchema() uiSchema {
 			"audits":                   "/api/audits",
 			"traffic":                  "/api/traffic",
 			"settings":                 "/api/settings",
+			"config_versions":          "/api/config/versions",
+			"config_rollback":          "/api/config/rollback",
+			"policy_suggestions":       "/api/policy/suggestions",
+			"policy_promote":           "/api/policy/suggestions/promote",
+			"policy_action":            "/api/policy/suggestions/action",
 			"restart_service":          "/api/restart",
 			"approvals_history":        "/api/approvals/history",
 			"export_approvals_history": "/api/approvals/history/export?limit=50000",
@@ -1560,6 +1810,8 @@ func defaultUISchema() uiSchema {
 					{Key: "session_id", Label: "Session", Type: "text"},
 					{Key: "protocol", Label: "Protocol", Type: "text"},
 					{Key: "provider", Label: "Provider", Type: "text"},
+					{Key: "node_id", Label: "Node", Type: "text"},
+					{Key: "deployment_mode", Label: "Deployment", Type: "text"},
 					{Key: "api_key", Label: "API Key", Type: "text"},
 					{Key: "action", Label: "Action", Type: "text"},
 					{Key: "tool_name", Label: "Tool", Type: "text"},
@@ -1569,6 +1821,7 @@ func defaultUISchema() uiSchema {
 					{Key: "mask_status", Label: "Mask", Type: "text"},
 					{Key: "unmask_status", Label: "Unmask", Type: "text"},
 					{Key: "reason", Label: "Reason", Type: "reason_short"},
+					{Key: "_policy", Label: "Policy", Type: "policy_suggestion_actions"},
 				},
 			},
 			{

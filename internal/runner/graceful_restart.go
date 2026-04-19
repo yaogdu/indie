@@ -2,29 +2,166 @@ package runner
 
 import (
 	"bufio"
+	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"indie/internal/ulog"
 )
 
 const (
 	restartNotifyFDEnv    = "INDIE_RESTART_NOTIFY_FD"
 	managedPIDFileEnv     = "INDIE_PID_FILE"
+	allowMultiWorkersEnv  = "INDIE_ALLOW_MULTI"
 	restartReasonEnv      = "INDIE_RESTART_REASON"
 	restartParentPIDEnv   = "INDIE_RESTART_PARENT_PID"
 	restartRequestedAtEnv = "INDIE_RESTART_REQUESTED_AT"
 	restartAccessTokenEnv = "INDIE_RESTART_ACCESS_TOKEN"
 )
 
-func writeManagedPIDFileFromEnv(pid int) error {
-	path := strings.TrimSpace(os.Getenv(managedPIDFileEnv))
+type managedPIDGuardOptions struct {
+	Path          string
+	SelfPID       int
+	CheckInterval time.Duration
+	IsPIDAlive    func(int) bool
+}
+
+type managedPIDOwnershipEvent struct {
+	Path     string
+	OwnerPID int
+}
+
+func managedPIDFilePath(configPath string) string {
+	if path := strings.TrimSpace(os.Getenv(managedPIDFileEnv)); path != "" {
+		return path
+	}
+	configPath = strings.TrimSpace(configPath)
+	if configPath == "" {
+		return ""
+	}
+	absPath, err := filepath.Abs(configPath)
+	if err != nil {
+		absPath = configPath
+	}
+	sum := sha256.Sum256([]byte(absPath))
+	return filepath.Join(os.TempDir(), fmt.Sprintf("indie-managed-%x.pid", sum[:6]))
+}
+
+func allowMultiWorkersFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(allowMultiWorkersEnv))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func writeManagedPIDFile(configPath string, pid int) error {
+	path := managedPIDFilePath(configPath)
+	return writeManagedPIDFilePath(path, pid)
+}
+
+func writeManagedPIDFilePath(path string, pid int) error {
+	path = strings.TrimSpace(path)
 	if path == "" || pid <= 0 {
 		return nil
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	return os.WriteFile(path, []byte(strconv.Itoa(pid)+"\n"), 0o644)
+}
+
+func writeManagedPIDFileFromEnv(pid int) error {
+	return writeManagedPIDFile("", pid)
+}
+
+func readManagedPIDFile(path string) (int, error) {
+	raw, err := os.ReadFile(strings.TrimSpace(path))
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return 0, err
+	}
+	return pid, nil
+}
+
+func reconcileManagedPIDOwnership(path string, selfPID int, isPIDAlive func(int) bool) (managedPIDOwnershipEvent, bool, error) {
+	path = strings.TrimSpace(path)
+	if path == "" || selfPID <= 0 {
+		return managedPIDOwnershipEvent{}, false, nil
+	}
+	if isPIDAlive == nil {
+		isPIDAlive = pidAlive
+	}
+	ownerPID, err := readManagedPIDFile(path)
+	if err != nil {
+		if writeErr := writeManagedPIDFilePath(path, selfPID); writeErr != nil {
+			return managedPIDOwnershipEvent{}, false, writeErr
+		}
+		return managedPIDOwnershipEvent{}, false, nil
+	}
+	if ownerPID == selfPID {
+		return managedPIDOwnershipEvent{}, false, nil
+	}
+	if ownerPID <= 0 || !isPIDAlive(ownerPID) {
+		if writeErr := writeManagedPIDFilePath(path, selfPID); writeErr != nil {
+			return managedPIDOwnershipEvent{}, false, writeErr
+		}
+		return managedPIDOwnershipEvent{}, false, nil
+	}
+	return managedPIDOwnershipEvent{Path: path, OwnerPID: ownerPID}, true, nil
+}
+
+func watchManagedPIDOwnership(ctx context.Context, opts managedPIDGuardOptions) <-chan managedPIDOwnershipEvent {
+	ch := make(chan managedPIDOwnershipEvent, 1)
+	if allowMultiWorkersFromEnv() || strings.TrimSpace(opts.Path) == "" || opts.SelfPID <= 0 {
+		close(ch)
+		return ch
+	}
+	if opts.CheckInterval <= 0 {
+		opts.CheckInterval = 750 * time.Millisecond
+	}
+	if opts.IsPIDAlive == nil {
+		opts.IsPIDAlive = pidAlive
+	}
+	check := func() (managedPIDOwnershipEvent, bool) {
+		event, lost, err := reconcileManagedPIDOwnership(opts.Path, opts.SelfPID, opts.IsPIDAlive)
+		if err != nil {
+			ulog.Warn("managed_pid_guard_error", "path", opts.Path, "error", err.Error())
+			return managedPIDOwnershipEvent{}, false
+		}
+		return event, lost
+	}
+	go func() {
+		defer close(ch)
+		if event, lost := check(); lost {
+			ch <- event
+			return
+		}
+		ticker := time.NewTicker(opts.CheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if event, lost := check(); lost {
+					ch <- event
+					return
+				}
+			}
+		}
+	}()
+	return ch
 }
 
 func signalGracefulRestartReadyFromEnv(pid int) error {

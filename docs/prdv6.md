@@ -1,7 +1,7 @@
 # indie Roadmap PRD
 
-> 版本：v0.4.x（当前） -> v0.8.0（已承诺路线）
-> 最后更新：2026-04-16
+> 版本：v0.9.0（当前）
+> 最后更新：2026-04-19
 > 文档定位：Roadmap PRD。区分 `Current`（已实现）、`In Progress`（进行中）、`Planned`（规划中）、`Out of Scope`（明确不做）。
 > 备份说明：误改前原文保留在 `docs/prdv6.recovered.md`。
 
@@ -34,13 +34,27 @@ indie 是部署在开发者本地的 AI Agent 安全网关（Sidecar）。
 │   └── Enterprise Client Foundations（控制链路 / Outbox / 验签 / 资产缓存）
 │
 企业内网 / 云端
-└── Control Plane（规划中，当前未实现服务端）
+└── Control Plane（当前已实现多实例 HA）
     ├── Sidecar 注册与状态管理
-    ├── 策略签名与下发
+    ├── 策略签名与下发（leader-gated publish）
     ├── 审计汇总与补传 ACK
     ├── 成本聚合与分析
+    ├── HA 实例/leader/session 可见性
     └── 合规视图与运营面板
 ```
+
+### 1.2.1 部署形态
+
+| 部署形态 | 状态 | 核心依赖 | 说明 |
+|----------|------|----------|------|
+| Single-node | Current | `indie` + 本地存储（默认 SQLite） | 当前产品基线；单机可运行，`Postgres / Redis` 均可选 |
+| Clustered active-active | Current | `LB/Nginx/Envoy + indie workers + Postgres + Redis` | 同一二进制支持启动 1 个或 N 个实例；cluster 支持口径已通过 contract 校验、参考部署资产与 control-plane/operator 校验脚本收口 |
+
+约束：
+
+- `single-entry / L-HTTP / C-HTTPS` 是 cluster 数据面主入口。
+- `L-IPC / HOST-GUARD` 继续保持 node-local，不作为 v1 cluster 的全局入口能力。
+- cluster 设计优先采用“共享状态 + 无节点直连依赖”的模式；节点协调通过 `Postgres / Redis` 完成，而不是自建 gossip/选主协议。
 
 ### 1.3 核心概念
 
@@ -48,7 +62,7 @@ indie 是部署在开发者本地的 AI Agent 安全网关（Sidecar）。
 |------|------|
 | Sidecar | 部署在开发者本地的 indie 进程，拦截 AI Agent 流量 |
 | Channel | 流量通道：`L-IPC` / `L-HTTP` / `C-HTTPS` / `HOST-GUARD` |
-| Control Plane | 集中管理服务，管理多个 sidecar 实例（当前仅规划） |
+| Control Plane | 集中管理服务，管理多个 sidecar 实例，并支持多实例 control-plane HA |
 | Policy | 安全策略，包含 `ALLOW / APPROVE / DENY` 规则 |
 | Audit Event | 一次拦截/放行的完整记录，含哈希链信息 |
 | Session | 一次 AI 对话会话，包含多个 tool call / request |
@@ -108,8 +122,8 @@ indie 是部署在开发者本地的 AI Agent 安全网关（Sidecar）。
 
 当前明确不足：
 
-- [ ] `policy.default.yaml` 仍只有 4 条基础规则，不足以称为“企业级默认策略包”
-- [ ] 尚无独立的 `indie policy validate` / `indie policy test` CLI
+- [x] `policy.default.yaml` 已扩充为覆盖文件破坏、数据外传、权限提升、持久化、破坏性数据库操作的默认策略包
+- [x] 已提供 `indie policy validate` / `indie policy test` CLI，支持场景库回归与单 payload 测试
 
 ### 2.4 HITL 审批
 
@@ -184,11 +198,9 @@ indie 是部署在开发者本地的 AI Agent 安全网关（Sidecar）。
 
 以下问题不影响“能力存在”，但影响“产品完成度”：
 
-1. 默认策略包过薄，尚未达到企业默认可交付标准。
-2. 策略验证 CLI 尚未落地。
-3. Dashboard Settings 仍基于 `indie.yaml` 写回与重载，不是 SQLite 配置中心。
-4. 控制面服务端尚未实现。
-5. Nginx 式无缝双进程重载已进入实现，但当前仍有旧 worker 不退出、双实例残留风险，尚不能宣称完全完成。
+1. 控制面配置治理当前仍以 `indie.yaml + runtime version store` 为主，不是独立的共享配置中心。
+2. control-plane Dashboard 仍需继续打磨跨视图联动、聚合排序与多节点运维体验。
+3. multi-instance control-plane 当前采用 `shared SQL + Redis coordination + leader-gated write`，不是更重型的专用一致性配置系统。
 
 ---
 
@@ -198,37 +210,36 @@ indie 是部署在开发者本地的 AI Agent 安全网关（Sidecar）。
 
 | 方向 | 状态 | 说明 |
 |------|------|------|
-| 集群化 / HA | 不做 | 当前产品以开发者本地 sidecar 与单机控制面为主，不引入多节点 HA 复杂度 |
 | 企业 SSO / RBAC / 多租户治理 | 不做 | 当前阶段不做控制面多租户企业治理平台 |
 | Windows 版 HOST-GUARD / 透明接入 | 不做 | 当前范围明确为 macOS / Linux |
 
 说明：
 
-- “不做集群/HA” 不等于“不做稳定重启”。
-- 当前仍需要完成单机进程内的无缝重载/交接能力，以避免本地 Agent 会话被中断。
+- `cluster / HA` 当前已经同时覆盖 worker active-active 与 control-plane HA 两层能力。
+- 当前仍未进入 `Current` 的方向，集中在企业治理（SSO/RBAC/多租户）与 Windows 平台扩展，而不是 cluster/control-plane HA 本身。
+- 单机无缝重载/交接与 cluster `readiness -> drain -> exit` 已分别在单机与集群语义下收口。
 
 ---
 
-## 四、In Progress：正在收口的能力
+## 四、已收口能力与持续打磨
 
 ### 4.1 无缝重启 / worker handoff
 
-目标：实现类似 Nginx 的本机无缝交接模型。
+状态：`v0.5.0` 已完成单机 Nginx 式 handoff 收口。
 
-当前状态：
+- [x] replacement worker 就绪前，旧 worker 不退出
+- [x] replacement worker 接管后，旧 worker 进入 drain 并退出
+- [x] steady-state 下，同一配置回到单 active worker / listener 集
+- [x] Dashboard Operations 暴露 handoff 状态、replacement pid、drain 结果
+- [x] Dashboard token、pid file、listener 状态与成本聚合在重启后保持可见
 
-- [x] 已有 restart API、handoff 状态跟踪与 replacement worker 启动逻辑
-- [x] 已有相关测试与生命周期状态暴露
-- [ ] 仍需解决旧 worker 退出不彻底、监听端口双实例残留问题
+说明：
 
-完成标准：
-
-1. replacement worker 就绪前，旧 worker 不退出。
-2. replacement worker 就绪后，旧 worker 进入 drain 并在可控时间内退出。
-3. steady-state 下，同一配置只保留一个 active worker。
-4. Dashboard Operations 明确展示 handoff 状态、replacement pid、drain 结果。
+- 这是单机双进程短时交接，不是 cluster HA。
+- 当前剩余的是观测 UI 持续打磨，而不是交付阻塞项。
 
 ### 4.2 Traffic / Cost 可观测细节打磨
+
 
 当前状态：
 
@@ -238,15 +249,15 @@ indie 是部署在开发者本地的 AI Agent 安全网关（Sidecar）。
 
 ---
 
-## 五、Planned：下一阶段路线
+## 五、已完成的 v0.5.0 与后续路线
 
-## 5.1 v0.5.0：Sidecar 硬化与默认交付标准
+## 5.1 v0.5.0：已完成的 Sidecar 硬化与默认交付标准
 
-这是最近阶段的主目标。优先级高于控制面服务端。
+该里程碑已经完成，并构成当前 sidecar 默认交付标准。
 
 ### 5.1.1 策略规则扩充
 
-当前仅 4 条 YAML 规则，不足以支撑企业默认交付。下一阶段需要补齐以下类别：
+默认策略包已补齐以下类别，并配套正例 / 反例 / 绕过回归：
 
 | 类别 | 示例 | 优先级 |
 |------|------|--------|
@@ -264,7 +275,7 @@ indie 是部署在开发者本地的 AI Agent 安全网关（Sidecar）。
 
 ### 5.1.2 规则验证工具
 
-新增 CLI：
+已落地 CLI：
 
 ```bash
 indie policy validate --file policy.default.yaml
@@ -282,7 +293,7 @@ indie policy test --file policy.default.yaml --payload "rm -rf /tmp"
 
 ### 5.1.3 性能基线
 
-需补齐并沉淀到文档：
+已补齐并沉淀到文档：
 
 | 指标 | 目标 |
 |------|------|
@@ -314,9 +325,9 @@ indie policy test --file policy.default.yaml --payload "rm -rf /tmp"
 
 ### 5.1.5 单机无缝重启收口
 
-`v0.5.0` 必须把当前 restart handoff 收到可宣称可用的程度。
+当前 restart handoff 已收口到可宣称可用的程度。
 
-验收：
+已验收标准：
 
 1. Dashboard 点击 Restart 不造成当前通过 indie 的 Codex / Claude Code 会话直接断开。
 2. 不出现 steady-state 双 worker 常驻。
@@ -326,7 +337,7 @@ indie policy test --file policy.default.yaml --payload "rm -rf /tmp"
 
 ## 5.2 v0.6.0：控制面单机版（MVP）
 
-在 sidecar 基座稳定后，进入控制面服务端实现。
+本里程碑已完成，当前仓库已交付控制面单机版 MVP。
 
 范围：
 
@@ -338,8 +349,9 @@ indie policy test --file policy.default.yaml --payload "rm -rf /tmp"
 
 说明：
 
-- 当前 sidecar 侧 enterprise client 可以复用。
-- 当前仓库中尚无 `cmd/control-plane` 与 `internal/cp/*` 服务端实现，需从零开始。
+- sidecar 侧 enterprise client 已复用到控制面链路。
+- 当前仓库已交付 `cmd/control-plane` 与 `internal/cp/*` 服务端实现。
+- 详细运维说明见 `docs/CONTROL_PLANE_MVP.md`。
 
 MVP 完成标准：
 
@@ -352,38 +364,78 @@ MVP 完成标准：
 
 ## 5.3 v0.7.0：控制面 Dashboard + 策略模板
 
-在控制面 MVP 可用后，补齐运营面。
+本里程碑已完成，当前仓库已交付控制面运营面。
 
 范围：
 
-- Sidecar 管理页
-- Policy 管理页
-- Policy 模板 / 模板市场
-- 服务端版 policy validate / test API
+- Sidecar inventory / detail 管理页
+- Policy workbench（draft / validate / test / publish）
+- 内置 policy 模板 catalog
 - 审计导出、过滤、跨 sidecar 查询
-
-要求：
-
-- 尽量复用 sidecar Dashboard 已验证的交互模型
-- 不引入重量级前端构建链路，继续保持部署简单
-
----
-
-## 5.4 v0.8.0：存储抽象与外部存储支持
-
-目标：在不改变业务语义的前提下，抽象控制面存储层。
-
-范围：
-
-- SQLite 接口抽象
-- PostgreSQL 实现
-- 迁移脚本
-- 数据一致性与回放策略
+- 控制面自身 Settings / config version / rollback 治理
+- Overview / Sidecars / Policies / Audit / Settings 五大控制面视图
 
 说明：
 
-- 当前阶段不以“高并发控制面”作为目标
-- 该阶段是为了增强可运维性与数据容量，不是为了做集群
+- 继续复用 sidecar Dashboard 已验证的左导航 + panel 交互模型
+- 保持 Go 服务端渲染 HTML + inline JS，不引入额外前端构建链路
+- 模板资产存放于仓库内 `internal/cp/policy/templates/`
+- 审计查询与导出复用 shared audit store，不新增第二套 control-plane 专属审计存储
+
+完成标准：
+
+1. Dashboard 可在 `Overview / Sidecars / Policies / Audit / Settings` 之间切换。
+2. `/api/v1/sidecars` 支持 health / repo / version / publish status 等过滤，且 detail 可返回最近 audit / cost 上下文。
+3. `/api/v1/policies/templates/*` 可 preview 模板并创建 draft，且模板可直接走 validate / test / publish。
+4. `/api/v1/audits/query` 与 `/api/v1/audits/export` 可完成跨 sidecar 查询和导出。
+5. `/api/v1/settings`、`/api/v1/config/versions`、`/api/v1/config/rollback` 可完成控制面配置查看、版本追踪与回滚。
+
+---
+
+## 5.4 v0.8.0：Cluster Shared-State / Deployment Contract
+
+本里程碑已完成，当前仓库已交付 cluster deployment contract 的收口能力。
+
+已交付：
+
+- worker 节点注册元数据已补齐 shared-state driver、coordination driver、supported topology 与 support warnings
+- control-plane 新增 `/api/v1/cluster/contract`，聚合节点状态、拓扑支持、配置收敛、策略下发收敛与 warning
+- control-plane dashboard 新增 `Contract` 视图，支持按 cluster 直接查看 deployability / convergence / node drill-down
+- `scripts/check_cluster_support.sh` 已升级为默认校验 control-plane contract，并支持 `config/policy/stale/node-count` 阈值
+- cluster deployment 文档与验收步骤已切换到 contract 口径；无控制面时仍可显式回退到 `--scope node-local`
+
+说明：
+
+- 存储抽象、PostgreSQL shared-state、Redis coordination、参考部署资产已经进入当前代码基线。
+- 本阶段把“可部署”从文档描述提升为 control-plane/operator 可验证的契约，而不是继续停留在静态说明。
+
+---
+
+## 5.5 v0.9.0：Control-Plane HA / Multi-Instance Governance
+
+状态：`Current`
+
+该里程碑已经完成，control-plane 现已具备在共享 `Postgres/SQLite runtime state` 与 `Redis/memory coordination` 之上的多实例 HA 运行语义。
+
+范围：
+
+- 多 control-plane 实例的共享状态与 failover 口径
+- control-plane 侧的配置一致性、只读/写入角色与运维边界
+- control-plane restart / rollout 编排与 operator runbook
+- 对 cluster contract、policy publish、audit ingest 的多实例安全语义补强
+
+设计原则：
+
+- worker cluster 继续沿用“共享状态 + 无节点直连依赖”的模式
+- control-plane HA 只解决治理面可用性，不改变 sidecar/worker 的 node-local 拦截边界
+- `Redis` 在 worker cluster 支持口径中仍视为必备前提
+
+完成标准：
+
+1. control-plane 启动 1 个实例时继续保持原有单实例能力。
+2. 启动 N 个 control-plane 实例时，通过 coordinator 维护 leader lease、instance presence、control-link session ownership 与 publish handoff。
+3. mutating API 在非 leader 实例上返回显式非可写响应，Dashboard 可看到当前 leader、实例列表、session totals 与 warnings。
+4. operator 文档能够明确区分 worker active-active 与 control-plane HA 两层部署语义。
 
 ---
 
@@ -403,16 +455,17 @@ MVP 完成标准：
 
 | 版本 | 定位 | 核心目标 |
 |------|------|---------|
-| v0.4.x | 当前 | Sidecar 企业基线：拦截、审计、成本、Dashboard、HOST-GUARD、enterprise client foundations |
-| v0.5.0 | 下一阶段 | Sidecar 硬化：策略扩充、策略 CLI、性能基线、配置治理、无缝重启收口 |
-| v0.6.0 | 规划中 | 控制面单机版 MVP |
-| v0.7.0 | 规划中 | 控制面 Dashboard + 策略模板 |
-| v0.8.0 | 规划中 | 存储抽象 + PostgreSQL 支持 |
+| v0.4.x | 已完成 | Sidecar 企业基线：拦截、审计、成本、Dashboard、HOST-GUARD、enterprise client foundations |
+| v0.5.0 | 已完成 | Sidecar 硬化：策略扩充、策略 CLI、性能基线、配置治理、无缝重启收口 |
+| v0.6.0 | 已完成 | 控制面单机版 MVP |
+| v0.7.0 | 已完成 | 控制面运营面：Dashboard + 策略模板 + 配置治理 |
+| v0.8.0 | 已完成 | Cluster shared-state / deployment contract 收口 |
+| v0.9.0 | 当前 | Control-plane HA / multi-instance governance |
 
 说明：
 
-- 当前不再承诺“v1.0 = 集群 + HA + 多租户治理”。
-- `v1.0` 的定义留待单机控制面与 sidecar 交付稳定后再定。
+- 当前 `cluster/HA` 已包含 worker active-active 与 control-plane HA 两层能力。
+- `v1.0` 的定义留待 control-plane 与 cluster shared-state 路线收敛后再定。
 
 ---
 
@@ -430,7 +483,7 @@ MVP 完成标准：
 | Dashboard 验收 | `make walkthrough-dashboard-full` | UI / API 联动 |
 | 故障注入 | `scripts/fault_*.sh` | 策略、定价、控制链路等 |
 
-### 8.2 v0.5.0 额外验收要求
+### 8.2 v0.5.0 已完成验收项
 
 1. `policy.default.yaml` 规则数与覆盖类别达到目标。
 2. `indie policy validate/test` CLI 可用。
@@ -444,6 +497,7 @@ MVP 完成标准：
 2. `policy.update` 下发到 sidecar 生效延迟 < 5s。
 3. 审计补传成功率 > 99.9%。
 4. 控制面服务端所有关键 API 都有单元测试 + 集成测试。
+5. `v0.7.0` 的 sidecar filter / template catalog / audit query-export / dashboard rendering、`v0.8.0` 的 cluster contract API / dashboard / operator validation script，以及 `v0.9.0` 的 control-plane leader gating / publish handoff / HA dashboard API，均已纳入自动化回归。
 
 ---
 
@@ -458,4 +512,3 @@ MVP 完成标准：
    - 对应 `openspec/specs/*`
    - 本 PRD 的 `Current / In Progress / Planned` 状态
 4. 对存在争议或未完全稳定的能力，使用 `In Progress`，不要直接标记为完成。
-

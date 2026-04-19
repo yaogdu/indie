@@ -103,23 +103,25 @@ func auditEventFromCall(cfg config.Config, call *model.ToolCall, decision model.
 		}
 	}
 	return model.AuditEvent{
-		Timestamp: time.Now(),
-		RequestID: call.RequestID,
-		SessionID: call.SessionID,
-		Repo:      auditRepoForCall(call),
-		Protocol:  auditProtocolForCall(cfg, call),
-		Provider:  auditProviderForCall(cfg, call),
-		APIKey:    strings.TrimSpace(call.APIKey),
-		Subject:   call.Subject,
-		Identity:  auditIdentityForCall(call),
-		Method:    call.Method,
-		Action:    auditActionForCall(call),
-		ToolName:  call.ToolName,
-		Channel:   call.Channel,
-		Direction: call.Direction,
-		Decision:  decision,
-		Reason:    reason,
-		LatencyMs: latency.Milliseconds(),
+		Timestamp:      time.Now(),
+		RequestID:      call.RequestID,
+		SessionID:      call.SessionID,
+		Repo:           auditRepoForCall(call),
+		NodeID:         firstNonEmpty(strings.TrimSpace(identityValue(call, "node_id")), deploymentNodeID(cfg)),
+		DeploymentMode: firstNonEmpty(strings.TrimSpace(identityValue(call, "deployment_mode")), cfg.DeploymentMode()),
+		Protocol:       auditProtocolForCall(cfg, call),
+		Provider:       auditProviderForCall(cfg, call),
+		APIKey:         strings.TrimSpace(call.APIKey),
+		Subject:        call.Subject,
+		Identity:       auditIdentityForCall(call),
+		Method:         call.Method,
+		Action:         auditActionForCall(call),
+		ToolName:       call.ToolName,
+		Channel:        call.Channel,
+		Direction:      call.Direction,
+		Decision:       decision,
+		Reason:         reason,
+		LatencyMs:      latency.Milliseconds(),
 	}
 }
 
@@ -133,6 +135,22 @@ func auditRepoForCall(call *model.ToolCall) string {
 		}
 	}
 	return ""
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func identityValue(call *model.ToolCall, key string) string {
+	if call == nil || call.Identity == nil {
+		return ""
+	}
+	return strings.TrimSpace(call.Identity[strings.TrimSpace(key)])
 }
 
 func auditActionForCall(call *model.ToolCall) string {
