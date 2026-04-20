@@ -117,6 +117,24 @@ func TestIndexHTMLContainsTrafficHotspotHelpers(t *testing.T) {
 	}
 }
 
+func TestIndexHTMLContainsBilingualDashboardHooks(t *testing.T) {
+	checks := []string{
+		"function bilingualLabel(v)",
+		"function bilingualRuntimeMessage(msg)",
+		"function applyLanguageControl()",
+		"function setLanguageMode(mode, opts)",
+		"id=\"language_select\"",
+		"总览",
+		"轮换访问令牌",
+		"Traffic Details",
+	}
+	for _, needle := range checks {
+		if !strings.Contains(indexHTML, needle) {
+			t.Fatalf("expected bilingual dashboard HTML to contain %q", needle)
+		}
+	}
+}
+
 func TestHandleUISchema(t *testing.T) {
 	s := &Server{}
 	req := httptest.NewRequest(http.MethodGet, "/api/ui/schema", nil)

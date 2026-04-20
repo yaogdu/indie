@@ -78,6 +78,29 @@ make cluster-docker-deps-stop
 
 需要更完整的 cluster/HA 说明时，再看 `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`。
 
+### Cluster 页面灌数
+
+如果你希望 dashboard 打开就有明显数据：
+
+```bash
+make seed-dashboard-data
+make seed-dashboard-demo
+```
+
+说明：
+
+- `seed-dashboard-data`：基础 `ALLOW / DENY / APPROVE / Host Guard` 样例
+- `seed-dashboard-demo`：基础样例 + 单入口 `OpenAI / Claude` 混合流量，覆盖 `repo / session / api_key / model / protocol`
+- Docker cluster 常见用法：
+
+```bash
+bash ./scripts/dashboard_seed_demo.sh \
+  --dashboard http://127.0.0.1:27801 \
+  --lhttp http://127.0.0.1:27780 \
+  --token cluster-demo-token
+```
+
+
 ## 3. 可选：本地 SLM 验收
 
 ```bash

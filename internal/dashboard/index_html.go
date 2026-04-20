@@ -1071,6 +1071,12 @@ const indexHTML = `<!doctype html>
       approvalHistoryWindow: '24h',
       activePanel: 'overview',
       authRequired: false,
+      languageMode: 'auto',
+      resolvedLanguage: 'en',
+      loginMessage: '',
+      lastStatusMessage: 'Initializing dashboard...',
+      lastStatusLevel: '',
+      trafficDetailRequestID: '',
       controlsBound: false,
       loginControlsBound: false,
       settingsDirty: false,
@@ -1101,6 +1107,509 @@ const indexHTML = `<!doctype html>
     function shortPreview(v) {
       const s = String(v == null ? '' : v).trim();
       return s.length > 56 ? s.slice(0, 53) + '...' : s;
+    }
+
+    const LANGUAGE_STORAGE_KEY = 'indie.dashboard.language';
+
+    function normalizeLanguageMode(v) {
+      const s = String(v == null ? '' : v).trim().toLowerCase();
+      if (s === 'zh' || s === 'en' || s === 'auto') return s;
+      return '';
+    }
+
+    function detectBrowserLanguage() {
+      try {
+        const candidates = Array.isArray(navigator.languages) && navigator.languages.length
+          ? navigator.languages
+          : [navigator.language || ''];
+        for (const candidate of candidates) {
+          if (/^zh\b/i.test(String(candidate || '').trim())) return 'zh';
+        }
+      } catch (_) {}
+      return 'en';
+    }
+
+    function currentLanguage() {
+      const mode = normalizeLanguageMode(state.languageMode) || 'auto';
+      return mode === 'auto' ? detectBrowserLanguage() : mode;
+    }
+
+    function updateResolvedLanguage() {
+      state.resolvedLanguage = currentLanguage();
+      const root = document.documentElement;
+      if (root) root.lang = state.resolvedLanguage === 'zh' ? 'zh-CN' : 'en';
+    }
+
+    function readInitialLanguageMode() {
+      try {
+        const params = new URLSearchParams(window.location.search || '');
+        const queryMode = normalizeLanguageMode(params.get('lang'));
+        if (queryMode) return queryMode;
+      } catch (_) {}
+      try {
+        const stored = normalizeLanguageMode(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
+        if (stored) return stored;
+      } catch (_) {}
+      return 'auto';
+    }
+
+    function bi(en, zh) {
+      const left = String(en == null ? '' : en).trim();
+      const right = String(zh == null ? '' : zh).trim();
+      if (currentLanguage() === 'zh') return right || left;
+      return left || right;
+    }
+
+    const bilingualText = {
+      'indie dashboard': 'indie 控制台',
+      'indie command center': 'indie 指挥台',
+      'Local-first policy gateway for Agent traffic governance': '面向 Agent 流量治理的本地优先策略网关',
+      'P0 Console / Local Zero-Trust / Extensible UI': 'P0 控制台 / 本地零信任 / 可扩展界面',
+      'Overview': '总览',
+      'Operations': '运维',
+      'Cost Analytics': '成本分析',
+      'Pending Approvals': '待审批',
+      'Audit Timeline': '审计时间线',
+      'Traffic Logs': '流量日志',
+      'Semantic Alerts': '语义告警',
+      'Approval History': '审批历史',
+      'Policy Ops': '策略运维',
+      'Settings': '设置',
+      'Rotate Access Token': '轮换访问令牌',
+      'Restart Service': '重启服务',
+      'Verify Audit Chain': '校验审计链',
+      'Export Audits': '导出审计',
+      'Export Approval History': '导出审批历史',
+      'Refresh Now': '立即刷新',
+      'Pause': '暂停',
+      'Resume': '继续',
+      'Prev': '上一页',
+      'Next': '下一页',
+      'Save Settings': '保存设置',
+      'Discard Edits': '放弃改动',
+      'SAVE': '保存',
+      'VALIDATE': '校验',
+      'RUN TESTS': '运行测试',
+      'APPLY': '应用',
+      'DISMISS': '忽略',
+      'Draft Rule YAML': '规则 YAML 草稿',
+      'Decision: ALL': '决策：全部',
+      'History: ALL': '历史：全部',
+      'Window: ALL': '时间窗口：全部',
+      'Window: 24h': '时间窗口：24h',
+      'Window: 1h': '时间窗口：1h',
+      'Window: 15m': '时间窗口：15m',
+      'Window: 5m': '时间窗口：5m',
+      'Window: 7d': '时间窗口：7d',
+      'Channel: ALL': '通道：全部',
+      'Protocol: ALL': '协议：全部',
+      'Provider: ALL': '提供方：全部',
+      'Model: ALL': '模型：全部',
+      'Node: ALL': '节点：全部',
+      'Deployment: ALL': '部署：全部',
+      'Repo: ALL': '仓库：全部',
+      'Status: ALL': '状态：全部',
+      'Audit Page Size: 20': '审计分页：20',
+      'Audit Page Size: 50': '审计分页：50',
+      'Audit Page Size: 100': '审计分页：100',
+      'Audit Page Size: 200': '审计分页：200',
+      'Traffic Page Size: 50': '流量分页：50',
+      'Traffic Page Size: 100': '流量分页：100',
+      'Traffic Page Size: 200': '流量分页：200',
+      'Traffic Page Size: 500': '流量分页：500',
+      'Search request/tool/reason...': '搜索请求/工具/原因...',
+      'Session contains...': '按会话过滤...',
+      'Session ID contains...': '按会话 ID 过滤...',
+      'API key contains...': '按 API Key 过滤...',
+      'Request ID contains...': '按请求 ID 过滤...',
+      'Keyword (tool/reason/method)...': '关键词（工具/原因/方法）...',
+      'Keyword: tool/reason/method...': '关键词：工具/原因/方法...',
+      'Repo contains...': '按仓库过滤...',
+      'Node contains...': '按节点过滤...',
+      'Clear Filters': '清空筛选',
+      'Initializing dashboard...': '正在初始化控制台...',
+      'Live metric cards + default tables from schema.': '实时指标卡片与 schema 默认表格。',
+      'Approve or deny requests in real time.': '实时审批或拒绝请求。',
+      'Decision/channel/session/repo/time-range filters for policy decision timeline.': '按决策/通道/会话/仓库/时间窗口筛选策略决策时间线。',
+      'Session/provider/api key/channel filters for runtime traffic records.': '按会话/提供方/API Key/通道筛选运行时流量记录。',
+      'Async drift findings from heuristic + optional local model.': '启发式规则与可选本地模型生成的异步漂移发现。',
+      'Filter by status/window from the top toolbar.': '通过顶部工具栏按状态/时间窗口筛选。',
+      'Runtime internals + channel gateway controls: proxy/reverse-proxy open/close, pricing, egress, symbol maps, process/reload, SSE analyzer.': '运行时内部状态与通道网关控制：代理/反向代理开关、定价、外连、符号映射、进程/重载、SSE 分析器。',
+      'Aggregated cost view by repo and API key. Only traffic that actually traversed indie is counted here.': '按仓库与 API Key 聚合的成本视图。这里只统计真正经过 indie 的流量。',
+      'Evidence-driven policy suggestions with validate, test, apply, dismiss, and rollback controls.': '基于证据的策略建议，支持校验、测试、应用、忽略与回滚。',
+      'Edit config, save to YAML, and apply hot-reloadable fields instantly.': '编辑配置、保存到 YAML，并即时应用支持热更新的字段。',
+      'Gateway Channels': '网关通道',
+      'Cost Sessions': '成本会话',
+      'Cost API Keys': '成本 API Key',
+      'Cost Repos': '成本仓库',
+      'Pricing Sync': '定价同步',
+      'Egress Trust Store': '外连信任库',
+      'Symbol Maps': '符号映射',
+      'Process & Reload': '进程与重载',
+      'Cluster Support': '集群支持',
+      'Cluster Coordination': '集群协调',
+      'SSE Analyzer': 'SSE 分析器',
+      'By API Key': '按 API Key',
+      'By Repo': '按仓库',
+      'By Model': '按模型',
+      'Suggestions': '建议列表',
+      'Draft Editor': '草稿编辑器',
+      'Config Versions': '配置版本',
+      'Policy Versions': '策略版本',
+      'Dashboard Login': '控制台登录',
+      'Input access token to continue.': '请输入访问令牌后继续。',
+      'Access token': '访问令牌',
+      'Login': '登录',
+      'Tool Calls QPS': '工具调用 QPS',
+      'Deny Rate (60s)': '拒绝率（60s）',
+      'Pending Queue': '待处理队列',
+      'MTTA (15m)': '平均审批耗时（15m）',
+      'Processed (24h)': '已处理（24h）',
+      'Cost Blocked Sessions': '成本阻断会话',
+      'Drift Blocked Sessions': '漂移阻断会话',
+      'Timestamp': '时间',
+      'Request ID': '请求 ID',
+      'Session': '会话',
+      'Session ID': '会话 ID',
+      'Provider': '提供方',
+      'Node': '节点',
+      'Deployment': '部署',
+      'API Key': 'API Key',
+      'Action': '动作',
+      'Tool': '工具',
+      'Channel': '通道',
+      'Direction': '方向',
+      'Decision': '决策',
+      'Mask': '脱敏',
+      'Unmask': '解敏',
+      'Reason': '原因',
+      'Policy': '策略',
+      'Created': '创建时间',
+      'Updated': '更新时间',
+      'Blocked At': '阻断时间',
+      'Score': '分数',
+      'Status': '状态',
+      'Target': '目标',
+      'Path': '路径',
+      'Request Preview': '请求预览',
+      'Response Preview': '响应预览',
+      'Model': '模型',
+      'Details': '详情',
+      'Source': '来源',
+      'Summary': '摘要',
+      'Changed': '变更项',
+      'Applied': '已应用',
+      'Restart': '重启',
+      'Models': '模型',
+      'Nodes': '节点',
+      'Repos': '仓库',
+      'API Keys': 'API Key',
+      'Sessions': '会话',
+      'Blocked Sessions': '阻断会话',
+      'Input': '输入',
+      'Output': '输出',
+      'Requests': '请求数',
+      'Total USD': '总美元成本',
+      'Last Seen': '最后出现',
+      'No data': '暂无数据',
+      'No data in current window.': '当前时间窗口暂无数据。',
+      'No traffic logs matched current filters.': '当前筛选条件下没有命中的流量日志。',
+      'No pending approvals. Trigger a shell_exec call to enter APPROVE flow.': '当前没有待审批项。触发一次 shell_exec 调用即可进入 APPROVE 流程。',
+      'No semantic alerts yet. Alerts appear after drift threshold is exceeded.': '当前没有语义告警。超过漂移阈值后会显示在这里。',
+      'No blocked sessions. Blocked semantic sessions can be unblocked here.': '当前没有阻断会话。被语义阻断的会话可以在这里解封。',
+      'No approval history yet.': '当前没有审批历史。',
+      'No audit events yet': '当前没有审计事件',
+      'Audit timestamp unavailable': '审计时间不可用',
+      'Active Sessions': '活跃会话',
+      'Active Repos': '活跃仓库',
+      'Active API Keys': '活跃 API Key',
+      'Active Nodes': '活跃节点',
+      'Active Models': '活跃模型',
+      'matched': '匹配',
+      'showing': '显示',
+      'source': '源数据',
+      'page': '页码',
+      'Page': '页',
+      'Runtime Snapshot': '运行快照',
+      'Mode': '模式',
+      'Fail Strategy': '失败策略',
+      'Protocol': '协议',
+      'L-IPC': 'L-IPC',
+      'L-HTTP': 'L-HTTP',
+      'C-HTTPS': 'C-HTTPS',
+      'MITM': 'MITM',
+      'Host Guard': '主机安全校验',
+      'Host Mode': '主机模式',
+      'Cost Guard': '成本守卫',
+      'Semantic': '语义守卫',
+      'Enable': '启用',
+      'Disable': '停用',
+      'Enabled': '已启用',
+      'one item per line': '每行一项',
+      'Settings schema unavailable.': '设置 schema 不可用。',
+      'live': '热更新',
+      'restart': '需重启',
+      'Unsaved changes': '有未保存改动',
+      'All changes saved': '所有改动已保存',
+      'Applied live:': '已热更新：',
+      'Need restart:': '需要重启：',
+      'No policy suggestions yet. Use GUARD or RELAX from Audit Timeline or Traffic Logs to create one.': '当前没有策略建议。可在 Audit Timeline 或 Traffic Logs 中使用 GUARD 或 RELAX 创建。',
+      'No validation report yet.': '当前没有校验报告。',
+      'No test report yet.': '当前没有测试报告。',
+      'Validation Report': '校验报告',
+      'Test Report': '测试报告',
+      'ALLOW': '通过',
+      'DENY': '拒绝',
+      'APPROVE': '待审批',
+      'GUARD': '收紧',
+      'RELAX': '放宽',
+      'UNBLOCK': '解封',
+      'config': '配置',
+      'policy': '策略',
+      'api_keys': 'API Key',
+      'repos': '仓库',
+      'models': '模型',
+      'source_sessions': '源会话',
+      'window': '窗口',
+      'budget_usd': '预算 USD',
+      'total_usd': '总 USD',
+      'enabled': '已启用',
+      'SAVE': '保存',
+      'N/A (not observable)': '不可观测 / N/A',
+      'Login success': '登录成功',
+      'Please input access token': '请输入访问令牌',
+      'Dashboard token required': '需要提供控制台令牌',
+      'Session expired. Please login again.': '会话已过期，请重新登录。',
+      'Language': '语言',
+      'Live data updated': '实时数据已更新',
+      'Refresh': '刷新',
+      'BLOCKED': '已阻断',
+      'Recent config versions': '最近配置版本',
+      'Recent approvals': '最近审批记录',
+      'L-IPC Control': 'L-IPC 控制',
+      'L-HTTP Control': 'L-HTTP 控制',
+      'C-HTTPS Control': 'C-HTTPS 控制',
+      'MITM Control': 'MITM 控制',
+      'Host Guard Control': '主机安全校验控制',
+      'channel toggles are applied live when runtime whitelist allows it': '当运行时白名单允许时，通道开关会立即生效。',
+      'No session cost records yet': '当前没有会话成本记录。',
+      'No repo cost records yet': '当前没有仓库成本记录。',
+      'No api key cost records yet': '当前没有 API Key 成本记录。',
+      '... showing top 30 sessions by cost': '... 仅显示成本最高的前 30 个会话',
+      '... showing top 20 repos by cost': '... 仅显示成本最高的前 20 个仓库',
+      '... showing top 30 api keys by cost': '... 仅显示成本最高的前 30 个 API Key',
+      'Select a suggestion to edit and validate it.': '请选择一条建议进行编辑和校验。',
+      'validate ok': '校验通过',
+      'validate pending': '待校验',
+      'tests ok': '测试通过',
+      'tests pending': '待测试',
+      'Evidence': '证据',
+      'Request': '请求',
+      'Repo': '仓库',
+      'Title': '标题',
+      'Insert Before Rule': '插入到规则前',
+      'Review Note': '审核备注',
+      'Dismiss Reason': '忽略原因',
+      'required for dismiss': '忽略时必填',
+      'Traffic Details': '流量详情',
+      'Close': '关闭',
+      'Status: pending_review': '状态：待评审',
+      'Status: validated': '状态：已校验',
+      'Status: tested': '状态：已测试',
+      'Status: applied': '状态：已应用',
+      'Status: dismissed': '状态：已忽略',
+      'pending_review': '待评审',
+      'validated': '已校验',
+      'tested': '已测试',
+      'applied': '已应用',
+      'dismissed': '已忽略',
+      'exception': '例外',
+      'guardrail': '护栏',
+      'No policy suggestion selected': '未选择策略建议',
+      'Policy suggestion created from evidence': '已根据证据生成策略建议',
+      'Dismiss reason is required': '忽略原因不能为空',
+      'No settings changes detected': '未检测到设置变更',
+      'Discarded local edits': '已放弃本地改动',
+      'Restart scheduled. Dashboard will reconnect shortly.': '已安排重启，控制台将很快自动重连。',
+      'Auto refresh paused': '自动刷新已暂停',
+      'Auto refresh resumed': '自动刷新已恢复'
+    };
+
+    function bilingualLabel(v) {
+      const s = String(v == null ? '' : v).trim();
+      if (!s) return '';
+      if (s.includes(' / ')) {
+        const parts = s.split(' / ');
+        if (parts.length === 2) return bi(parts[0], parts[1]);
+      }
+      const zh = bilingualText[s];
+      if (currentLanguage() === 'zh') return zh || s;
+      return s;
+    }
+
+    function languageOptionLabel(mode) {
+      const labels = currentLanguage() === 'zh'
+        ? {auto: '语言：自动', en: '语言：英文', zh: '语言：中文'}
+        : {auto: 'Language: Auto', en: 'Language: English', zh: 'Language: Chinese'};
+      return labels[mode] || mode;
+    }
+
+    function setNodeText(id, value) {
+      const node = document.getElementById(id);
+      if (node) node.textContent = value;
+    }
+
+    function setPlaceholder(id, value) {
+      const node = document.getElementById(id);
+      if (node) node.setAttribute('placeholder', value);
+    }
+
+    function translateSelectOptions(id) {
+      const node = document.getElementById(id);
+      if (!node) return;
+      for (const opt of Array.from(node.options || [])) {
+        if (!opt.dataset.i18nBase) opt.dataset.i18nBase = String(opt.text || '');
+        opt.text = bilingualLabel(opt.dataset.i18nBase);
+      }
+    }
+
+    function setPanelHead(panelID, title, hint) {
+      const panel = document.getElementById(panelID);
+      if (!panel) return;
+      const titleNode = panel.querySelector('.panel-head h2');
+      if (titleNode) titleNode.textContent = bilingualLabel(title);
+      const hintNode = panel.querySelector('.panel-head .hint');
+      if (hintNode) hintNode.textContent = bilingualLabel(hint);
+    }
+
+    function setSequentialText(selector, values) {
+      const nodes = document.querySelectorAll(selector);
+      nodes.forEach(function(node, idx) {
+        if (idx < values.length) node.textContent = bilingualLabel(values[idx]);
+      });
+    }
+
+    function translateTableHeaders(selector) {
+      for (const node of document.querySelectorAll(selector)) {
+        if (!node.dataset.i18nBase) node.dataset.i18nBase = String(node.textContent || '');
+        node.textContent = bilingualLabel(node.dataset.i18nBase);
+      }
+    }
+
+    function applyLanguageControl() {
+      const node = document.getElementById('language_select');
+      if (!node) return;
+      const modes = ['auto', 'en', 'zh'];
+      node.innerHTML = modes.map(function(mode) {
+        return '<option value="' + esc(mode) + '">' + esc(languageOptionLabel(mode)) + '</option>';
+      }).join('');
+      node.value = normalizeLanguageMode(state.languageMode) || 'auto';
+      node.title = bilingualLabel('Language');
+      node.setAttribute('aria-label', bilingualLabel('Language'));
+    }
+
+    function bilingualRefreshLabel(seconds) {
+      return bi(String(seconds) + 's refresh', '每 ' + String(seconds) + ' 秒刷新');
+    }
+
+    function applyBilingualChrome() {
+      updateResolvedLanguage();
+      document.title = bilingualLabel('indie dashboard');
+      const brandTitle = document.querySelector('.brand .title');
+      if (brandTitle) brandTitle.textContent = bilingualLabel('indie command center');
+      const brandSubtitle = document.querySelector('.brand .subtitle');
+      if (brandSubtitle) brandSubtitle.textContent = bilingualLabel('Local-first policy gateway for Agent traffic governance');
+      setNodeText('title', bilingualLabel('indie dashboard'));
+      setNodeText('subtitle', bilingualLabel('P0 Console / Local Zero-Trust / Extensible UI'));
+      setNodeText('btn_rotate', bilingualLabel('Rotate Access Token'));
+      setNodeText('btn_restart', bilingualLabel('Restart Service'));
+      setNodeText('btn_verify', bilingualLabel('Verify Audit Chain'));
+      setNodeText('btn_export', bilingualLabel('Export Audits'));
+      setNodeText('btn_export_approvals', bilingualLabel('Export Approval History'));
+      setNodeText('btn_refresh', bilingualLabel('Refresh Now'));
+      setNodeText('btn_pause', bilingualLabel(state.paused ? 'Resume' : 'Pause'));
+      applyLanguageControl();
+      setPlaceholder('filter_keyword', bilingualLabel('Search request/tool/reason...'));
+      setPlaceholder('audit_session', bilingualLabel('Session contains...'));
+      setPlaceholder('audit_api_key', bilingualLabel('API key contains...'));
+      setPlaceholder('audit_request', bilingualLabel('Request ID contains...'));
+      setPlaceholder('audit_keyword', bilingualLabel('Keyword (tool/reason/method)...'));
+      setPlaceholder('traffic_session', bilingualLabel('Session ID contains...'));
+      setPlaceholder('traffic_api_key', bilingualLabel('API key contains...'));
+      setPlaceholder('traffic_request', bilingualLabel('Request ID contains...'));
+      setPlaceholder('traffic_keyword', bilingualLabel('Keyword: tool/reason/method...'));
+      setPlaceholder('cost_api_key', bilingualLabel('API key contains...'));
+      setPlaceholder('cost_repo', bilingualLabel('Repo contains...'));
+      setPlaceholder('cost_node', bilingualLabel('Node contains...'));
+      setPlaceholder('login_token', bilingualLabel('Access token'));
+      setNodeText('btn_audit_clear', bilingualLabel('Clear Filters'));
+      setNodeText('btn_traffic_clear', bilingualLabel('Clear Filters'));
+      setNodeText('btn_cost_clear', bilingualLabel('Clear Filters'));
+      setNodeText('btn_audit_prev', bilingualLabel('Prev'));
+      setNodeText('btn_audit_next', bilingualLabel('Next'));
+      setNodeText('btn_traffic_prev', bilingualLabel('Prev'));
+      setNodeText('btn_traffic_next', bilingualLabel('Next'));
+      setNodeText('btn_policy_refresh', bilingualLabel('Refresh Now'));
+      setNodeText('btn_save_settings', bilingualLabel('Save Settings'));
+      setNodeText('btn_discard_settings', bilingualLabel('Discard Edits'));
+      setNodeText('btn_login', bilingualLabel('Login'));
+      const loginTitle = document.querySelector('#login_gate .login-card h3');
+      if (loginTitle) loginTitle.textContent = bilingualLabel('Dashboard Login');
+      const loginHint = document.querySelector('#login_gate .login-card > div');
+      if (loginHint) loginHint.textContent = bilingualLabel('Input access token to continue.');
+      setNodeText('traffic_details_title', bilingualLabel('Traffic Details'));
+      const modalClose = document.querySelector('[data-close-traffic-details]');
+      if (modalClose) modalClose.textContent = bilingualLabel('Close');
+      setSequentialText('#traffic_details_modal .policy-field label', ['Request Preview', 'Response Preview', 'Reason']);
+      const statusNode = document.getElementById('status');
+      if (statusNode && String(statusNode.textContent || '').trim() === 'Initializing dashboard...') {
+        statusNode.textContent = bilingualLabel('Initializing dashboard...');
+      }
+      translateSelectOptions('filter_decision');
+      translateSelectOptions('history_status');
+      translateSelectOptions('history_window');
+      translateSelectOptions('audit_window');
+      translateSelectOptions('audit_decision');
+      translateSelectOptions('audit_channel');
+      translateSelectOptions('audit_protocol');
+      translateSelectOptions('audit_provider');
+      translateSelectOptions('audit_node');
+      translateSelectOptions('audit_deployment_mode');
+      translateSelectOptions('audit_repo');
+      translateSelectOptions('audit_page_size');
+      translateSelectOptions('traffic_window');
+      translateSelectOptions('traffic_decision');
+      translateSelectOptions('traffic_channel');
+      translateSelectOptions('traffic_protocol');
+      translateSelectOptions('traffic_provider');
+      translateSelectOptions('traffic_model');
+      translateSelectOptions('traffic_node');
+      translateSelectOptions('traffic_deployment_mode');
+      translateSelectOptions('traffic_repo');
+      translateSelectOptions('traffic_page_size');
+      translateSelectOptions('cost_window');
+      translateSelectOptions('cost_deployment_mode');
+      translateSelectOptions('policy_status');
+      setPanelHead('panel_overview', 'Overview', 'Live metric cards + default tables from schema.');
+      setPanelHead('panel_approvals', 'Pending Approvals', 'Approve or deny requests in real time.');
+      setPanelHead('panel_audits', 'Audit Timeline', 'Decision/channel/session/repo/time-range filters for policy decision timeline.');
+      setPanelHead('panel_traffic', 'Traffic Logs', 'Session/provider/api key/channel filters for runtime traffic records.');
+      setPanelHead('panel_semantic', 'Semantic Alerts', 'Async drift findings from heuristic + optional local model.');
+      setPanelHead('panel_history', 'Approval History', 'Filter by status/window from the top toolbar.');
+      setPanelHead('panel_operations', 'Operations', 'Runtime internals + channel gateway controls: proxy/reverse-proxy open/close, pricing, egress, symbol maps, process/reload, SSE analyzer.');
+      setPanelHead('panel_cost', 'Cost Analytics', 'Aggregated cost view by repo and API key. Only traffic that actually traversed indie is counted here.');
+      setPanelHead('panel_policy', 'Policy Ops', 'Evidence-driven policy suggestions with validate, test, apply, dismiss, and rollback controls.');
+      setPanelHead('panel_settings', 'Settings', 'Edit config, save to YAML, and apply hot-reloadable fields instantly.');
+      setSequentialText('#panel_operations .ops-card h3', [
+        'Gateway Channels', 'Cost Sessions', 'Cost API Keys', 'Cost Repos', 'Pricing Sync',
+        'Egress Trust Store', 'Symbol Maps', 'Process & Reload', 'Cluster Support', 'Cluster Coordination', 'SSE Analyzer'
+      ]);
+      setSequentialText('#panel_cost .table-title', ['By API Key', 'By Repo', 'By Model']);
+      setSequentialText('#panel_policy .ops-card h3', ['Suggestions', 'Draft Editor']);
+      setSequentialText('#panel_policy .table-title', ['Config Versions', 'Policy Versions']);
+      translateTableHeaders('#panel_traffic thead th');
+      translateTableHeaders('#panel_cost thead th');
+      translateTableHeaders('#panel_policy thead th');
     }
 
     function getPath(obj, path) {
@@ -1150,25 +1659,76 @@ const indexHTML = `<!doctype html>
       return base + (String(base).includes('?') ? '&' : '?') + raw;
     }
 
+    function bilingualRuntimeMessage(msg) {
+      const s = String(msg == null ? '' : msg).trim();
+      if (!s) return '';
+      const direct = bilingualText[s];
+      if (direct) return bi(s, direct);
+      const prefixRules = [
+        ['Login failed: ', '登录失败：'],
+        ['Toggle failed for ', '开关切换失败：'],
+        ['Policy suggestion create failed: ', '创建策略建议失败：'],
+        ['Policy action failed: ', '策略操作失败：'],
+        ['Rollback failed: ', '回滚失败：'],
+        ['Settings validation failed: ', '设置校验失败：'],
+        ['Settings save failed: ', '设置保存失败：'],
+        ['Approval failed: ', '审批失败：'],
+        ['Rotate token failed: ', '轮换令牌失败：'],
+        ['Restart failed: ', '重启失败：'],
+        ['Chain verify failed: ', '审计链校验失败：'],
+        ['Semantic session unblocked: ', '语义会话已解封：'],
+        ['Refresh failed: ', '刷新失败：'],
+        ['Schema load failed: ', '加载 schema 失败：'],
+        ['Token rotated: ', '访问令牌已轮换：'],
+        ['Audit chain broken at id=', '审计链在以下 ID 处断裂：'],
+        ['Audit chain verified: checked=', '审计链校验通过：checked='],
+        ['Auto refresh set to ', '自动刷新已设置为 ']
+      ];
+      for (const rule of prefixRules) {
+        if (s.startsWith(rule[0])) return bi(s, rule[1] + s.slice(rule[0].length));
+      }
+      if (s.startsWith('Policy action ') && s.endsWith(' completed')) {
+        const action = s.slice('Policy action '.length, -' completed'.length);
+        return bi(s, '策略操作 ' + action + ' 已完成');
+      }
+      if (s.startsWith('Rollback applied for version ')) {
+        const version = s.slice('Rollback applied for version '.length);
+        return bi(s, '已对版本 ' + version + ' 执行回滚');
+      }
+      if (s.startsWith('Approval ') && s.endsWith(' applied')) {
+        const decision = s.slice('Approval '.length, -' applied'.length);
+        return bi(s, '审批动作 ' + decision + ' 已执行');
+      }
+      if (s.startsWith('Settings saved. Live=')) {
+        const rest = s.slice('Settings saved. '.length);
+        return bi(s, '设置已保存。' + rest.replace(', restart=', '，restart='));
+      }
+      return bilingualLabel(s);
+    }
+
     function renderStatus(msg, level) {
+      state.lastStatusMessage = String(msg == null ? '' : msg);
+      state.lastStatusLevel = String(level == null ? '' : level);
       const el = document.getElementById('status');
       const cls = (level === 'warn' || level === 'error') ? 'warn' : 'ok';
       const time = new Date().toLocaleTimeString();
-      el.innerHTML = '<span class="' + cls + '">[' + time + '] ' + esc(msg) + '</span>';
+      el.innerHTML = '<span class="' + cls + '">[' + time + '] ' + esc(bilingualRuntimeMessage(msg)) + '</span>';
     }
 
     function showLogin(message) {
       state.authRequired = true;
+      state.loginMessage = String(message || '');
       const gate = document.getElementById('login_gate');
       if (gate) gate.style.display = 'flex';
       const msg = document.getElementById('login_message');
-      if (msg) msg.textContent = message || '';
+      if (msg) msg.textContent = bilingualRuntimeMessage(message || '');
       const input = document.getElementById('login_token');
       if (input) input.focus();
     }
 
     function hideLogin() {
       state.authRequired = false;
+      state.loginMessage = '';
       const gate = document.getElementById('login_gate');
       if (gate) gate.style.display = 'none';
       const msg = document.getElementById('login_message');
@@ -1214,7 +1774,7 @@ const indexHTML = `<!doctype html>
       const root = document.getElementById('cards');
       root.innerHTML = (cards || []).map(function(card) {
         return '<article class="card">' +
-          '<div class="k">' + esc(card.label) + '</div>' +
+          '<div class="k">' + esc(bilingualLabel(card.label)) + '</div>' +
           '<div class="v" id="card_' + esc(card.id) + '">0</div>' +
           '</article>';
       }).join('');
@@ -1248,12 +1808,12 @@ const indexHTML = `<!doctype html>
         const target = document.getElementById(panelForTable(table.id));
         if (!target) continue;
         const head = (table.columns || []).map(function(col) {
-          return '<th>' + esc(col.label) + '</th>';
+          return '<th>' + esc(bilingualLabel(col.label)) + '</th>';
         }).join('');
         const section = document.createElement('section');
         section.className = 'table-section';
         section.innerHTML =
-          '<h3 class="table-title">' + esc(table.title) + '</h3>' +
+          '<h3 class="table-title">' + esc(bilingualLabel(table.title)) + '</h3>' +
           '<div class="table-wrap"><table>' +
           '<thead><tr>' + head + '</tr></thead>' +
           '<tbody id="tbody_' + esc(table.id) + '"></tbody>' +
@@ -1265,16 +1825,16 @@ const indexHTML = `<!doctype html>
     function buildMenu() {
       const root = document.getElementById('menu_nav');
       const items = [
-        {id: 'overview', label: 'Overview'},
-        {id: 'operations', label: 'Operations'},
-        {id: 'cost', label: 'Cost Analytics'},
-        {id: 'approvals', label: 'Pending Approvals'},
-        {id: 'audits', label: 'Audit Timeline'},
-        {id: 'traffic', label: 'Traffic Logs'},
-        {id: 'semantic', label: 'Semantic Alerts'},
-        {id: 'history', label: 'Approval History'},
-        {id: 'policy', label: 'Policy Ops'},
-        {id: 'settings', label: 'Settings'}
+        {id: 'overview', label: bilingualLabel('Overview')},
+        {id: 'operations', label: bilingualLabel('Operations')},
+        {id: 'cost', label: bilingualLabel('Cost Analytics')},
+        {id: 'approvals', label: bilingualLabel('Pending Approvals')},
+        {id: 'audits', label: bilingualLabel('Audit Timeline')},
+        {id: 'traffic', label: bilingualLabel('Traffic Logs')},
+        {id: 'semantic', label: bilingualLabel('Semantic Alerts')},
+        {id: 'history', label: bilingualLabel('Approval History')},
+        {id: 'policy', label: bilingualLabel('Policy Ops')},
+        {id: 'settings', label: bilingualLabel('Settings')}
       ];
       root.innerHTML = items.map(function(item) {
         const cls = item.id === state.activePanel ? 'active' : '';
@@ -1450,7 +2010,7 @@ const indexHTML = `<!doctype html>
 
     function apiKeyLabel(value) {
       const raw = String(value == null ? '' : value).trim();
-      return raw === '' ? 'N/A (not observable)' : raw;
+      return raw === '' ? bilingualLabel('N/A (not observable)') : raw;
     }
 
     function auditRepo(item) {
@@ -1707,7 +2267,7 @@ const indexHTML = `<!doctype html>
         if (!node) return;
         const known = ['ALL'].concat(values || []);
         node.innerHTML = known.map(function(v) {
-          return '<option value="' + esc(v) + '">' + esc(v === 'ALL' ? label : v) + '</option>';
+          return '<option value="' + esc(v) + '">' + esc(bilingualLabel(v === 'ALL' ? label : v)) + '</option>';
         }).join('');
         node.value = known.includes(selected) ? selected : 'ALL';
       };
@@ -1726,7 +2286,7 @@ const indexHTML = `<!doctype html>
         if (!node) return;
         const known = ['ALL'].concat(values || []);
         node.innerHTML = known.map(function(v) {
-          return '<option value="' + esc(v) + '">' + esc(v === 'ALL' ? label : v) + '</option>';
+          return '<option value="' + esc(v) + '">' + esc(bilingualLabel(v === 'ALL' ? label : v)) + '</option>';
         }).join('');
         node.value = known.includes(selected) ? selected : 'ALL';
       };
@@ -1889,9 +2449,9 @@ const indexHTML = `<!doctype html>
         6);
       const section = function(title, rows, formatter) {
         if (!rows.length) {
-          return '<div class="traffic-hot-card"><h4>' + esc(title) + '</h4><div class="hint">No data in current window.</div></div>';
+          return '<div class="traffic-hot-card"><h4>' + esc(bilingualLabel(title)) + '</h4><div class="hint">' + esc(bilingualLabel('No data in current window.')) + '</div></div>';
         }
-        return '<div class="traffic-hot-card"><h4>' + esc(title) + '</h4>' + rows.map(formatter).join('') + '</div>';
+        return '<div class="traffic-hot-card"><h4>' + esc(bilingualLabel(title)) + '</h4>' + rows.map(formatter).join('') + '</div>';
       };
       root.innerHTML = [
         section('Active Sessions', sessions, function(row) {
@@ -1930,13 +2490,13 @@ const indexHTML = `<!doctype html>
       const summary = document.getElementById('traffic_summary');
       if (summary) {
         summary.innerHTML =
-          '<span>matched=' + esc(String(total)) + '</span>' +
-          '<span>showing=' + esc(String(shown.length)) + '</span>' +
-          '<span>source=' + esc(String(items.length)) + '</span>' +
-          '<span>page=' + esc(String(pageData.page)) + '/' + esc(String(pageData.pages)) + '</span>';
+          '<span>' + esc(bilingualLabel('matched')) + '=' + esc(String(total)) + '</span>' +
+          '<span>' + esc(bilingualLabel('showing')) + '=' + esc(String(shown.length)) + '</span>' +
+          '<span>' + esc(bilingualLabel('source')) + '=' + esc(String(items.length)) + '</span>' +
+          '<span>' + esc(bilingualLabel('page')) + '=' + esc(String(pageData.page)) + '/' + esc(String(pageData.pages)) + '</span>';
       }
       const pageState = document.getElementById('traffic_page_state');
-      if (pageState) pageState.innerText = 'Page ' + String(pageData.page) + ' / ' + String(pageData.pages);
+      if (pageState) pageState.innerText = bilingualLabel('Page') + ' ' + String(pageData.page) + ' / ' + String(pageData.pages);
       const prevBtn = document.getElementById('btn_traffic_prev');
       if (prevBtn) prevBtn.disabled = pageData.page <= 1;
       const nextBtn = document.getElementById('btn_traffic_next');
@@ -1944,7 +2504,7 @@ const indexHTML = `<!doctype html>
       const sizeSel = document.getElementById('traffic_page_size');
       if (sizeSel) sizeSel.value = String(state.trafficPageSize);
       if (shown.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="20" style="color:#607186;">No traffic logs matched current filters.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="20" style="color:#607186;">' + esc(bilingualLabel('No traffic logs matched current filters.')) + '</td></tr>';
         return;
       }
       tbody.innerHTML = shown.map(function(item) {
@@ -1990,7 +2550,7 @@ const indexHTML = `<!doctype html>
       const denySet = new Set(['DENY', 'DENIED', 'EXPIRED']);
       const allowSet = new Set(['ALLOW', 'APPROVED']);
       const cls = denySet.has(d) ? 'deny' : (allowSet.has(d) ? 'allow' : 'approve');
-      return '<span class="badge ' + cls + '">' + esc(d || '-') + '</span>';
+      return '<span class="badge ' + cls + '">' + esc(bilingualLabel(d || '-')) + '</span>';
     }
 
     function renderCell(item, col, tableID) {
@@ -2009,8 +2569,8 @@ const indexHTML = `<!doctype html>
         const nonce = String(item.nonce || '');
         if (!requestID || !nonce) return '-';
         return '<div class="action-row">' +
-          '<button class="btn-small allow" data-approval-request="' + encodeURIComponent(requestID) + '" data-approval-nonce="' + encodeURIComponent(nonce) + '" data-approval-decision="ALLOW">ALLOW</button>' +
-          '<button class="btn-small deny" data-approval-request="' + encodeURIComponent(requestID) + '" data-approval-nonce="' + encodeURIComponent(nonce) + '" data-approval-decision="DENY">DENY</button>' +
+          '<button class="btn-small allow" data-approval-request="' + encodeURIComponent(requestID) + '" data-approval-nonce="' + encodeURIComponent(nonce) + '" data-approval-decision="ALLOW">' + esc(bilingualLabel('ALLOW')) + '</button>' +
+          '<button class="btn-small deny" data-approval-request="' + encodeURIComponent(requestID) + '" data-approval-nonce="' + encodeURIComponent(nonce) + '" data-approval-decision="DENY">' + esc(bilingualLabel('DENY')) + '</button>' +
           '</div>';
       }
       if (kind === 'policy_suggestion_actions') {
@@ -2018,15 +2578,15 @@ const indexHTML = `<!doctype html>
         const recordID = Number(item && item.record_id || 0);
         if (!requestID && recordID <= 0) return '-';
         return '<div class="action-row">' +
-          '<button class="btn-small" data-policy-promote-mode="guardrail" data-policy-request="' + encodeURIComponent(requestID) + '" data-policy-record="' + esc(String(recordID)) + '">GUARD</button>' +
-          '<button class="btn-small warn" data-policy-promote-mode="exception" data-policy-request="' + encodeURIComponent(requestID) + '" data-policy-record="' + esc(String(recordID)) + '">RELAX</button>' +
+          '<button class="btn-small" data-policy-promote-mode="guardrail" data-policy-request="' + encodeURIComponent(requestID) + '" data-policy-record="' + esc(String(recordID)) + '">' + esc(bilingualLabel('GUARD')) + '</button>' +
+          '<button class="btn-small warn" data-policy-promote-mode="exception" data-policy-request="' + encodeURIComponent(requestID) + '" data-policy-record="' + esc(String(recordID)) + '">' + esc(bilingualLabel('RELAX')) + '</button>' +
           '</div>';
       }
       if (kind === 'semantic_unblock_actions') {
         const sessionID = String(item.session_id || '');
         if (!sessionID) return '-';
         return '<div class="action-row">' +
-          '<button class="btn-small warn" data-semantic-unblock-session="' + encodeURIComponent(sessionID) + '">UNBLOCK</button>' +
+          '<button class="btn-small warn" data-semantic-unblock-session="' + encodeURIComponent(sessionID) + '">' + esc(bilingualLabel('UNBLOCK')) + '</button>' +
           '</div>';
       }
       if (kind === 'json') return esc(JSON.stringify(value));
@@ -2051,14 +2611,14 @@ const indexHTML = `<!doctype html>
         state.auditPage = pageData.page;
         const total = pageData.total;
         const pageState = document.getElementById('audit_page_state');
-        if (pageState) pageState.innerText = 'Page ' + String(pageData.page) + ' / ' + String(pageData.pages);
+        if (pageState) pageState.innerText = bilingualLabel('Page') + ' ' + String(pageData.page) + ' / ' + String(pageData.pages);
         const summary = document.getElementById('audit_summary');
         if (summary) {
           summary.innerHTML =
-            '<span>matched=' + esc(String(total)) + '</span>' +
-            '<span>showing=' + esc(String(pageData.items.length)) + '</span>' +
-            '<span>source=' + esc(String(sourceCount)) + '</span>' +
-            '<span>page=' + esc(String(pageData.page)) + '/' + esc(String(pageData.pages)) + '</span>';
+            '<span>' + esc(bilingualLabel('matched')) + '=' + esc(String(total)) + '</span>' +
+            '<span>' + esc(bilingualLabel('showing')) + '=' + esc(String(pageData.items.length)) + '</span>' +
+            '<span>' + esc(bilingualLabel('source')) + '=' + esc(String(sourceCount)) + '</span>' +
+            '<span>' + esc(bilingualLabel('page')) + '=' + esc(String(pageData.page)) + '/' + esc(String(pageData.pages)) + '</span>';
         }
         const prevBtn = document.getElementById('btn_audit_prev');
         if (prevBtn) prevBtn.disabled = pageData.page <= 1;
@@ -2090,7 +2650,7 @@ const indexHTML = `<!doctype html>
         if (table.id === 'semantic') msg = 'No semantic alerts yet. Alerts appear after drift threshold is exceeded.';
         if (table.id === 'semantic_blocked') msg = 'No blocked sessions. Blocked semantic sessions can be unblocked here.';
         if (table.id === 'approvals_history') msg = 'No approval history yet.';
-        tbody.innerHTML = '<tr><td colspan="' + String((table.columns || []).length || 1) + '" style="color:#607186;">' + esc(msg) + '</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="' + String((table.columns || []).length || 1) + '" style="color:#607186;">' + esc(bilingualLabel(msg)) + '</td></tr>';
         return;
       }
 
@@ -2112,18 +2672,18 @@ const indexHTML = `<!doctype html>
       if (!el) return;
       const items = Array.isArray(state.auditItems) ? state.auditItems : [];
       if (!Array.isArray(items) || items.length === 0) {
-        el.innerHTML = '<span class="warn">No audit events yet</span>';
+        el.innerHTML = '<span class="warn">' + esc(bilingualLabel('No audit events yet')) + '</span>';
         return;
       }
       const latest = items[items.length - 1];
       const ts = new Date(latest.timestamp || 0);
       if (Number.isNaN(ts.getTime())) {
-        el.innerHTML = '<span class="warn">Audit timestamp unavailable</span>';
+        el.innerHTML = '<span class="warn">' + esc(bilingualLabel('Audit timestamp unavailable')) + '</span>';
         return;
       }
       const ageSec = Math.max(0, Math.floor((Date.now() - ts.getTime()) / 1000));
       const cls = ageSec > 300 ? 'warn' : 'ok';
-      el.innerHTML = '<span class="' + cls + '">Latest audit: ' + esc(ts.toLocaleString()) + ' (' + ageSec + 's ago)</span>';
+      el.innerHTML = '<span class="' + cls + '">' + esc(bi('Latest audit', '最新审计')) + ': ' + esc(ts.toLocaleString()) + ' (' + ageSec + ' ' + esc(bi('s ago', '秒前')) + ')</span>';
     }
 
     function renderRuntimeSnapshot() {
@@ -2143,8 +2703,8 @@ const indexHTML = `<!doctype html>
         ['Cost Guard', values['cost.enabled']],
         ['Semantic', values['semantic.enabled']]
       ];
-      box.innerHTML = '<h4>Runtime Snapshot</h4>' + rows.map(function(row) {
-        return '<div class="runtime-row"><span class="k">' + esc(row[0]) + '</span><span class="v">' + esc(String(row[1])) + '</span></div>';
+      box.innerHTML = '<h4>' + esc(bilingualLabel('Runtime Snapshot')) + '</h4>' + rows.map(function(row) {
+        return '<div class="runtime-row"><span class="k">' + esc(bilingualLabel(row[0])) + '</span><span class="v">' + esc(String(row[1])) + '</span></div>';
       }).join('');
     }
 
@@ -2164,11 +2724,11 @@ const indexHTML = `<!doctype html>
     function processHandoffLabel(v) {
       const raw = String(v || '').trim();
       switch (raw) {
-        case 'active': return 'active';
-        case 'starting_replacement': return 'starting replacement';
-        case 'draining_old': return 'draining old worker';
-        case 'replacement_active': return 'replacement active';
-        case 'restart_failed': return 'restart failed';
+        case 'active': return bi('active', '运行中');
+        case 'starting_replacement': return bi('starting replacement', '启动替换实例');
+        case 'draining_old': return bi('draining old worker', '旧实例排空中');
+        case 'replacement_active': return bi('replacement active', '替换实例已接管');
+        case 'restart_failed': return bi('restart failed', '重启失败');
         default: return raw || '-';
       }
     }
@@ -2177,7 +2737,7 @@ const indexHTML = `<!doctype html>
       const root = document.getElementById(targetID);
       if (!root) return;
       const body = (rows || []).map(function(row) {
-        return '<div class="ops-row"><span class="k">' + esc(row[0]) + '</span><span class="v">' + esc(String(row[1])) + '</span></div>';
+        return '<div class="ops-row"><span class="k">' + esc(bilingualLabel(row[0])) + '</span><span class="v">' + esc(String(row[1])) + '</span></div>';
       }).join('');
       root.innerHTML = body + (trailingHTML || '');
     }
@@ -2195,7 +2755,7 @@ const indexHTML = `<!doctype html>
     function toggleButton(key, value, label) {
       const next = value ? 'false' : 'true';
       const action = value ? 'Disable' : 'Enable';
-      return '<button class="btn-small" data-toggle-setting-key="' + esc(key) + '" data-toggle-next="' + esc(next) + '" data-toggle-label="' + esc(label) + '">' + esc(action) + '</button>';
+      return '<button class="btn-small" data-toggle-setting-key="' + esc(key) + '" data-toggle-next="' + esc(next) + '" data-toggle-label="' + esc(label) + '">' + esc(bilingualLabel(action)) + '</button>';
     }
 
     function renderChannelOperations() {
@@ -2218,12 +2778,12 @@ const indexHTML = `<!doctype html>
       const hostSystem = getPath(state.overview, 'system.host_guard') || {};
       const tail =
         '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;display:grid;gap:6px;">' +
-          '<div class="ops-row"><span class="k">L-IPC Control</span><span class="v">' + toggleButton('channels.l_ipc.enabled', lipcEnabled, 'L-IPC') + '</span></div>' +
-          '<div class="ops-row"><span class="k">L-HTTP Control</span><span class="v">' + toggleButton('channels.l_http.enabled', lhttpEnabled, 'L-HTTP') + '</span></div>' +
-          '<div class="ops-row"><span class="k">C-HTTPS Control</span><span class="v">' + toggleButton('channels.c_https.enabled', chttpsEnabled, 'C-HTTPS') + '</span></div>' +
-          '<div class="ops-row"><span class="k">MITM Control</span><span class="v">' + toggleButton('channels.c_https.mitm_enabled', mitmEnabled, 'MITM') + '</span></div>' +
-          '<div class="ops-row"><span class="k">Host Guard Control</span><span class="v">' + toggleButton('host_guard.enabled', hostGuardEnabled, 'Host Guard') + '</span></div>' +
-          '<div style="color:var(--muted);font-size:11px;">channel toggles are applied live when runtime whitelist allows it</div>' +
+          '<div class="ops-row"><span class="k">' + esc(bilingualLabel('L-IPC Control')) + '</span><span class="v">' + toggleButton('channels.l_ipc.enabled', lipcEnabled, 'L-IPC') + '</span></div>' +
+          '<div class="ops-row"><span class="k">' + esc(bilingualLabel('L-HTTP Control')) + '</span><span class="v">' + toggleButton('channels.l_http.enabled', lhttpEnabled, 'L-HTTP') + '</span></div>' +
+          '<div class="ops-row"><span class="k">' + esc(bilingualLabel('C-HTTPS Control')) + '</span><span class="v">' + toggleButton('channels.c_https.enabled', chttpsEnabled, 'C-HTTPS') + '</span></div>' +
+          '<div class="ops-row"><span class="k">' + esc(bilingualLabel('MITM Control')) + '</span><span class="v">' + toggleButton('channels.c_https.mitm_enabled', mitmEnabled, 'MITM') + '</span></div>' +
+          '<div class="ops-row"><span class="k">' + esc(bilingualLabel('Host Guard Control')) + '</span><span class="v">' + toggleButton('host_guard.enabled', hostGuardEnabled, 'Host Guard') + '</span></div>' +
+          '<div style="color:var(--muted);font-size:11px;">' + esc(bilingualLabel('channel toggles are applied live when runtime whitelist allows it')) + '</div>' +
         '</div>';
       renderOpsRows('ops_channels', [
         ['L-IPC enabled', lipcEnabled],
@@ -2277,11 +2837,11 @@ const indexHTML = `<!doctype html>
         const applied = Array.isArray(result && result.applied_runtime_fields) ? result.applied_runtime_fields : [];
         const restart = Array.isArray(result && result.restart_required_fields) ? result.restart_required_fields : [];
         if (applied.includes(key)) {
-          renderStatus(label + ' set to ' + String(nextValue) + ' (live applied).');
+          renderStatus(bi(label + ' set to ' + String(nextValue) + ' (live applied).', label + ' 已设置为 ' + String(nextValue) + '（已热更新）'));
         } else if (restart.includes(key)) {
-          renderStatus(label + ' set to ' + String(nextValue) + ' (restart required).', 'warn');
+          renderStatus(bi(label + ' set to ' + String(nextValue) + ' (restart required).', label + ' 已设置为 ' + String(nextValue) + '（需要重启）'), 'warn');
         } else {
-          renderStatus(label + ' set to ' + String(nextValue) + '.');
+          renderStatus(bi(label + ' set to ' + String(nextValue) + '.', label + ' 已设置为 ' + String(nextValue) + '。'));
         }
       } catch (err) {
         renderStatus('Toggle failed for ' + label + ': ' + (err && err.message ? err.message : err), 'warn');
@@ -2313,14 +2873,14 @@ const indexHTML = `<!doctype html>
               const output = Number(item && item.output_tokens || 0);
               const total = Number(item && item.total_usd || 0);
               const model = String(item && item.model || '-');
-              const stateLabel = blocked ? ' BLOCKED' : '';
+              const stateLabel = blocked ? ' ' + bilingualLabel('BLOCKED') : '';
               const left = sid + ' [' + proto + ']' + stateLabel;
               const right = '$' + total.toFixed(4) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output) + ' model:' + model + ' provider:' + provider + ' key:' + apiKey + ' repo:' + repo;
               return '<div class="ops-row"><span class="k">' + esc(left) + '</span><span class="v">' + esc(right) + '</span></div>';
             }).join('') +
-            (costSessions.length > 30 ? '<div style="color:var(--muted);">... showing top 30 sessions by cost</div>' : '') +
+            (costSessions.length > 30 ? '<div style="color:var(--muted);">' + esc(bilingualLabel('... showing top 30 sessions by cost')) + '</div>' : '') +
           '</div>'
-        : '<div style="margin-top:6px;color:var(--muted);">no session cost records yet</div>';
+        : '<div style="margin-top:6px;color:var(--muted);">' + esc(bilingualLabel('No session cost records yet')) + '</div>';
       renderOpsRows('ops_cost_sessions', [
         ['enabled', cost.enabled],
         ['budget_usd', formatValue(cost.budget_usd || 0, 'number:4')],
@@ -2350,9 +2910,9 @@ const indexHTML = `<!doctype html>
               const right = '$' + total.toFixed(4) + ' sessions:' + Math.trunc(sessions) + ' blocked:' + Math.trunc(blockedSessions) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output);
               return '<div class="ops-row"><span class="k">' + esc(left) + '</span><span class="v">' + esc(right) + '</span></div>';
             }).join('') +
-            (costRepos.length > 20 ? '<div style="color:var(--muted);">... showing top 20 repos by cost</div>' : '') +
+            (costRepos.length > 20 ? '<div style="color:var(--muted);">' + esc(bilingualLabel('... showing top 20 repos by cost')) + '</div>' : '') +
           '</div>'
-        : '<div style="margin-top:6px;color:var(--muted);">no repo cost records yet</div>';
+        : '<div style="margin-top:6px;color:var(--muted);">' + esc(bilingualLabel('No repo cost records yet')) + '</div>';
       renderOpsRows('ops_cost_repos', [
         ['active_repos', cost.active_repos || 0]
       ], repoTail);
@@ -2375,14 +2935,14 @@ const indexHTML = `<!doctype html>
               const output = Number(item && item.output_tokens || 0);
               const total = Number(item && item.total_usd || 0);
               const sessions = Number(item && item.sessions || 0);
-              const stateLabel = blocked ? ' BLOCKED' : '';
+              const stateLabel = blocked ? ' ' + bilingualLabel('BLOCKED') : '';
               const left = provider + ' :: ' + key + stateLabel;
               const right = '$' + total.toFixed(4) + ' sessions:' + Math.trunc(sessions) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output);
               return '<div class="ops-row"><span class="k">' + esc(left) + '</span><span class="v">' + esc(right) + '</span></div>';
             }).join('') +
-            (costKeys.length > 30 ? '<div style="color:var(--muted);">... showing top 30 api keys by cost</div>' : '') +
+            (costKeys.length > 30 ? '<div style="color:var(--muted);">' + esc(bilingualLabel('... showing top 30 api keys by cost')) + '</div>' : '') +
           '</div>'
-        : '<div style="margin-top:6px;color:var(--muted);">no api key cost records yet</div>';
+        : '<div style="margin-top:6px;color:var(--muted);">' + esc(bilingualLabel('No api key cost records yet')) + '</div>';
       renderOpsRows('ops_cost_keys', [
         ['active_api_keys', cost.active_api_keys || 0],
         ['blocked_api_keys', cost.blocked_api_keys || 0]
@@ -2497,8 +3057,8 @@ const indexHTML = `<!doctype html>
       const versions = Array.isArray(clusterOps.recent_config_versions) ? clusterOps.recent_config_versions : [];
       const approvals = Array.isArray(clusterOps.recent_approval_history) ? clusterOps.recent_approval_history : [];
       const clusterTail =
-        (versions.length ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;"><div style="margin-bottom:4px;color:var(--muted);">Recent config versions</div>' + versions.slice(0, 6).map(function(item) { return '<div class="ops-row"><span class="k">' + esc(String(item.version || '-')) + '</span><span class="v">' + esc(fmtTime(item.applied_at) + ' @ ' + String(item.node_id || '-')) + '</span></div>'; }).join('') + '</div>' : '') +
-        (approvals.length ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;"><div style="margin-bottom:4px;color:var(--muted);">Recent approvals</div>' + approvals.slice(0, 6).map(function(item) { return '<div class="ops-row"><span class="k">' + esc(String(item.request_id || '-')) + '</span><span class="v">' + esc(String(item.status || '-') + ' · ' + fmtTime(item.updated_at || item.created_at)) + '</span></div>'; }).join('') + '</div>' : '');
+        (versions.length ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;"><div style="margin-bottom:4px;color:var(--muted);">' + esc(bilingualLabel('Recent config versions')) + '</div>' + versions.slice(0, 6).map(function(item) { return '<div class="ops-row"><span class="k">' + esc(String(item.version || '-')) + '</span><span class="v">' + esc(fmtTime(item.applied_at) + ' @ ' + String(item.node_id || '-')) + '</span></div>'; }).join('') + '</div>' : '') +
+        (approvals.length ? '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;"><div style="margin-bottom:4px;color:var(--muted);">' + esc(bilingualLabel('Recent approvals')) + '</div>' + approvals.slice(0, 6).map(function(item) { return '<div class="ops-row"><span class="k">' + esc(String(item.request_id || '-')) + '</span><span class="v">' + esc(String(item.status || '-') + ' · ' + fmtTime(item.updated_at || item.created_at)) + '</span></div>'; }).join('') + '</div>' : '');
       renderOpsRows('ops_cluster_coordination', [
         ['cluster_id', clusterOps.cluster_id || '-'],
         ['node_count', clusterOps.node_count || 0],
@@ -2536,7 +3096,7 @@ const indexHTML = `<!doctype html>
       }), 'deployment_mode');
       const known = ['ALL'].concat(values || []);
       node.innerHTML = known.map(function(v) {
-        return '<option value="' + esc(v) + '">' + esc(v === 'ALL' ? 'Deployment: ALL' : v) + '</option>';
+        return '<option value="' + esc(v) + '">' + esc(bilingualLabel(v === 'ALL' ? 'Deployment: ALL' : v)) + '</option>';
       }).join('');
       node.value = known.includes(state.costDeploymentMode) ? state.costDeploymentMode : 'ALL';
     }
@@ -2553,8 +3113,8 @@ const indexHTML = `<!doctype html>
 
     function policyKindBadge(kind) {
       const raw = String(kind || '').trim().toLowerCase();
-      if (raw === 'exception') return '<span class="badge approve">exception</span>';
-      return '<span class="badge hot">' + esc(raw || 'guardrail') + '</span>';
+      if (raw === 'exception') return '<span class="badge approve">' + esc(bilingualLabel('exception')) + '</span>';
+      return '<span class="badge hot">' + esc(bilingualLabel(raw || 'guardrail')) + '</span>';
     }
 
     function policyStatusBadge(status) {
@@ -2563,7 +3123,7 @@ const indexHTML = `<!doctype html>
       if (raw === 'validated') cls = 'hot';
       if (raw === 'tested' || raw === 'applied') cls = 'allow';
       if (raw === 'dismissed') cls = 'deny';
-      return '<span class="badge ' + cls + '">' + esc(raw || '-') + '</span>';
+      return '<span class="badge ' + cls + '">' + esc(bilingualLabel(raw || '-')) + '</span>';
     }
 
     function ensureSelectedPolicySuggestion() {
@@ -2590,7 +3150,7 @@ const indexHTML = `<!doctype html>
       if (!tbody) return;
       const rows = Array.isArray(items) ? items : [];
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="7" style="color:#607186;">No ' + esc(emptyLabel) + ' versions yet.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" style="color:#607186;">' + esc(bi('No ' + String(emptyLabel) + ' versions yet.', '暂无' + String(bilingualLabel(emptyLabel)).split(' / ').pop() + '版本记录。')) + '</td></tr>';
         return;
       }
       tbody.innerHTML = rows.map(function(item) {
@@ -2610,7 +3170,7 @@ const indexHTML = `<!doctype html>
       const items = Array.isArray(state.policySuggestions) ? state.policySuggestions : [];
       const summary = document.getElementById('policy_summary');
       if (summary) {
-        summary.innerHTML = 'matched=' + esc(String(items.length)) + ' suggestions, config_versions=' + esc(String((state.configVersions || []).length)) + ', policy_versions=' + esc(String((state.policyVersions || []).length));
+        summary.innerHTML = esc(bilingualLabel('matched')) + '=' + esc(String(items.length)) + ' ' + esc(bilingualLabel('Suggestions')) + ', ' + esc(bilingualLabel('Config Versions')) + '=' + esc(String((state.configVersions || []).length)) + ', ' + esc(bilingualLabel('Policy Versions')) + '=' + esc(String((state.policyVersions || []).length));
       }
       const statusSel = document.getElementById('policy_status');
       if (statusSel) statusSel.value = String(state.policySuggestionStatus || 'ALL');
@@ -2618,7 +3178,7 @@ const indexHTML = `<!doctype html>
       const list = document.getElementById('policy_suggestion_list');
       if (list) {
         if (!items.length) {
-          list.innerHTML = '<div class="policy-empty">No policy suggestions yet. Use GUARD or RELAX from Audit Timeline or Traffic Logs to create one.</div>';
+          list.innerHTML = '<div class="policy-empty">' + esc(bilingualLabel('No policy suggestions yet. Use GUARD or RELAX from Audit Timeline or Traffic Logs to create one.')) + '</div>';
         } else {
           list.innerHTML = items.map(function(item) {
             const id = Number(item && item.id || 0);
@@ -2638,39 +3198,39 @@ const indexHTML = `<!doctype html>
       const editor = document.getElementById('policy_editor');
       if (editor) {
         if (!item) {
-          editor.innerHTML = '<div class="policy-empty">Select a suggestion to edit and validate it.</div>';
+          editor.innerHTML = '<div class="policy-empty">' + esc(bilingualLabel('Select a suggestion to edit and validate it.')) + '</div>';
         } else {
           editor.innerHTML =
             '<div class="policy-summary-row">' +
               policyStatusBadge(item.status) +
               policyKindBadge(item.kind) +
-              (item.validation_ok ? '<span class="badge allow">validate ok</span>' : '<span class="badge approve">validate pending</span>') +
-              (item.test_ok ? '<span class="badge allow">tests ok</span>' : '<span class="badge approve">tests pending</span>') +
+              (item.validation_ok ? '<span class="badge allow">' + esc(bilingualLabel('validate ok')) + '</span>' : '<span class="badge approve">' + esc(bilingualLabel('validate pending')) + '</span>') +
+              (item.test_ok ? '<span class="badge allow">' + esc(bilingualLabel('tests ok')) + '</span>' : '<span class="badge approve">' + esc(bilingualLabel('tests pending')) + '</span>') +
               (Number(item.applied_version_id || 0) > 0 ? '<span class="badge hot">version ' + esc(String(Number(item.applied_version_id || 0))) + '</span>' : '') +
             '</div>' +
             '<div class="policy-meta-grid">' +
-              '<div class="policy-kv"><div class="k">Evidence</div><div class="v">' + esc(String(item.evidence_type || '-') + ' / ' + String(item.evidence_ref || '-')) + '</div></div>' +
-              '<div class="policy-kv"><div class="k">Request</div><div class="v">' + esc(String(item.request_id || '-')) + '</div></div>' +
+              '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Evidence')) + '</div><div class="v">' + esc(String(item.evidence_type || '-') + ' / ' + String(item.evidence_ref || '-')) + '</div></div>' +
+              '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Request')) + '</div><div class="v">' + esc(String(item.request_id || '-')) + '</div></div>' +
               '<div class="policy-kv"><div class="k">Channel</div><div class="v">' + esc(String(item.channel || '-')) + '</div></div>' +
               '<div class="policy-kv"><div class="k">Tool</div><div class="v">' + esc(String(item.tool_name || '-')) + '</div></div>' +
-              '<div class="policy-kv"><div class="k">Repo</div><div class="v">' + esc(auditRepo(item) || '-') + '</div></div>' +
+              '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Repo')) + '</div><div class="v">' + esc(auditRepo(item) || '-') + '</div></div>' +
               '<div class="policy-kv"><div class="k">Reason</div><div class="v">' + esc(String(item.reason || '-')) + '</div></div>' +
             '</div>' +
-            '<div class="policy-field"><label for="policy_title">Title</label><input id="policy_title" class="policy-input" value="' + esc(String(item.title || '')) + '" /></div>' +
-            '<div class="policy-field"><label for="policy_summary_text">Summary</label><textarea id="policy_summary_text" class="policy-textarea">' + esc(String(item.summary || '')) + '</textarea></div>' +
-            '<div class="policy-field"><label for="policy_insert_before">Insert Before Rule</label><input id="policy_insert_before" class="policy-input" value="' + esc(String(item.insert_before_rule_id || '')) + '" placeholder="SEC-004" /></div>' +
-            '<div class="policy-field"><label for="policy_review_note">Review Note</label><textarea id="policy_review_note" class="policy-textarea">' + esc(String(item.review_note || '')) + '</textarea></div>' +
-            '<div class="policy-field"><label for="policy_dismiss_reason">Dismiss Reason</label><input id="policy_dismiss_reason" class="policy-input" value="' + esc(String(item.dismissed_reason || '')) + '" placeholder="required for dismiss" /></div>' +
-            '<div class="policy-field"><label for="policy_draft_rule">Draft Rule YAML</label><textarea id="policy_draft_rule" class="policy-textarea code">' + esc(String(item.draft_rule_yaml || '')) + '</textarea></div>' +
+            '<div class="policy-field"><label for="policy_title">' + esc(bilingualLabel('Title')) + '</label><input id="policy_title" class="policy-input" value="' + esc(String(item.title || '')) + '" /></div>' +
+            '<div class="policy-field"><label for="policy_summary_text">' + esc(bilingualLabel('Summary')) + '</label><textarea id="policy_summary_text" class="policy-textarea">' + esc(String(item.summary || '')) + '</textarea></div>' +
+            '<div class="policy-field"><label for="policy_insert_before">' + esc(bilingualLabel('Insert Before Rule')) + '</label><input id="policy_insert_before" class="policy-input" value="' + esc(String(item.insert_before_rule_id || '')) + '" placeholder="SEC-004" /></div>' +
+            '<div class="policy-field"><label for="policy_review_note">' + esc(bilingualLabel('Review Note')) + '</label><textarea id="policy_review_note" class="policy-textarea">' + esc(String(item.review_note || '')) + '</textarea></div>' +
+            '<div class="policy-field"><label for="policy_dismiss_reason">' + esc(bilingualLabel('Dismiss Reason')) + '</label><input id="policy_dismiss_reason" class="policy-input" value="' + esc(String(item.dismissed_reason || '')) + '" placeholder="' + esc(bilingualLabel('required for dismiss')) + '" /></div>' +
+            '<div class="policy-field"><label for="policy_draft_rule">' + esc(bilingualLabel('Draft Rule YAML')) + '</label><textarea id="policy_draft_rule" class="policy-textarea code">' + esc(String(item.draft_rule_yaml || '')) + '</textarea></div>' +
             '<div class="action-row">' +
-              '<button class="btn-small" data-policy-action="save">SAVE</button>' +
-              '<button class="btn-small warn" data-policy-action="validate">VALIDATE</button>' +
-              '<button class="btn-small warn" data-policy-action="test">RUN TESTS</button>' +
-              '<button class="btn-small allow" data-policy-action="apply">APPLY</button>' +
-              '<button class="btn-small deny" data-policy-action="dismiss">DISMISS</button>' +
+              '<button class="btn-small" data-policy-action="save">' + esc(bilingualLabel('SAVE')) + '</button>' +
+              '<button class="btn-small warn" data-policy-action="validate">' + esc(bilingualLabel('VALIDATE')) + '</button>' +
+              '<button class="btn-small warn" data-policy-action="test">' + esc(bilingualLabel('RUN TESTS')) + '</button>' +
+              '<button class="btn-small allow" data-policy-action="apply">' + esc(bilingualLabel('APPLY')) + '</button>' +
+              '<button class="btn-small deny" data-policy-action="dismiss">' + esc(bilingualLabel('DISMISS')) + '</button>' +
             '</div>' +
-            '<div class="policy-field"><label>Validation Report</label><div class="policy-report">' + esc(String(item.validation_report || 'No validation report yet.')) + '</div></div>' +
-            '<div class="policy-field"><label>Test Report</label><div class="policy-report">' + esc(String(item.test_report || 'No test report yet.')) + '</div></div>';
+            '<div class="policy-field"><label>' + esc(bilingualLabel('Validation Report')) + '</label><div class="policy-report">' + esc(bilingualLabel(String(item.validation_report || 'No validation report yet.'))) + '</div></div>' +
+            '<div class="policy-field"><label>' + esc(bilingualLabel('Test Report')) + '</label><div class="policy-report">' + esc(bilingualLabel(String(item.test_report || 'No test report yet.'))) + '</div></div>';
         }
       }
 
@@ -2680,7 +3240,7 @@ const indexHTML = `<!doctype html>
 
     function collectPolicySuggestionEdits() {
       const item = currentPolicySuggestion();
-      if (!item) throw new Error('No policy suggestion selected');
+      if (!item) throw new Error(bilingualLabel('No policy suggestion selected'));
       return {
         id: Number(item.id || 0),
         title: String((document.getElementById('policy_title') || {}).value || '').trim(),
@@ -2998,19 +3558,19 @@ const indexHTML = `<!doctype html>
       const summary = document.getElementById('cost_summary');
       if (summary) {
         summary.innerHTML =
-          '<span>api_keys=' + esc(String(filteredKeys.length)) + '</span>' +
-          '<span>repos=' + esc(String(filteredRepos.length)) + '</span>' +
-          '<span>models=' + esc(String(filteredModels.length)) + '</span>' +
-          '<span>source_sessions=' + esc(String(filteredSessions.length)) + '</span>' +
-          '<span>window=' + esc(String(state.costWindow || '24h')) + '</span>' +
-          '<span>budget_usd=' + esc(formatValue(cost.budget_usd || 0, 'number:4')) + '</span>' +
-          '<span>total_usd=' + esc(formatValue(filteredTotalUSD || 0, 'number:4')) + '</span>';
+          '<span>' + esc(bilingualLabel('api_keys')) + '=' + esc(String(filteredKeys.length)) + '</span>' +
+          '<span>' + esc(bilingualLabel('repos')) + '=' + esc(String(filteredRepos.length)) + '</span>' +
+          '<span>' + esc(bilingualLabel('models')) + '=' + esc(String(filteredModels.length)) + '</span>' +
+          '<span>' + esc(bilingualLabel('source_sessions')) + '=' + esc(String(filteredSessions.length)) + '</span>' +
+          '<span>' + esc(bilingualLabel('window')) + '=' + esc(String(state.costWindow || '24h')) + '</span>' +
+          '<span>' + esc(bilingualLabel('budget_usd')) + '=' + esc(formatValue(cost.budget_usd || 0, 'number:4')) + '</span>' +
+          '<span>' + esc(bilingualLabel('total_usd')) + '=' + esc(formatValue(filteredTotalUSD || 0, 'number:4')) + '</span>';
       }
 
       const keyBody = document.getElementById('cost_key_tbody');
       if (keyBody) {
         if (filteredKeys.length === 0) {
-          keyBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">No API key cost records matched current filters. Only traffic that actually traversed indie is counted here.</td></tr>';
+          keyBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">' + esc(bi('No API key cost records matched current filters. Only traffic that actually traversed indie is counted here.', '当前筛选条件下没有命中的 API Key 成本记录。这里只统计真正经过 indie 的流量。')) + '</td></tr>';
         } else {
           keyBody.innerHTML = filteredKeys.map(function(item) {
             return '<tr>' +
@@ -3033,7 +3593,7 @@ const indexHTML = `<!doctype html>
       const repoBody = document.getElementById('cost_repo_tbody');
       if (repoBody) {
         if (filteredRepos.length === 0) {
-          repoBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">No repo cost records matched current filters. If your current repo is not shown, its traffic likely is not traversing indie yet.</td></tr>';
+          repoBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">' + esc(bi('No repo cost records matched current filters. If your current repo is not shown, its traffic likely is not traversing indie yet.', '当前筛选条件下没有命中的仓库成本记录。如果没有看到当前仓库，说明它的流量大概率还没有经过 indie。')) + '</td></tr>';
         } else {
           repoBody.innerHTML = filteredRepos.map(function(item) {
             return '<tr>' +
@@ -3056,7 +3616,7 @@ const indexHTML = `<!doctype html>
       const modelBody = document.getElementById('cost_model_tbody');
       if (modelBody) {
         if (filteredModels.length === 0) {
-          modelBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">No model cost records matched current filters.</td></tr>';
+          modelBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">' + esc(bi('No model cost records matched current filters.', '当前筛选条件下没有命中的模型成本记录。')) + '</td></tr>';
         } else {
           modelBody.innerHTML = filteredModels.map(function(item) {
             return '<tr>' +
@@ -3099,7 +3659,7 @@ const indexHTML = `<!doctype html>
       if (type === 'bool') {
         return '<label class="settings-bool">' +
           '<input type="checkbox" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" ' + (value ? 'checked' : '') + ' />' +
-          '<span>Enabled</span>' +
+          '<span>' + esc(bilingualLabel('Enabled')) + '</span>' +
           '</label>';
       }
       if (type === 'select') {
@@ -3107,12 +3667,12 @@ const indexHTML = `<!doctype html>
         return '<select class="settings-select" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '">' +
           options.map(function(opt) {
             const selected = String(opt) === String(value) ? 'selected' : '';
-            return '<option value="' + esc(opt) + '" ' + selected + '>' + esc(opt) + '</option>';
+            return '<option value="' + esc(opt) + '" ' + selected + '>' + esc(bilingualLabel(opt)) + '</option>';
           }).join('') +
           '</select>';
       }
       if (type === 'string_list') {
-        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="one item per line">' + esc(normalizeList(value).join('\n')) + '</textarea>';
+        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(bilingualLabel('one item per line')) + '">' + esc(normalizeList(value).join('\n')) + '</textarea>';
       }
       const inputType = (type === 'password') ? 'password' : ((type === 'int' || type === 'int64' || type === 'float') ? 'number' : 'text');
       const step = type === 'float' ? 'any' : '1';
@@ -3125,7 +3685,7 @@ const indexHTML = `<!doctype html>
       const fields = Array.isArray(state.settings.fields) ? state.settings.fields : [];
       const values = state.settings.values || {};
       if (fields.length === 0) {
-        root.innerHTML = '<div class="settings-result">Settings schema unavailable.</div>';
+        root.innerHTML = '<div class="settings-result">' + esc(bilingualLabel('Settings schema unavailable.')) + '</div>';
         return;
       }
 
@@ -3138,16 +3698,16 @@ const indexHTML = `<!doctype html>
 
       const parts = [];
       for (const group of Object.keys(groups)) {
-        parts.push('<section class="settings-group"><h3>' + esc(group) + '</h3>');
+        parts.push('<section class="settings-group"><h3>' + esc(bilingualLabel(group)) + '</h3>');
         for (const field of groups[group]) {
           const reloadBadge = String(field.reload || '').toLowerCase() === 'hot'
-            ? '<span class="badge hot">live</span>'
-            : '<span class="badge restart">restart</span>';
+            ? '<span class="badge hot">' + esc(bilingualLabel('live')) + '</span>'
+            : '<span class="badge restart">' + esc(bilingualLabel('restart')) + '</span>';
           const val = valueForField(field, values);
           parts.push(
             '<div class="settings-field">' +
               '<div class="settings-meta">' +
-                '<div class="settings-label">' + esc(field.label || field.key) + '</div>' +
+                '<div class="settings-label">' + esc(bilingualLabel(field.label || field.key)) + '</div>' +
                 reloadBadge +
               '</div>' +
               '<p class="settings-help">' + esc(field.help || '') + '</p>' +
@@ -3178,7 +3738,7 @@ const indexHTML = `<!doctype html>
     function updateSettingsDirtyUI() {
       const dirty = state.settingsDirty;
       const dot = document.getElementById('settings_dirty');
-      if (dot) dot.innerHTML = dirty ? '<span class="warn">Unsaved changes</span>' : '<span class="ok">All changes saved</span>';
+      if (dot) dot.innerHTML = dirty ? '<span class="warn">' + esc(bilingualLabel('Unsaved changes')) + '</span>' : '<span class="ok">' + esc(bilingualLabel('All changes saved')) + '</span>';
       const saveBtn = document.getElementById('btn_save_settings');
       if (saveBtn) saveBtn.disabled = (!dirty || state.settingsSaving);
       const discardBtn = document.getElementById('btn_discard_settings');
@@ -3190,15 +3750,15 @@ const indexHTML = `<!doctype html>
       if (type === 'bool') return !!node.checked;
       const raw = String(node.value == null ? '' : node.value);
       if (type === 'int' || type === 'int64') {
-        if (raw.trim() === '') throw new Error(field.label + ' is required');
+        if (raw.trim() === '') throw new Error(bi(field.label + ' is required', field.label + ' 为必填项'));
         const n = Number.parseInt(raw, 10);
-        if (!Number.isFinite(n)) throw new Error(field.label + ' must be an integer');
+        if (!Number.isFinite(n)) throw new Error(bi(field.label + ' must be an integer', field.label + ' 必须为整数'));
         return n;
       }
       if (type === 'float') {
         if (raw.trim() === '') throw new Error(field.label + ' is required');
         const n = Number.parseFloat(raw);
-        if (!Number.isFinite(n)) throw new Error(field.label + ' must be a number');
+        if (!Number.isFinite(n)) throw new Error(bi(field.label + ' must be a number', field.label + ' 必须为数字'));
         return n;
       }
       if (type === 'string_list') {
@@ -3242,8 +3802,8 @@ const indexHTML = `<!doctype html>
       const unchanged = Array.isArray(payload.unchanged_fields) ? payload.unchanged_fields : [];
       const ignored = Array.isArray(payload.ignored_fields) ? payload.ignored_fields : [];
       el.innerHTML =
-        '<div><span class="ok">Applied live:</span> ' + esc(String(applied.length)) + '</div>' +
-        '<div><span class="warn">Need restart:</span> ' + esc(String(restart.length)) + '</div>' +
+        '<div><span class="ok">' + esc(bilingualLabel('Applied live:')) + '</span> ' + esc(String(applied.length)) + '</div>' +
+        '<div><span class="warn">' + esc(bilingualLabel('Need restart:')) + '</span> ' + esc(String(restart.length)) + '</div>' +
         (applied.length ? '<div>live => ' + esc(applied.join(', ')) + '</div>' : '') +
         (restart.length ? '<div>restart => ' + esc(restart.join(', ')) + '</div>' : '') +
         (unchanged.length ? '<div>unchanged => ' + esc(unchanged.join(', ')) + '</div>' : '') +
@@ -3369,8 +3929,51 @@ const indexHTML = `<!doctype html>
     function togglePause() {
       state.paused = !state.paused;
       const btn = document.getElementById('btn_pause');
-      if (btn) btn.innerText = state.paused ? 'Resume' : 'Pause';
+      if (btn) btn.innerText = bilingualLabel(state.paused ? 'Resume' : 'Pause');
       renderStatus(state.paused ? 'Auto refresh paused' : 'Auto refresh resumed');
+    }
+
+    function rerenderLocalizedUI() {
+      const refreshMs = Number(state.autoRefreshMs || 2000);
+      if (state.schema) {
+        applySchema(state.schema);
+        state.autoRefreshMs = refreshMs;
+        const refreshSelect = document.getElementById('refresh_select');
+        if (refreshSelect) refreshSelect.value = String(refreshMs);
+        if (!state.settingsDirty) {
+          renderSettingsForm();
+          renderRuntimeSnapshot();
+        }
+        updateCards();
+        renderTables();
+        renderTrafficLogs();
+        renderOperations();
+        renderCostAnalytics();
+        renderPolicyOps();
+        renderFreshness();
+      } else {
+        applyBilingualChrome();
+      }
+      if (state.lastStatusMessage) renderStatus(state.lastStatusMessage, state.lastStatusLevel);
+      if (state.authRequired) {
+        const msg = document.getElementById('login_message');
+        if (msg) msg.textContent = bilingualRuntimeMessage(state.loginMessage || '');
+      }
+      if (state.trafficDetailRequestID) {
+        const current = (Array.isArray(state.trafficItems) ? state.trafficItems : []).find(function(item) {
+          return String(item && item.request_id || '') === state.trafficDetailRequestID;
+        });
+        if (current) openTrafficDetails(current);
+      }
+    }
+
+    function setLanguageMode(mode, opts) {
+      state.languageMode = normalizeLanguageMode(mode) || 'auto';
+      updateResolvedLanguage();
+      if (!(opts && opts.skipPersist)) {
+        try { window.localStorage.setItem(LANGUAGE_STORAGE_KEY, state.languageMode); } catch (_) {}
+      }
+      rerenderLocalizedUI();
     }
 
     function applyTrafficStateToControls() {
@@ -3446,6 +4049,12 @@ const indexHTML = `<!doctype html>
       document.getElementById('btn_export_approvals').onclick = exportApprovalHistory;
       document.getElementById('btn_refresh').onclick = function() { refreshAll(true); };
       document.getElementById('btn_pause').onclick = togglePause;
+      const languageSelect = document.getElementById('language_select');
+      if (languageSelect) {
+        languageSelect.onchange = function(e) {
+          setLanguageMode(e.target.value || 'auto');
+        };
+      }
       document.getElementById('btn_save_settings').onclick = saveSettings;
       document.getElementById('btn_discard_settings').onclick = discardSettingsEdits;
       const policyStatus = document.getElementById('policy_status');
@@ -3688,8 +4297,8 @@ const indexHTML = `<!doctype html>
     }
 
     function applySchema(schema) {
-      document.getElementById('title').innerText = schema.title || 'indie dashboard';
-      document.getElementById('subtitle').innerText = schema.subtitle || '';
+      document.getElementById('title').innerText = bilingualLabel(schema.title || 'indie dashboard');
+      document.getElementById('subtitle').innerText = bilingualLabel(schema.subtitle || '');
       buildMenu();
       buildCards(schema.cards || []);
       buildTables(schema.tables || []);
@@ -3700,7 +4309,7 @@ const indexHTML = `<!doctype html>
         : [1000, 2000, 5000, 10000];
       select.innerHTML = opts.map(function(ms) {
         const sec = Number(ms) / 1000;
-        return '<option value="' + esc(ms) + '">' + esc(sec) + 's refresh</option>';
+        return '<option value="' + esc(ms) + '">' + esc(bilingualRefreshLabel(sec)) + '</option>';
       }).join('');
       state.autoRefreshMs = Number(opts[0]) || 2000;
       select.value = String(state.autoRefreshMs);
@@ -3709,6 +4318,7 @@ const indexHTML = `<!doctype html>
       applyAuditStateToControls();
       applyCostStateToControls();
       showPanel(state.activePanel || 'overview');
+      applyBilingualChrome();
     }
 
     async function unblockSemanticSession(sessionID) {
@@ -3725,6 +4335,7 @@ const indexHTML = `<!doctype html>
     }
 
     function closeTrafficDetails() {
+      state.trafficDetailRequestID = '';
       const modal = document.getElementById('traffic_details_modal');
       if (modal) modal.classList.remove('open');
     }
@@ -3737,7 +4348,8 @@ const indexHTML = `<!doctype html>
       const resp = document.getElementById('traffic_details_response');
       const reason = document.getElementById('traffic_details_reason');
       if (!modal || !title || !meta || !req || !resp || !reason || !item) return;
-      title.innerText = 'Traffic Details · ' + String(item.request_id || '-');
+      state.trafficDetailRequestID = String(item.request_id || '');
+      title.innerText = bilingualLabel('Traffic Details') + ' · ' + String(item.request_id || '-');
       const metaItems = [
         ['Timestamp', item.timestamp || '-'],
         ['Session', item.session_id || '-'],
@@ -3755,7 +4367,7 @@ const indexHTML = `<!doctype html>
         ['Decision', item.decision || '-']
       ];
       meta.innerHTML = metaItems.map(function(pair) {
-        return '<div class="detail-item"><div class="k">' + esc(pair[0]) + '</div><div class="v">' + esc(pair[1]) + '</div></div>';
+        return '<div class="detail-item"><div class="k">' + esc(bilingualLabel(pair[0])) + '</div><div class="v">' + esc(pair[1]) + '</div></div>';
       }).join('');
       req.innerText = auditRequestPreview(item) || '-';
       resp.innerText = auditResponsePreview(item) || '-';
@@ -3847,7 +4459,10 @@ const indexHTML = `<!doctype html>
     }
 
     window.onload = function() {
+      state.languageMode = readInitialLanguageMode();
+      updateResolvedLanguage();
       bindLoginControls();
+      applyBilingualChrome();
       boot();
     };
   </script>
@@ -3878,6 +4493,7 @@ const indexHTML = `<!doctype html>
           <button id="btn_export_approvals">Export Approval History</button>
           <button id="btn_refresh" class="ok">Refresh Now</button>
           <button id="btn_pause">Pause</button>
+          <select id="language_select"></select>
           <select id="refresh_select"></select>
           <select id="filter_decision">
             <option value="ALL" selected>Decision: ALL</option>
@@ -4322,6 +4938,28 @@ const indexHTML = `<!doctype html>
         <div id="settings_form" class="settings-grid"></div>
       </section>
     </main>
+  </div>
+
+  <div id="traffic_details_modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="traffic_details_title">Traffic Details</h3>
+        <button class="btn-small" data-close-traffic-details>Close</button>
+      </div>
+      <div id="traffic_details_meta" class="detail-grid"></div>
+      <div class="policy-field">
+        <label>Request Preview</label>
+        <pre id="traffic_details_request" class="policy-report"></pre>
+      </div>
+      <div class="policy-field">
+        <label>Response Preview</label>
+        <pre id="traffic_details_response" class="policy-report"></pre>
+      </div>
+      <div class="policy-field">
+        <label>Reason</label>
+        <pre id="traffic_details_reason" class="policy-report"></pre>
+      </div>
+    </div>
   </div>
 
   <div id="login_gate" class="login-gate">

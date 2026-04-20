@@ -919,6 +919,14 @@ func handleSingleEntryProxyRequest(
 		sessionID = "default"
 	}
 	call := buildSingleEntryToolCall(reqID, sessionID, r, body, classification)
+	if key, value := repoIdentityHintFromSingleEntryRequest(r, body); key != "" && strings.TrimSpace(value) != "" {
+		if call.Identity == nil {
+			call.Identity = make(map[string]string, 8)
+		}
+		if strings.TrimSpace(call.Identity[key]) == "" {
+			call.Identity[key] = strings.TrimSpace(value)
+		}
+	}
 	ensureRepoIdentity(call, repoRoot)
 	attachProviderAndAPIKey(call, r.Header, "")
 	if call.Provider == "" {
@@ -2135,12 +2143,8 @@ func normalizeClientAddr(remote string) string {
 }
 
 func sessionHintFromPayload(body []byte) string {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
-		return ""
-	}
-	var root any
-	if err := json.Unmarshal(trimmed, &root); err != nil {
+	root, ok := parseJSONHintRoot(body)
+	if !ok {
 		return ""
 	}
 	keys := map[string]struct{}{
@@ -2158,6 +2162,61 @@ func sessionHintFromPayload(body []byte) string {
 		"runid":                {},
 	}
 	return findSessionHintAny(root, keys, 0)
+}
+
+func repoIdentityHintFromSingleEntryRequest(r *http.Request, body []byte) (string, string) {
+	if key, value := repoIdentityHintFromHeaders(r.Header); key != "" && strings.TrimSpace(value) != "" {
+		return key, strings.TrimSpace(value)
+	}
+	return repoIdentityHintFromPayload(body)
+}
+
+func repoIdentityHintFromHeaders(header http.Header) (string, string) {
+	for _, item := range []struct {
+		header string
+		key    string
+	}{
+		{header: "X-Repo-Path", key: "repo_path"},
+		{header: "X-Repo-Root", key: "repo_root"},
+		{header: "X-Workspace-Root", key: "repo_root"},
+		{header: "X-Repo-Remote", key: "repo_remote"},
+	} {
+		if value := strings.TrimSpace(header.Get(item.header)); value != "" {
+			return item.key, value
+		}
+	}
+	return "", ""
+}
+
+func repoIdentityHintFromPayload(body []byte) (string, string) {
+	root, ok := parseJSONHintRoot(body)
+	if !ok {
+		return "", ""
+	}
+	keys := map[string]string{
+		"repo_path":      "repo_path",
+		"repopath":       "repo_path",
+		"repo_root":      "repo_root",
+		"reporoot":       "repo_root",
+		"workspace_root": "repo_root",
+		"workspaceroot":  "repo_root",
+		"cwd":            "repo_root",
+		"repo_remote":    "repo_remote",
+		"reporemote":     "repo_remote",
+	}
+	return findIdentityHintAny(root, keys, 0)
+}
+
+func parseJSONHintRoot(body []byte) (any, bool) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return nil, false
+	}
+	var root any
+	if err := json.Unmarshal(trimmed, &root); err != nil {
+		return nil, false
+	}
+	return root, true
 }
 
 func findSessionHintAny(v any, keys map[string]struct{}, depth int) string {
@@ -2188,6 +2247,36 @@ func findSessionHintAny(v any, keys map[string]struct{}, depth int) string {
 		}
 	}
 	return ""
+}
+
+func findIdentityHintAny(v any, keys map[string]string, depth int) (string, string) {
+	if depth > 8 {
+		return "", ""
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			lk := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(k, "-", "")))
+			lk = strings.ReplaceAll(lk, "_", "")
+			if key, ok := keys[lk]; ok {
+				if s := strings.TrimSpace(fmt.Sprint(val)); s != "" && s != "<nil>" {
+					return key, s
+				}
+			}
+		}
+		for _, val := range x {
+			if key, s := findIdentityHintAny(val, keys, depth+1); key != "" && s != "" {
+				return key, s
+			}
+		}
+	case []any:
+		for _, val := range x {
+			if key, s := findIdentityHintAny(val, keys, depth+1); key != "" && s != "" {
+				return key, s
+			}
+		}
+	}
+	return "", ""
 }
 
 func sessionIDFromSingleEntryRequest(r *http.Request, body []byte, hostHint, repoHint string) string {

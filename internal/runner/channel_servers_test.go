@@ -256,6 +256,24 @@ func TestSessionIDFromSingleEntryRequestFallsBackToRepoHint(t *testing.T) {
 	}
 }
 
+func TestRepoIdentityHintFromPayloadUsesNestedMetadata(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","metadata":{"repo_path":"/workspace/demo-repo"}}`)
+	key, value := repoIdentityHintFromPayload(body)
+	if key != "repo_path" || value != "/workspace/demo-repo" {
+		t.Fatalf("expected payload repo_path hint, got %q=%q", key, value)
+	}
+}
+
+func TestRepoIdentityHintFromSingleEntryRequestPrefersHeader(t *testing.T) {
+	body := []byte(`{"model":"gpt-5.4","metadata":{"repo_path":"/workspace/payload-repo"}}`)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", bytes.NewReader(body))
+	req.Header.Set("X-Repo-Path", "/workspace/header-repo")
+	key, value := repoIdentityHintFromSingleEntryRequest(req, body)
+	if key != "repo_path" || value != "/workspace/header-repo" {
+		t.Fatalf("expected header repo_path hint to win, got %q=%q", key, value)
+	}
+}
+
 func TestSessionIDFromHTTPPrefersExplicitHeader(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780/v1/responses", nil)
 	req.Header.Set("X-Session-ID", "sess-explicit")
