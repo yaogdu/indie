@@ -162,47 +162,70 @@ func TestConfigVersionMetadataTracksHotAndRestartFields(t *testing.T) {
 	}
 	defer store.Close()
 
-	initial, err := recordRuntimeVersion(store, runtimeconfig.ScopeConfig, configPath, "startup", "initial config snapshot", nil, nil, nil, 0)
+	initialConfig, err := recordRuntimeVersion(store, runtimeconfig.ScopeConfig, configPath, "startup", "initial config snapshot", nil, nil, nil, 0)
 	if err != nil {
 		t.Fatalf("record initial config version: %v", err)
 	}
+	if err := saveRuntimeSettingsSnapshot(store, runtimeSettingsSnapshotFromConfig(cfg)); err != nil {
+		t.Fatalf("save initial runtime settings snapshot: %v", err)
+	}
+	initialRuntime, err := recordRuntimeVersion(store, runtimeconfig.ScopeConfig, dashboardRuntimeVersionPath, "startup", "initial runtime settings snapshot", dashboardRuntimeSettingKeys, nil, nil, 0)
+	if err != nil {
+		t.Fatalf("record initial runtime version: %v", err)
+	}
 
-	result, err := updateConfigFromDashboard(configPath, map[string]any{
+	result, err := updateConfigFromDashboard(configPath, store, map[string]any{
 		"mode":           "observation",
 		"console.listen": "127.0.0.1:19090",
 	})
 	if err != nil {
 		t.Fatalf("update config: %v", err)
 	}
-	outcome, err := reloadRuntimeConfigFromPath("dashboard_settings_api", configPath, state, nil, nil, nil, nil, nil, nil)
+	outcome, err := reloadRuntimeConfigFromPath("dashboard_settings_api", configPath, store, state, nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("reload config: %v", err)
 	}
-	version, err := recordRuntimeVersion(store, runtimeconfig.ScopeConfig, configPath, "dashboard_settings_api", "mixed config update", result.ChangedFields, nil, nil, 0)
+	applied, restart, _ := classifyDashboardSettingsChanges(result.ChangedFields, outcome)
+
+	fileVersion, err := recordRuntimeVersion(store, runtimeconfig.ScopeConfig, configPath, "dashboard_settings_api", "mixed config file update", result.FileChangedFields, nil, nil, 0)
 	if err != nil {
 		t.Fatalf("record updated config version: %v", err)
 	}
-	applied, restart, _ := classifyDashboardSettingsChanges(result.ChangedFields, outcome)
-	version, err = store.UpdateVersionMetadata(version.ID, applied, restart)
+	fileVersion, err = store.UpdateVersionMetadata(fileVersion.ID, fileVersionChangedFields(applied), fileVersionChangedFields(restart))
 	if err != nil {
-		t.Fatalf("update config version metadata: %v", err)
+		t.Fatalf("update config file version metadata: %v", err)
 	}
-	if !slices.Contains(version.AppliedFields, "mode") {
-		t.Fatalf("expected hot-applied field to be recorded, got %#v", version)
-	}
-	if !slices.Contains(version.RestartFields, "console.listen") {
-		t.Fatalf("expected restart-required field to be recorded, got %#v", version)
+	if !slices.Contains(fileVersion.RestartFields, "console.listen") {
+		t.Fatalf("expected restart-required field to be recorded on file version, got %#v", fileVersion)
 	}
 
-	if _, err := rollbackRuntimeVersion(store, initial.ID, configPath, state, nil, nil, nil, nil, nil, nil); err != nil {
+	runtimeVersion, err := recordRuntimeVersion(store, runtimeconfig.ScopeConfig, dashboardRuntimeVersionPath, "dashboard_settings_api", "mixed runtime update", dashboardRuntimeVersionChangedFields(result.RuntimeChangedFields), nil, nil, 0)
+	if err != nil {
+		t.Fatalf("record updated runtime version: %v", err)
+	}
+	runtimeVersion, err = store.UpdateVersionMetadata(runtimeVersion.ID, dashboardRuntimeVersionChangedFields(applied), dashboardRuntimeVersionChangedFields(restart))
+	if err != nil {
+		t.Fatalf("update runtime version metadata: %v", err)
+	}
+	if !slices.Contains(runtimeVersion.AppliedFields, "mode") {
+		t.Fatalf("expected hot-applied runtime field to be recorded, got %#v", runtimeVersion)
+	}
+
+	if _, err := rollbackRuntimeVersion(store, initialRuntime.ID, configPath, state, nil, nil, nil, nil, nil, nil); err != nil {
+		t.Fatalf("rollback runtime version: %v", err)
+	}
+	if _, err := rollbackRuntimeVersion(store, initialConfig.ID, configPath, state, nil, nil, nil, nil, nil, nil); err != nil {
 		t.Fatalf("rollback config version: %v", err)
 	}
 	rolledBackCfg, err := config.Load(configPath)
 	if err != nil {
 		t.Fatalf("reload rolled back config file: %v", err)
 	}
-	if rolledBackCfg.Mode != cfg.Mode || rolledBackCfg.Console.Listen != cfg.Console.Listen {
-		t.Fatalf("expected config rollback to restore original values, got %#v", rolledBackCfg)
+	if rolledBackCfg.Console.Listen != cfg.Console.Listen {
+		t.Fatalf("expected config rollback to restore console.listen, got %#v", rolledBackCfg)
+	}
+	if state.Config().Mode != cfg.Mode {
+		t.Fatalf("expected runtime rollback to restore mode=%q, got %q", cfg.Mode, state.Config().Mode)
 	}
 }
 

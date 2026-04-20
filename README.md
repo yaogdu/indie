@@ -10,95 +10,9 @@
 
 ## 架构图
 
-```mermaid
-flowchart TB
-  subgraph Entry["入口层 / Entry Layer"]
-    E1["Agent CLI / MCP Child"]
-    E2["Single-Entry HTTP"]
-    E3["Forward Proxy / Reverse Proxy"]
-    E4["Host Guard Events"]
-  end
+![indie Agent 整体架构图](docs/indie-architecture-overview.svg)
 
-  subgraph Channels["拦截通道 / Interception Channels"]
-    C1["L-IPC\nstdio / MCP"]
-    C2["L-HTTP\nTools API / Single Entry"]
-    C3["C-HTTPS\nCONNECT / MITM"]
-    C4["HOST-GUARD\n本机安全事件"]
-  end
-
-  subgraph Runtime["indie Runtime Core"]
-    R1["Protocol Classifier\nprovider / protocol / model 识别"]
-    R2["Policy Engine\nYAML rules + defaults + suggestions"]
-    R3["Session Window\n会话聚合 / 上下文窗口"]
-    R4["Approval Runtime\nHITL pending / resolve / timeout"]
-    R5["Cost Engine\nsession / repo / api_key / model"]
-    R6["Semantic Engine\n漂移检测 / block / unblock"]
-    R7["Audit Logger\nSQLite + hash chain"]
-    R8["Dashboard API / UI\nOverview / Traffic / Cost / Policy Ops"]
-    R9["Hot Reload / Restart\nsettings / config / worker lifecycle"]
-  end
-
-  subgraph Security["安全边界 / Security Boundaries"]
-    S1["AUTH\nDashboard Token"]
-    S2["SCAN\nPreflight / Policy Match"]
-    S3["APPROVAL\nHITL / Feishu"]
-    S4["FILTER\nallow / deny / intercept-only"]
-    S5["MEMORY\nAudit / Cost / Semantic State"]
-  end
-
-  subgraph Shared["状态与共享层 / State & Persistence"]
-    P1["Local State\nSQLite / JSONL / files"]
-    P2["Shared SQL\nPostgres cluster analytics"]
-    P3["Coordination\nRedis locks / heartbeat / rollout"]
-    P4["Config Assets\nindie.yaml / policy.default.yaml / pricing.json / certs"]
-  end
-
-  subgraph Upstream["执行与上游 / Execution & Upstream"]
-    U1["Child MCP Process"]
-    U2["OpenAI-Compatible"]
-    U3["Claude / Anthropic"]
-    U4["Custom Upstreams / Internal Gateways"]
-  end
-
-  Entry --> Channels
-  Channels --> R1
-  R1 --> R2
-  R2 --> R3
-  R2 --> R4
-  R2 --> R5
-  R2 --> R6
-  R2 --> R7
-  R8 --> R4
-  R8 --> R5
-  R8 --> R6
-  R8 --> R7
-  R9 --> R2
-  R9 --> R8
-
-  R4 --> S3
-  R2 --> S2
-  R8 --> S1
-  R2 --> S4
-  R7 --> S5
-  R5 --> S5
-  R6 --> S5
-
-  R7 --> P1
-  R5 --> P1
-  R8 --> P1
-  R7 --> P2
-  R5 --> P2
-  R4 --> P2
-  R9 --> P3
-  R4 --> P3
-  R2 --> P4
-  R9 --> P4
-
-  Channels --> U1
-  R1 --> U2
-  R1 --> U3
-  R1 --> U4
-```
+图例说明：版式参考你提供的示例图，但图中模块名称与能力点按 indie 当前真实实现整理，对应现有源码包与已落地文档能力。
 
 ## 分层说明
 
@@ -139,3 +53,38 @@ make seed-dashboard-demo
 - 查看状态：`make cluster-docker-status` / `make cluster-local-status`
 
 更完整的启动、验收与发布说明看 `USAGE.md`。
+
+## Runtime 配置迁移
+
+对于已经迁到 DB 的 runtime 配置，不再建议继续留在 `indie.yaml` 中。
+推荐的一次性流程：
+
+```bash
+# 1. 把已迁移 runtime 字段写入 SQLite runtime_documents
+# 2. 同时从 indie.yaml 中剔除这些字段
+./bin/indie runtime migrate --config ./indie.yaml --strip-yaml=true
+
+# 3. 然后正常启动
+./bin/indie exec --config ./indie.yaml -- cat
+```
+
+当前这批 DB-backed runtime 字段包括：
+- `mode`
+- `fail_strategy`
+- `approval.*`
+- `cost.*`
+- `semantic.*`
+- `sse.*`
+- `channels.l_ipc.enabled`
+- `channels.l_ipc.fail_strategy`
+- `channels.l_http.enabled`
+- `channels.l_http.fail_strategy`
+- `host_guard.enabled`
+- `host_guard.mode`
+- `host_guard.tier`
+- `host_guard.fail_strategy`
+- `channels.single_entry.*`
+
+说明：
+- 这是一次性迁移动作，不是启动时自动种子化。
+- 迁移后，启动阶段会从 DB 读取这些 runtime 字段；`indie.yaml` 只保留 bootstrap / restart-required 配置。

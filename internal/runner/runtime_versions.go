@@ -30,41 +30,71 @@ func writeTextAtomic(path string, raw []byte) error {
 }
 
 func normalizeVersionPath(path string) (string, error) {
-	if strings.TrimSpace(path) == "" {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
 		return "", fmt.Errorf("path is empty")
 	}
-	absPath, err := filepath.Abs(path)
+	if runtimeDocumentKeyForVersionPath(trimmed) != "" {
+		return trimmed, nil
+	}
+	absPath, err := filepath.Abs(trimmed)
 	if err != nil {
 		return "", err
 	}
 	return filepath.Clean(absPath), nil
 }
 
+func versionSnapshot(store *runtimeconfig.Store, path string) (string, error) {
+	if key := runtimeDocumentKeyForVersionPath(path); key != "" {
+		doc, ok, err := store.GetDocument(key)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", fmt.Errorf("runtime document %s not found", key)
+		}
+		return doc.Payload, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func restoreVersionSnapshot(store *runtimeconfig.Store, path string, snapshot string) error {
+	if key := runtimeDocumentKeyForVersionPath(path); key != "" {
+		_, err := store.PutDocument(key, snapshot)
+		return err
+	}
+	return writeTextAtomic(path, []byte(snapshot))
+}
+
 func recordRuntimeVersion(store *runtimeconfig.Store, scope, path, source, summary string, changed, applied, restart []string, rollbackOfID int64) (runtimeconfig.Version, error) {
 	if store == nil {
 		return runtimeconfig.Version{}, nil
 	}
-	absPath, err := normalizeVersionPath(path)
+	normalizedPath, err := normalizeVersionPath(path)
 	if err != nil {
 		return runtimeconfig.Version{}, err
 	}
-	raw, err := os.ReadFile(absPath)
+	snapshot, err := versionSnapshot(store, normalizedPath)
 	if err != nil {
 		return runtimeconfig.Version{}, err
 	}
 	parentID := int64(0)
-	if latest, err := store.ListVersions(runtimeconfig.VersionFilter{Scope: scope, Path: absPath, Limit: 1}); err == nil && len(latest) > 0 {
+	if latest, err := store.ListVersions(runtimeconfig.VersionFilter{Scope: scope, Path: normalizedPath, Limit: 1}); err == nil && len(latest) > 0 {
 		parentID = latest[0].ID
 	}
 	return store.RecordVersion(runtimeconfig.Version{
 		Scope:               strings.TrimSpace(scope),
-		Path:                absPath,
+		Path:                normalizedPath,
 		Source:              strings.TrimSpace(source),
 		Summary:             strings.TrimSpace(summary),
 		ChangedFields:       append([]string(nil), changed...),
 		AppliedFields:       append([]string(nil), applied...),
 		RestartFields:       append([]string(nil), restart...),
-		Snapshot:            string(raw),
+		Snapshot:            snapshot,
 		ParentVersionID:     parentID,
 		RollbackOfVersionID: rollbackOfID,
 	})
@@ -89,7 +119,7 @@ func rollbackRuntimeVersion(
 	if err != nil {
 		return nil, err
 	}
-	if err := writeTextAtomic(version.Path, []byte(version.Snapshot)); err != nil {
+	if err := restoreVersionSnapshot(store, version.Path, version.Snapshot); err != nil {
 		return nil, err
 	}
 	result := map[string]any{
@@ -99,7 +129,7 @@ func rollbackRuntimeVersion(
 		"path":                version.Path,
 	}
 	if strings.TrimSpace(version.Scope) == runtimeconfig.ScopeConfig || strings.TrimSpace(version.Scope) == runtimeconfig.ScopePolicy {
-		outcome, reloadErr := reloadRuntimeConfigFromPath("dashboard_rollback", configPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+		outcome, reloadErr := reloadRuntimeConfigFromPath("dashboard_rollback", configPath, store, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
 		if reloadErr != nil {
 			return nil, reloadErr
 		}
@@ -113,15 +143,30 @@ func rollbackRuntimeVersion(
 		if strings.TrimSpace(version.Scope) == runtimeconfig.ScopeConfig {
 			applied, restart, unchanged := classifyDashboardSettingsChanges(version.ChangedFields, outcome)
 			if restored.ID > 0 {
-				if restored, err = store.UpdateVersionMetadata(restored.ID, applied, restart); err != nil {
-					return nil, err
+				switch strings.TrimSpace(version.Path) {
+				case dashboardRuntimeVersionPath:
+					if restored, err = store.UpdateVersionMetadata(restored.ID, dashboardRuntimeVersionChangedFields(applied), dashboardRuntimeVersionChangedFields(restart)); err != nil {
+						return nil, err
+					}
+				case singleEntryRuntimeVersionPath:
+					if restored, err = store.UpdateVersionMetadata(restored.ID, singleEntryVersionChangedFields(applied), singleEntryVersionChangedFields(restart)); err != nil {
+						return nil, err
+					}
+				default:
+					if restored, err = store.UpdateVersionMetadata(restored.ID, fileVersionChangedFields(applied), fileVersionChangedFields(restart)); err != nil {
+						return nil, err
+					}
 				}
 				result["active_version_id"] = restored.ID
 			}
 			result["applied_runtime_fields"] = applied
 			result["restart_required_fields"] = restart
 			result["unchanged_fields"] = unchanged
-			result["settings"] = buildDashboardSettingsSnapshot(outcome.Effective)
+			settingsSnapshot := buildDashboardSettingsSnapshot(outcome.Effective)
+			if fileCfg, loadErr := config.Load(configPath); loadErr == nil {
+				settingsSnapshot = buildDashboardSettingsView(fileCfg, outcome.Effective)
+			}
+			result["settings"] = settingsSnapshot
 		} else if restored.ID > 0 {
 			if restored, err = store.UpdateVersionMetadata(restored.ID, []string{"policy_file"}, nil); err != nil {
 				return nil, err

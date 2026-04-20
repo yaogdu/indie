@@ -219,7 +219,7 @@ func applyPolicySuggestion(
 	if err := writeTextAtomic(item.BasePolicyPath, eval.MergedYAML); err != nil {
 		return nil, err
 	}
-	if _, err := reloadRuntimeConfigFromPath("policy_suggestion_apply", configPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus); err != nil {
+	if _, err := reloadRuntimeConfigFromPath("policy_suggestion_apply", configPath, store, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus); err != nil {
 		return nil, err
 	}
 	version, err := recordRuntimeVersion(store, runtimeconfig.ScopePolicy, item.BasePolicyPath, "policy_suggestion_apply", item.Title, []string{fmt.Sprintf("suggestion:%d", item.ID)}, []string{"policy_file"}, nil, 0)

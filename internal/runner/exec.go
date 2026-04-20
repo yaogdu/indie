@@ -813,6 +813,15 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		return err
 	}
 	startupGeneratedToken := generated
+	runtimeConfigStore, closeRuntimeConfigStore, err := initRuntimeConfigStore(cfg)
+	if err != nil {
+		return fmt.Errorf("init runtime config store: %w", err)
+	}
+	defer closeRuntimeConfigStore()
+	cfg, err = applyRuntimeOverlays(cfg, runtimeConfigStore)
+	if err != nil {
+		return err
+	}
 	if err := runStartupPreflight(cfg); err != nil {
 		return fmt.Errorf("startup preflight failed: %w", err)
 	}
@@ -893,14 +902,23 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		_ = auditLogger.Close(context.Background())
 	}()
 
-	runtimeConfigStore, closeRuntimeConfigStore, err := initRuntimeConfigStore(cfg)
-	if err != nil {
-		return fmt.Errorf("init runtime config store: %w", err)
-	}
-	defer closeRuntimeConfigStore()
 	if strings.TrimSpace(configPath) != "" {
 		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, "startup", "startup config snapshot", nil, nil, nil, 0); err != nil {
 			return fmt.Errorf("record startup config version: %w", err)
+		}
+	}
+	if _, ok, overlayErr := loadRuntimeSettingsSnapshot(runtimeConfigStore); overlayErr != nil {
+		return fmt.Errorf("load startup runtime overlay: %w", overlayErr)
+	} else if ok {
+		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, dashboardRuntimeVersionPath, "startup", "startup runtime settings snapshot", dashboardRuntimeSettingKeys, nil, nil, 0); err != nil {
+			return fmt.Errorf("record startup runtime settings version: %w", err)
+		}
+	}
+	if _, ok, overlayErr := loadSingleEntryRuntimeSnapshot(runtimeConfigStore); overlayErr != nil {
+		return fmt.Errorf("load startup runtime overlay: %w", overlayErr)
+	} else if ok {
+		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, singleEntryRuntimeVersionPath, "startup", "startup single-entry runtime snapshot", singleEntryRuntimeSettingKeys, nil, nil, 0); err != nil {
+			return fmt.Errorf("record startup single-entry runtime version: %w", err)
 		}
 	}
 	if strings.TrimSpace(state.Config().PolicyFile) != "" {
@@ -1215,14 +1233,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 			if err != nil {
 				return runtimeSnapshot
 			}
-
-			fileSnapshot := buildDashboardSettingsSnapshot(fileCfg)
-			runtimeValues, _ := runtimeSnapshot["values"].(map[string]any)
-			fileSnapshot["runtime_values"] = runtimeValues
-			fileSnapshot["provider"] = "config_file_snapshot"
-			fileSnapshot["runtime_provider"] = "runner_runtime_snapshot"
-			fileSnapshot["updated_at"] = time.Now().UTC().Format(time.RFC3339)
-			return fileSnapshot
+			return buildDashboardSettingsView(fileCfg, runtimeCfg)
 		})
 		dash.SetSystemProvider(func() map[string]any {
 			runtimeCfg := state.Config()
@@ -1297,7 +1308,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		dash.SetSettingsUpdater(func(changes map[string]any) (map[string]any, error) {
 			settingsWriteMu.Lock()
 			defer settingsWriteMu.Unlock()
-			result, err := updateConfigFromDashboard(configPath, changes)
+			result, err := updateConfigFromDashboard(configPath, runtimeConfigStore, changes)
 			if err != nil {
 				return nil, err
 			}
@@ -1313,15 +1324,33 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 					"settings":                buildDashboardSettingsSnapshot(state.Config()),
 				}, nil
 			}
-			localVersionID := int64(0)
+			fileVersionID := int64(0)
+			dashboardRuntimeVersionID := int64(0)
+			singleEntryRuntimeVersionID := int64(0)
 			if runtimeConfigStore != nil {
-				version, versionErr := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, result.ConfigPath, "dashboard_settings_api", fmt.Sprintf("dashboard settings update (%d fields)", len(result.ChangedFields)), result.ChangedFields, nil, nil, 0)
-				if versionErr != nil {
-					return nil, versionErr
+				if len(result.FileChangedFields) > 0 {
+					version, versionErr := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, result.ConfigPath, "dashboard_settings_api", fmt.Sprintf("dashboard settings update (%d file fields)", len(result.FileChangedFields)), result.FileChangedFields, nil, nil, 0)
+					if versionErr != nil {
+						return nil, versionErr
+					}
+					fileVersionID = version.ID
 				}
-				localVersionID = version.ID
+				if changed := dashboardRuntimeVersionChangedFields(result.RuntimeChangedFields); len(changed) > 0 {
+					version, versionErr := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, dashboardRuntimeVersionPath, "dashboard_settings_api", fmt.Sprintf("dashboard settings update (%d runtime fields)", len(changed)), changed, nil, nil, 0)
+					if versionErr != nil {
+						return nil, versionErr
+					}
+					dashboardRuntimeVersionID = version.ID
+				}
+				if changed := singleEntryVersionChangedFields(result.RuntimeChangedFields); len(changed) > 0 {
+					version, versionErr := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, singleEntryRuntimeVersionPath, "dashboard_settings_api", fmt.Sprintf("dashboard settings update (%d single-entry runtime fields)", len(changed)), changed, nil, nil, 0)
+					if versionErr != nil {
+						return nil, versionErr
+					}
+					singleEntryRuntimeVersionID = version.ID
+				}
 			}
-			outcome, err := reloadRuntimeConfigFromPath("dashboard_settings_api", result.ConfigPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+			outcome, err := reloadRuntimeConfigFromPath("dashboard_settings_api", result.ConfigPath, runtimeConfigStore, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
 			if err != nil {
 				lifecycle.RecordReload("dashboard_settings_api", nil, err, time.Now())
 				return nil, err
@@ -1333,21 +1362,46 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 				publishClusterConfigInvalidation(ctx, coordination, outcome.Effective, version)
 			}
 			applied, restart, unchanged := classifyDashboardSettingsChanges(result.ChangedFields, outcome)
-			if runtimeConfigStore != nil && localVersionID > 0 {
-				if _, err := runtimeConfigStore.UpdateVersionMetadata(localVersionID, applied, restart); err != nil {
-					return nil, err
+			if runtimeConfigStore != nil {
+				if fileVersionID > 0 {
+					if _, err := runtimeConfigStore.UpdateVersionMetadata(fileVersionID, fileVersionChangedFields(applied), fileVersionChangedFields(restart)); err != nil {
+						return nil, err
+					}
+				}
+				if dashboardRuntimeVersionID > 0 {
+					if _, err := runtimeConfigStore.UpdateVersionMetadata(dashboardRuntimeVersionID, dashboardRuntimeVersionChangedFields(applied), dashboardRuntimeVersionChangedFields(restart)); err != nil {
+						return nil, err
+					}
+				}
+				if singleEntryRuntimeVersionID > 0 {
+					if _, err := runtimeConfigStore.UpdateVersionMetadata(singleEntryRuntimeVersionID, singleEntryVersionChangedFields(applied), singleEntryVersionChangedFields(restart)); err != nil {
+						return nil, err
+					}
 				}
 			}
+			settingsSnapshot := buildDashboardSettingsSnapshot(outcome.Effective)
+			if fileCfg, loadErr := config.Load(result.ConfigPath); loadErr == nil {
+				settingsSnapshot = buildDashboardSettingsView(fileCfg, outcome.Effective)
+			}
+			versionID := fileVersionID
+			if versionID == 0 {
+				versionID = dashboardRuntimeVersionID
+			}
+			if versionID == 0 {
+				versionID = singleEntryRuntimeVersionID
+			}
 			return map[string]any{
-				"ok":                      true,
-				"config_path":             result.ConfigPath,
-				"version_id":              localVersionID,
-				"changed_fields":          result.ChangedFields,
-				"applied_runtime_fields":  applied,
-				"restart_required_fields": restart,
-				"unchanged_fields":        unchanged,
-				"ignored_fields":          append([]string(nil), outcome.Ignored...),
-				"settings":                buildDashboardSettingsSnapshot(outcome.Effective),
+				"ok":                              true,
+				"config_path":                     result.ConfigPath,
+				"version_id":                      versionID,
+				"runtime_version_id":              dashboardRuntimeVersionID,
+				"single_entry_runtime_version_id": singleEntryRuntimeVersionID,
+				"changed_fields":                  result.ChangedFields,
+				"applied_runtime_fields":          applied,
+				"restart_required_fields":         restart,
+				"unchanged_fields":                unchanged,
+				"ignored_fields":                  append([]string(nil), outcome.Ignored...),
+				"settings":                        settingsSnapshot,
 			}, nil
 		})
 		bindPolicySuggestionDashboard(dash, runtimeConfigStore, auditLogger, configPath, state, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
@@ -1379,6 +1433,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	cleanupReloader, err := startConfigReloader(
 		ctx,
 		configPath,
+		runtimeConfigStore,
 		state,
 		dash,
 		costEngine,
@@ -1614,6 +1669,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 func startConfigReloader(
 	ctx context.Context,
 	configPath string,
+	runtimeStore *runtimeconfig.Store,
 	state *runtimeState,
 	dash *dashboard.Server,
 	costEngine *cost.Engine,
@@ -1668,7 +1724,7 @@ func startConfigReloader(
 	signal.Notify(sigCh, syscall.SIGUSR1)
 
 	triggerReload := func(source string) {
-		outcome, err := reloadRuntimeConfigFromPath(source, absConfigPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+		outcome, err := reloadRuntimeConfigFromPath(source, absConfigPath, runtimeStore, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
 		if err != nil {
 			if onReload != nil {
 				onReload(source, nil, err)
@@ -1803,8 +1859,10 @@ type dashboardSettingField struct {
 }
 
 type dashboardConfigWriteResult struct {
-	ConfigPath    string
-	ChangedFields []string
+	ConfigPath           string
+	ChangedFields        []string
+	FileChangedFields    []string
+	RuntimeChangedFields []string
 }
 
 type runtimeReloadOutcome struct {
@@ -1890,24 +1948,30 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "cost.default_input_per_1k_usd", Group: "Cost Guard", Label: "Input Cost / 1K", Type: "float", Help: "Fallback input token rate if pricing feed fails.", Reload: "hot"},
 		{Key: "cost.default_output_per_1k_usd", Group: "Cost Guard", Label: "Output Cost / 1K", Type: "float", Help: "Fallback output token rate if pricing feed fails.", Reload: "hot"},
 		{Key: "semantic.enabled", Group: "Semantic Engine", Label: "Enable Semantic Drift", Type: "bool", Help: "Enable async semantic drift detection.", Reload: "hot"},
+		{Key: "semantic.queue_size", Group: "Semantic Engine", Label: "Semantic Queue Size", Type: "int", Help: "Buffered queue size for semantic analyzer jobs.", Reload: "hot"},
+		{Key: "semantic.workers", Group: "Semantic Engine", Label: "Semantic Workers", Type: "int", Help: "Worker pool size for semantic analyzer processing.", Reload: "hot"},
 		{Key: "semantic.window_seconds", Group: "Semantic Engine", Label: "Risk Window (s)", Type: "int", Help: "Sliding window for semantic risk accumulation.", Reload: "hot"},
 		{Key: "semantic.risk_threshold", Group: "Semantic Engine", Label: "Risk Threshold", Type: "int", Help: "Block session when cumulative semantic score exceeds threshold.", Reload: "hot"},
 		{Key: "semantic.risky_burst", Group: "Semantic Engine", Label: "Risky Burst", Type: "int", Help: "Burst count threshold for quick escalation.", Reload: "hot"},
 		{Key: "semantic.llm_enabled", Group: "Semantic Engine", Label: "Enable Local SLM/LLM Assist", Type: "bool", Help: "Use local model endpoint to enrich semantic judgement.", Reload: "hot"},
 		{Key: "semantic.llm_endpoint", Group: "Semantic Engine", Label: "SLM Endpoint", Type: "string", Help: "Endpoint for semantic LLM scoring.", Reload: "hot", Placeholder: "http://127.0.0.1:11434/v1/chat/completions"},
 		{Key: "semantic.llm_model", Group: "Semantic Engine", Label: "SLM Model", Type: "string", Help: "Model name passed to local LLM endpoint.", Reload: "hot", Placeholder: "qwen2.5:3b-instruct"},
+		{Key: "semantic.llm_api_key", Group: "Semantic Engine", Label: "SLM API Key", Type: "password", Help: "Optional API key used for semantic LLM scoring.", Reload: "hot", Placeholder: "sk-..."},
 		{Key: "semantic.llm_timeout_ms", Group: "Semantic Engine", Label: "SLM Timeout (ms)", Type: "int", Help: "Timeout for semantic model request.", Reload: "hot"},
 		{Key: "semantic.llm_min_heuristic_score", Group: "Semantic Engine", Label: "LLM Trigger Min Score", Type: "int", Help: "Only call LLM when heuristic score reaches this value.", Reload: "hot"},
 		{Key: "semantic.llm_score_weight", Group: "Semantic Engine", Label: "LLM Score Weight", Type: "int", Help: "Weight multiplier for model-provided score.", Reload: "hot"},
 		{Key: "sse.enabled", Group: "Streaming Analyzer", Label: "Enable SSE Analyzer", Type: "bool", Help: "Analyze streaming responses for risky patterns.", Reload: "hot"},
+		{Key: "sse.queue_size", Group: "Streaming Analyzer", Label: "SSE Queue Size", Type: "int", Help: "Buffered queue size for streaming analyzer jobs.", Reload: "hot"},
+		{Key: "sse.workers", Group: "Streaming Analyzer", Label: "SSE Workers", Type: "int", Help: "Worker pool size for streaming analyzer processing.", Reload: "hot"},
 		{Key: "sse.threshold_bytes", Group: "Streaming Analyzer", Label: "SSE Threshold Bytes", Type: "int", Help: "Chunk threshold before analyzer triggers.", Reload: "hot"},
 		{Key: "sse.max_buffer_bytes", Group: "Streaming Analyzer", Label: "SSE Max Buffer Bytes", Type: "int", Help: "Upper buffer cap for analyzer.", Reload: "hot"},
 		{Key: "sse.analyzer_timeout_ms", Group: "Streaming Analyzer", Label: "SSE Analyzer Timeout (ms)", Type: "int", Help: "Timeout for SSE analyzer loop.", Reload: "hot"},
 		{Key: "sse.fail_strategy", Group: "Streaming Analyzer", Label: "SSE Fail Strategy", Type: "select", Help: "Behavior when analyzer fails.", Reload: "hot", Options: []string{string(model.FailOpen), string(model.FailClosed)}},
 		{Key: "protocol", Group: "Protocol & Gateway", Label: "Wire Protocol", Type: "select", Help: "auto supports mixed OpenAI-compatible and Claude Code stdio payloads in one instance.", Reload: "restart", Options: []string{"auto", "openai_compatible", "claude_code"}},
-		{Key: "channels.l_ipc.enabled", Group: "Protocol & Gateway", Label: "Enable L-IPC (MCP stdio)", Type: "bool", Help: "Enable local stdio MCP interception path.", Reload: "restart"},
-		{Key: "channels.l_ipc.fail_strategy", Group: "Protocol & Gateway", Label: "L-IPC Fail Strategy", Type: "select", Help: "Fail behavior for MCP stdio decode/eval failures.", Reload: "restart", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
-		{Key: "channels.l_http.enabled", Group: "Protocol & Gateway", Label: "Enable L-HTTP", Type: "bool", Help: "Expose HTTP ingress for intercepted tool calls.", Reload: "restart"},
+		{Key: "channels.l_ipc.enabled", Group: "Protocol & Gateway", Label: "Enable L-IPC (MCP stdio)", Type: "bool", Help: "Enable local stdio MCP interception path.", Reload: "hot"},
+		{Key: "channels.l_ipc.fail_strategy", Group: "Protocol & Gateway", Label: "L-IPC Fail Strategy", Type: "select", Help: "Fail behavior for MCP stdio decode/eval failures.", Reload: "hot", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
+		{Key: "channels.l_http.enabled", Group: "Protocol & Gateway", Label: "Enable L-HTTP", Type: "bool", Help: "Expose HTTP ingress for intercepted tool calls.", Reload: "hot"},
+		{Key: "channels.l_http.fail_strategy", Group: "Protocol & Gateway", Label: "L-HTTP Fail Strategy", Type: "select", Help: "Fail behavior for L-HTTP decode/eval failures.", Reload: "hot", Options: []string{string(model.FailClosed), string(model.FailOpen)}},
 		{Key: "channels.l_http.listen", Group: "Protocol & Gateway", Label: "L-HTTP Listen", Type: "string", Help: "Bind address for L-HTTP ingress.", Reload: "restart", Placeholder: "127.0.0.1:17780"},
 		{Key: "channels.l_http.max_body_bytes", Group: "Protocol & Gateway", Label: "L-HTTP Max Body", Type: "int64", Help: "Maximum HTTP body bytes for ingress parser.", Reload: "restart"},
 		{Key: "channels.single_entry.enabled", Group: "Protocol & Gateway", Label: "Enable Single Entry Auto Routing", Type: "bool", Help: "Use L-HTTP as a single-entry reverse gateway with protocol auto classification.", Reload: "hot"},
@@ -1915,6 +1979,8 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "channels.single_entry.protocol_routes.openai_compatible", Group: "Protocol & Gateway", Label: "Single Entry OpenAI Upstream", Type: "string", Help: "Upstream base URL for openai_compatible traffic.", Reload: "hot", Placeholder: "https://example.com/openai"},
 		{Key: "channels.single_entry.protocol_routes.claude_code", Group: "Protocol & Gateway", Label: "Single Entry Claude Upstream", Type: "string", Help: "Upstream base URL for claude_code traffic.", Reload: "hot", Placeholder: "https://example.com/claude"},
 		{Key: "channels.single_entry.protocol_routes.default", Group: "Protocol & Gateway", Label: "Single Entry Default Upstream", Type: "string", Help: "Fallback upstream base URL when protocol route is missing.", Reload: "hot", Placeholder: "https://example.com/default"},
+		{Key: "channels.single_entry.provider_aliases", Group: "Protocol & Gateway", Label: "Single Entry Provider Aliases", Type: "string_map", Help: "Alias-to-provider mappings applied before upstream routing. Use one alias=provider pair per line.", Reload: "hot", Placeholder: "codex=openai\nclaude=claude"},
+		{Key: "channels.single_entry.model_aliases", Group: "Protocol & Gateway", Label: "Single Entry Model Aliases", Type: "string_map", Help: "Model-name aliases mapped to a provider. Use one alias=provider pair per line.", Reload: "hot", Placeholder: "gpt-5=openai\nclaude-sonnet=claude"},
 		{Key: "channels.c_https.enabled", Group: "Protocol & Gateway", Label: "Enable C-HTTPS", Type: "bool", Help: "Expose CONNECT interception gateway.", Reload: "restart"},
 		{Key: "channels.c_https.listen", Group: "Protocol & Gateway", Label: "C-HTTPS Listen", Type: "string", Help: "Bind address for C-HTTPS ingress.", Reload: "restart", Placeholder: "127.0.0.1:17781"},
 		{Key: "channels.c_https.mitm_enabled", Group: "Protocol & Gateway", Label: "Enable MITM Body Inspection", Type: "bool", Help: "Decrypt HTTPS body for policy/DLP evaluation.", Reload: "restart"},
@@ -1974,7 +2040,7 @@ func buildDashboardSettingsSnapshot(cfg config.Config) map[string]any {
 	}
 }
 
-func updateConfigFromDashboard(configPath string, changes map[string]any) (dashboardConfigWriteResult, error) {
+func updateConfigFromDashboard(configPath string, runtimeStore *runtimeconfig.Store, changes map[string]any) (dashboardConfigWriteResult, error) {
 	if strings.TrimSpace(configPath) == "" {
 		return dashboardConfigWriteResult{}, fmt.Errorf("%w: config path is empty", dashboard.ErrBadSettingsRequest)
 	}
@@ -1982,7 +2048,7 @@ func updateConfigFromDashboard(configPath string, changes map[string]any) (dashb
 	if err != nil {
 		return dashboardConfigWriteResult{}, err
 	}
-	cfg, err := loadConfigForWrite(absPath)
+	fileCfg, err := loadConfigForWrite(absPath)
 	if err != nil {
 		return dashboardConfigWriteResult{}, err
 	}
@@ -1990,25 +2056,71 @@ func updateConfigFromDashboard(configPath string, changes map[string]any) (dashb
 	if len(flat) == 0 {
 		return dashboardConfigWriteResult{}, fmt.Errorf("%w: empty settings patch", dashboard.ErrBadSettingsRequest)
 	}
-	changed, err := applyDashboardSettingsPatch(&cfg, flat)
+	fileChanges, runtimeChanges := splitDashboardSettingsChanges(flat)
+	dashboardRuntimeChanges, singleEntryRuntimeChanges := splitRuntimeSettingsChanges(runtimeChanges)
+	fileChanged := make([]string, 0, len(fileChanges))
+	if len(fileChanges) > 0 {
+		fileChanged, err = applyDashboardSettingsPatch(&fileCfg, fileChanges)
+		if err != nil {
+			return dashboardConfigWriteResult{}, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
+		}
+	}
+	runtimeCfg, _, err := applyStoredRuntimeSettingsSnapshot(fileCfg, runtimeStore)
 	if err != nil {
 		return dashboardConfigWriteResult{}, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
 	}
-	if len(changed) == 0 {
-		return dashboardConfigWriteResult{
-			ConfigPath:    absPath,
-			ChangedFields: []string{},
-		}, nil
-	}
-	if err := cfg.Validate(); err != nil {
+	runtimeCfg, _, err = applyStoredSingleEntryRuntimeSnapshot(runtimeCfg, runtimeStore)
+	if err != nil {
 		return dashboardConfigWriteResult{}, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
 	}
-	if err := writeConfigAtomic(absPath, cfg); err != nil {
-		return dashboardConfigWriteResult{}, err
+	runtimeChanged := make([]string, 0, len(runtimeChanges))
+	if len(dashboardRuntimeChanges) > 0 {
+		updated, patchErr := applyDashboardSettingsPatch(&runtimeCfg, dashboardRuntimeChanges)
+		if patchErr != nil {
+			return dashboardConfigWriteResult{}, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, patchErr)
+		}
+		runtimeChanged = append(runtimeChanged, updated...)
+	}
+	if len(singleEntryRuntimeChanges) > 0 {
+		updated, patchErr := applyDashboardSettingsPatch(&runtimeCfg, singleEntryRuntimeChanges)
+		if patchErr != nil {
+			return dashboardConfigWriteResult{}, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, patchErr)
+		}
+		runtimeChanged = append(runtimeChanged, updated...)
+	}
+	changed := append(append([]string(nil), fileChanged...), runtimeChanged...)
+	sort.Strings(changed)
+	if len(changed) == 0 {
+		return dashboardConfigWriteResult{
+			ConfigPath:           absPath,
+			ChangedFields:        []string{},
+			FileChangedFields:    []string{},
+			RuntimeChangedFields: []string{},
+		}, nil
+	}
+	if err := runtimeCfg.Validate(); err != nil {
+		return dashboardConfigWriteResult{}, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
+	}
+	if len(fileChanged) > 0 {
+		if err := writeConfigAtomic(absPath, fileCfg); err != nil {
+			return dashboardConfigWriteResult{}, err
+		}
+	}
+	if len(dashboardRuntimeChanges) > 0 {
+		if err := saveRuntimeSettingsSnapshot(runtimeStore, runtimeSettingsSnapshotFromConfig(runtimeCfg)); err != nil {
+			return dashboardConfigWriteResult{}, err
+		}
+	}
+	if len(singleEntryRuntimeChanges) > 0 {
+		if err := saveSingleEntryRuntimeSnapshot(runtimeStore, singleEntryRuntimeSnapshotFromConfig(runtimeCfg)); err != nil {
+			return dashboardConfigWriteResult{}, err
+		}
 	}
 	return dashboardConfigWriteResult{
-		ConfigPath:    absPath,
-		ChangedFields: changed,
+		ConfigPath:           absPath,
+		ChangedFields:        changed,
+		FileChangedFields:    append([]string(nil), fileChanged...),
+		RuntimeChangedFields: append([]string(nil), runtimeChanged...),
 	}, nil
 }
 
@@ -2025,7 +2137,7 @@ func flattenDashboardChanges(input map[string]any) map[string]any {
 			if prefix != "" {
 				full = prefix + "." + k
 			}
-			if nested, ok := value.(map[string]any); ok {
+			if nested, ok := value.(map[string]any); ok && !isDBBackedRuntimeSetting(full) {
 				walk(full, nested)
 				continue
 			}
@@ -2065,6 +2177,22 @@ func writeConfigAtomic(path string, cfg config.Config) error {
 		return fmt.Errorf("replace config: %w", err)
 	}
 	return nil
+}
+
+func loadConfigWithRuntimeOverlay(configPath string, accessTokenFallback string, runtimeStore *runtimeconfig.Store) (config.Config, bool, error) {
+	cfg, err := config.LoadUnvalidated(configPath)
+	if err != nil {
+		return config.Config{}, false, err
+	}
+	cfg, generated, err := ensureAccessToken(cfg, accessTokenFallback)
+	if err != nil {
+		return config.Config{}, false, err
+	}
+	cfg, err = applyRuntimeOverlays(cfg, runtimeStore)
+	if err != nil {
+		return config.Config{}, false, err
+	}
+	return cfg, generated, nil
 }
 
 func applyDashboardSettingsPatch(cfg *config.Config, changes map[string]any) ([]string, error) {
@@ -2534,6 +2662,18 @@ func setDashboardSettingValue(cfg *config.Config, key string, value any) error {
 			cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{}
 		}
 		cfg.Channels.SingleEntry.ProtocolRoutes["default"] = strings.TrimSpace(v)
+	case "channels.single_entry.provider_aliases":
+		v, err := castStringMap(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.SingleEntry.ProviderAliases = v
+	case "channels.single_entry.model_aliases":
+		v, err := castStringMap(value)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		cfg.Channels.SingleEntry.ModelAliases = v
 	case "channels.c_https.enabled":
 		v, err := castBool(value)
 		if err != nil {
@@ -2812,6 +2952,31 @@ func castStringSlice(value any) ([]string, error) {
 	}
 }
 
+func castStringMap(value any) (map[string]string, error) {
+	switch v := value.(type) {
+	case map[string]string:
+		return cloneStringMap(v), nil
+	case map[string]any:
+		out := make(map[string]string, len(v))
+		for key, raw := range v {
+			trimmed := strings.TrimSpace(key)
+			if trimmed == "" {
+				continue
+			}
+			str, ok := raw.(string)
+			if !ok {
+				return nil, errors.New("must be string map")
+			}
+			out[trimmed] = strings.TrimSpace(str)
+		}
+		return cloneStringMap(out), nil
+	case nil:
+		return map[string]string{}, nil
+	default:
+		return nil, errors.New("must be string map")
+	}
+}
+
 func dashboardSettingValue(cfg config.Config, key string) (any, bool) {
 	switch key {
 	case "mode":
@@ -2956,6 +3121,10 @@ func dashboardSettingValue(cfg config.Config, key string) (any, bool) {
 		return strings.TrimSpace(cfg.Channels.SingleEntry.ProtocolRoutes["claude_code"]), true
 	case "channels.single_entry.protocol_routes.default":
 		return strings.TrimSpace(cfg.Channels.SingleEntry.ProtocolRoutes["default"]), true
+	case "channels.single_entry.provider_aliases":
+		return cloneStringMap(cfg.Channels.SingleEntry.ProviderAliases), true
+	case "channels.single_entry.model_aliases":
+		return cloneStringMap(cfg.Channels.SingleEntry.ModelAliases), true
 	case "channels.c_https.enabled":
 		return cfg.Channels.CHTTPS.Enabled, true
 	case "channels.c_https.listen":
@@ -3025,6 +3194,7 @@ func classifyDashboardSettingsChanges(changed []string, outcome runtimeReloadOut
 func reloadRuntimeConfigFromPath(
 	source string,
 	absConfigPath string,
+	runtimeStore *runtimeconfig.Store,
 	state *runtimeState,
 	dash *dashboard.Server,
 	costEngine *cost.Engine,
@@ -3034,11 +3204,7 @@ func reloadRuntimeConfigFromPath(
 	channelStatus *channelStatusTracker,
 ) (runtimeReloadOutcome, error) {
 	oldCfg := state.Config()
-	newCfg, err := config.Load(absConfigPath)
-	if err != nil {
-		return runtimeReloadOutcome{}, err
-	}
-	newCfg, generated, err := ensureAccessToken(newCfg, oldCfg.Console.AccessToken)
+	newCfg, generated, err := loadConfigWithRuntimeOverlay(absConfigPath, oldCfg.Console.AccessToken, runtimeStore)
 	if err != nil {
 		return runtimeReloadOutcome{}, err
 	}
@@ -3115,6 +3281,8 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	merged.Console.AutoGenerateToken = newCfg.Console.AutoGenerateToken
 	merged.Cost = newCfg.Cost
 	merged.Semantic.Enabled = newCfg.Semantic.Enabled
+	merged.Semantic.QueueSize = newCfg.Semantic.QueueSize
+	merged.Semantic.Workers = newCfg.Semantic.Workers
 	merged.Semantic.WindowSeconds = newCfg.Semantic.WindowSeconds
 	merged.Semantic.RiskThreshold = newCfg.Semantic.RiskThreshold
 	merged.Semantic.RiskyBurst = newCfg.Semantic.RiskyBurst
@@ -3234,12 +3402,6 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	}
 	if oldCfg.HostGuard.PollIntervalSeconds != newCfg.HostGuard.PollIntervalSeconds {
 		ignored = append(ignored, "host_guard.poll_interval_seconds")
-	}
-	if oldCfg.Semantic.QueueSize != newCfg.Semantic.QueueSize {
-		ignored = append(ignored, "semantic.queue_size")
-	}
-	if oldCfg.Semantic.Workers != newCfg.Semantic.Workers {
-		ignored = append(ignored, "semantic.workers")
 	}
 	return merged, ignored
 }

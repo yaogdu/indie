@@ -28,6 +28,12 @@ type Store struct {
 	db *sql.DB
 }
 
+type Document struct {
+	Key       string    `json:"key"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Payload   string    `json:"payload"`
+}
+
 type Version struct {
 	ID                  int64     `json:"id"`
 	CreatedAt           time.Time `json:"created_at"`
@@ -112,6 +118,50 @@ func (s *Store) Close() error {
 		return nil
 	}
 	return s.db.Close()
+}
+
+func (s *Store) GetDocument(key string) (Document, bool, error) {
+	if s == nil || s.db == nil {
+		return Document{}, false, errors.New("store is not initialized")
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return Document{}, false, errors.New("document key is required")
+	}
+	row := s.db.QueryRow(`SELECT key_name, updated_unix, payload_json FROM runtime_documents WHERE key_name = ?`, key)
+	var item Document
+	var updatedUnix int64
+	if err := row.Scan(&item.Key, &updatedUnix, &item.Payload); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Document{}, false, nil
+		}
+		return Document{}, false, err
+	}
+	item.UpdatedAt = time.Unix(updatedUnix, 0).UTC()
+	return item, true, nil
+}
+
+func (s *Store) PutDocument(key, payload string) (Document, error) {
+	if s == nil || s.db == nil {
+		return Document{}, errors.New("store is not initialized")
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return Document{}, errors.New("document key is required")
+	}
+	now := time.Now().UTC().Unix()
+	payload = strings.TrimSpace(payload)
+	if payload == "" {
+		payload = "{}"
+	}
+	if _, err := s.db.Exec(`INSERT INTO runtime_documents (key_name, updated_unix, payload_json) VALUES (?, ?, ?) ON CONFLICT(key_name) DO UPDATE SET updated_unix = excluded.updated_unix, payload_json = excluded.payload_json`, key, now, payload); err != nil {
+		return Document{}, err
+	}
+	return Document{
+		Key:       key,
+		UpdatedAt: time.Unix(now, 0).UTC(),
+		Payload:   payload,
+	}, nil
 }
 
 func (s *Store) RecordVersion(v Version) (Version, error) {
@@ -409,6 +459,11 @@ func initSchema(db *sql.DB) error {
 			rollback_of_version_id INTEGER NOT NULL DEFAULT 0
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_config_versions_scope_path_created ON config_versions(scope, path, created_unix DESC);`,
+		`CREATE TABLE IF NOT EXISTS runtime_documents (
+			key_name TEXT PRIMARY KEY,
+			updated_unix INTEGER NOT NULL,
+			payload_json TEXT NOT NULL DEFAULT '{}'
+		);`,
 		`CREATE TABLE IF NOT EXISTS policy_suggestions (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			created_unix INTEGER NOT NULL,

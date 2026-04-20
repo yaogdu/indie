@@ -434,7 +434,7 @@ func Default() Config {
 	}
 }
 
-func Load(path string) (Config, error) {
+func LoadUnvalidated(path string) (Config, error) {
 	cfg := Default()
 	if path == "" {
 		return cfg, nil
@@ -448,6 +448,14 @@ func Load(path string) (Config, error) {
 		return cfg, fmt.Errorf("parse config: %w", err)
 	}
 	applyPathDefaults(&cfg, path)
+	return cfg, nil
+}
+
+func Load(path string) (Config, error) {
+	cfg, err := LoadUnvalidated(path)
+	if err != nil {
+		return cfg, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
 	}

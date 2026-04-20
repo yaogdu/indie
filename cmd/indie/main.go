@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"indie/internal/auth"
@@ -38,6 +39,11 @@ func main() {
 	case "policy":
 		if err := runPolicy(os.Args[2:], os.Stdout); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "indie policy error: %v\n", err)
+			os.Exit(1)
+		}
+	case "runtime":
+		if err := runRuntime(os.Args[2:], os.Stdout); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "indie runtime error: %v\n", err)
 			os.Exit(1)
 		}
 	case "version":
@@ -73,15 +79,12 @@ func runExec(args []string) error {
 		return fmt.Errorf("missing child command after \"--\"")
 	}
 
-	cfg, err := config.Load(*configPath)
+	cfg, err := config.LoadUnvalidated(*configPath)
 	if err != nil {
 		return err
 	}
 	if *protocol != "" {
 		cfg.Protocol = *protocol
-		if err := cfg.Validate(); err != nil {
-			return err
-		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -178,6 +181,41 @@ Usage:
   indie token [--bytes 32]
   indie policy validate [--file ./policy.default.yaml]
   indie policy test [--file ./policy.default.yaml] [--payload "rm -rf /tmp"]
+  indie runtime migrate [--config ./indie.yaml] [--strip-yaml=true]
   indie version
 `)
+}
+
+func runRuntime(args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return fmt.Errorf("missing runtime subcommand")
+	}
+	switch args[0] {
+	case "migrate":
+		return runRuntimeMigrate(args[1:], stdout)
+	default:
+		return fmt.Errorf("unsupported runtime subcommand %q", args[0])
+	}
+}
+
+func runRuntimeMigrate(args []string, stdout io.Writer) error {
+	flagSet := flag.NewFlagSet("runtime migrate", flag.ContinueOnError)
+	flagSet.SetOutput(os.Stderr)
+	configPath := flagSet.String("config", "./indie.yaml", "path to indie.yaml")
+	stripYAML := flagSet.Bool("strip-yaml", true, "remove DB-backed runtime settings from YAML after writing them to DB")
+	if err := flagSet.Parse(args); err != nil {
+		return err
+	}
+	result, err := runner.MigrateRuntimeSettingsToDB(*configPath, *stripYAML)
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(stdout, "config_path=%s\n", result.ConfigPath)
+	_, _ = fmt.Fprintf(stdout, "sqlite_path=%s\n", result.SQLitePath)
+	_, _ = fmt.Fprintf(stdout, "documents=%s\n", strings.Join(result.Documents, ","))
+	_, _ = fmt.Fprintf(stdout, "stripped_fields=%d\n", len(result.StrippedFields))
+	for _, field := range result.StrippedFields {
+		_, _ = fmt.Fprintln(stdout, field)
+	}
+	return nil
 }

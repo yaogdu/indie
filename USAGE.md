@@ -101,6 +101,28 @@ bash ./scripts/dashboard_seed_demo.sh \
 ```
 
 
+## 2.2 Runtime 配置一次性迁移
+
+如果你已经把一部分 runtime 配置迁到 DB，推荐先执行一次迁移，再启动 sidecar：
+
+```bash
+./bin/indie runtime migrate --config ./indie.yaml --strip-yaml=true
+```
+
+这个命令会做两件事：
+- 把已迁移的 runtime 字段写入 SQLite `runtime_documents`
+- 从 `indie.yaml` 中剔除这些字段，避免后续继续维护两份来源
+
+迁移完成后，正常启动即可：
+
+```bash
+./bin/indie exec --config ./indie.yaml -- cat
+```
+
+说明：
+- 这是一次性迁移，不是每次启动都执行。
+- `indie.yaml` 仍然保留 bootstrap / restart-required 配置，例如监听地址、证书路径、policy 文件、dashboard token 等。
+
 ## 3. 可选：本地 SLM 验收
 
 ```bash
@@ -507,3 +529,4 @@ args = [
 
 - 工具正常返回 `echo: hello indie`
 - Dashboard 再新增一条 `ALLOW` 审计记录
+

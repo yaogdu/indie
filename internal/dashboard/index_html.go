@@ -368,18 +368,24 @@ const indexHTML = `<!doctype html>
       word-break: break-all;
     }
 
+    .traffic-hotspots-grid {
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      align-items: start;
+      margin-top: 8px;
+    }
+
     .traffic-hot-card {
       border: 1px solid var(--line);
       border-radius: 12px;
       background: linear-gradient(180deg, #ffffff 0%, #f7fbff 100%);
-      padding: 12px;
+      padding: 14px;
       box-shadow: 0 8px 24px rgba(16, 35, 56, 0.05);
-      min-height: 148px;
+      min-height: 168px;
     }
 
     .traffic-hot-card h4 {
-      margin: 0 0 10px;
-      font-size: 13px;
+      margin: 0 0 8px;
+      font-size: 14px;
       color: #1e3b59;
     }
 
@@ -390,10 +396,10 @@ const indexHTML = `<!doctype html>
 
     .traffic-hot-card .ops-row {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 8px;
-      align-items: baseline;
-      padding: 7px 0;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+      align-items: start;
+      padding: 9px 0;
       border-top: 1px dashed #d7e3ec;
     }
 
@@ -404,15 +410,49 @@ const indexHTML = `<!doctype html>
 
     .traffic-hot-card .ops-row .k {
       min-width: 0;
+      display: grid;
+      gap: 2px;
+    }
+
+    .traffic-hot-card .ops-row .k-main,
+    .traffic-hot-card .ops-row .k-extra {
+      display: block;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .traffic-hot-card .ops-row .k-main {
       color: #294765;
+      font-weight: 700;
+      font-size: 13px;
+    }
+
+    .traffic-hot-card .ops-row .k-extra {
+      color: var(--muted);
+      font-size: 12px;
     }
 
     .traffic-hot-card .ops-row .v {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px 12px;
+      flex-wrap: wrap;
+      text-align: left;
+    }
+
+    .traffic-hot-card .ops-row .v .count {
+      color: #102338;
+      font-weight: 700;
+      font-size: 13px;
       white-space: nowrap;
-      text-align: right;
+    }
+
+    .traffic-hot-card .ops-row .v .time {
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
     }
 
     .table-section .table-title {
@@ -2420,8 +2460,22 @@ const indexHTML = `<!doctype html>
     function trafficHotKey(label, extra) {
       const main = String(label == null ? '' : label).trim() || '-';
       const suffix = String(extra == null ? '' : extra).trim();
-      const full = suffix ? (main + ' · ' + suffix) : main;
-      return '<span class="k" title="' + esc(full) + '">' + esc(shortPreview(full)) + '</span>';
+      const attrs = ' title="' + esc(suffix ? (main + ' · ' + suffix) : main) + '"';
+      let html = '<span class="k"' + attrs + '>' +
+        '<span class="k-main">' + esc(shortPreview(main, 44)) + '</span>';
+      if (suffix) {
+        html += '<span class="k-extra">' + esc(shortPreview(suffix, 40)) + '</span>';
+      }
+      html += '</span>';
+      return html;
+    }
+
+    function trafficHotMeta(row) {
+      const count = Math.trunc(Number(row && row.count || 0));
+      return '<span class="v">' +
+        '<span class="count">' + esc(bi(String(count) + ' req', String(count) + ' 次请求')) + '</span>' +
+        '<span class="time">' + esc(fmtTime(row && row.lastSeen)) + '</span>' +
+      '</span>';
     }
 
     function renderTrafficHotspots(filtered) {
@@ -2455,19 +2509,19 @@ const indexHTML = `<!doctype html>
       };
       root.innerHTML = [
         section('Active Sessions', sessions, function(row) {
-          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + trafficHotMeta(row) + '</div>';
         }),
         section('Active Repos', repos, function(row) {
-          return '<div class="ops-row">' + trafficHotKey(row.key, '') + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+          return '<div class="ops-row">' + trafficHotKey(row.key, '') + trafficHotMeta(row) + '</div>';
         }),
         section('Active API Keys', keys, function(row) {
-          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + trafficHotMeta(row) + '</div>';
         }),
         section('Active Nodes', nodes, function(row) {
-          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + trafficHotMeta(row) + '</div>';
         }),
         section('Active Models', models, function(row) {
-          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + '<span class="v">' + esc(String(row.count)) + ' req · ' + esc(fmtTime(row.lastSeen)) + '</span></div>';
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + trafficHotMeta(row) + '</div>';
         })
       ].join('');
     }
@@ -3646,7 +3700,20 @@ const indexHTML = `<!doctype html>
         return value.map(function(x) { return String(x || '').trim(); }).filter(Boolean);
       }
       const text = String(value == null ? '' : value);
-      return text.split(/[,\n;]/).map(function(x) { return x.trim(); }).filter(Boolean);
+      return text.split(/[,
+;]/).map(function(x) { return x.trim(); }).filter(Boolean);
+    }
+
+    function normalizeStringMap(value) {
+      const out = {};
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+      Object.keys(value).sort().forEach(function(key) {
+        const nextKey = String(key || '').trim();
+        if (!nextKey) return;
+        const nextValue = String(value[key] == null ? '' : value[key]).trim();
+        out[nextKey] = nextValue;
+      });
+      return out;
     }
 
     function valueForField(field, values) {
@@ -3672,7 +3739,16 @@ const indexHTML = `<!doctype html>
           '</select>';
       }
       if (type === 'string_list') {
-        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(bilingualLabel('one item per line')) + '">' + esc(normalizeList(value).join('\n')) + '</textarea>';
+        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(bilingualLabel('one item per line')) + '">' + esc(normalizeList(value).join('
+')) + '</textarea>';
+      }
+      if (type === 'string_map') {
+        const normalizedMap = normalizeStringMap(value);
+        const lines = Object.keys(normalizedMap).map(function(key) {
+          return key + '=' + String(normalizedMap[key] || '');
+        });
+        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(field.placeholder || 'alias=provider') + '">' + esc(lines.join('
+')) + '</textarea>';
       }
       const inputType = (type === 'password') ? 'password' : ((type === 'int' || type === 'int64' || type === 'float') ? 'number' : 'text');
       const step = type === 'float' ? 'any' : '1';
@@ -3764,12 +3840,34 @@ const indexHTML = `<!doctype html>
       if (type === 'string_list') {
         return normalizeList(raw);
       }
+      if (type === 'string_map') {
+        const out = {};
+        raw.split(/?
+/).forEach(function(line, idx) {
+          const text = String(line || '').trim();
+          if (!text) return;
+          const pos = text.indexOf('=');
+          if (pos <= 0) {
+            throw new Error(bi(field.label + ' line ' + String(idx + 1) + ' must be alias=provider', field.label + ' 第 ' + String(idx + 1) + ' 行必须为 alias=provider'));
+          }
+          const key = text.slice(0, pos).trim();
+          const value = text.slice(pos + 1).trim();
+          if (!key) {
+            throw new Error(bi(field.label + ' line ' + String(idx + 1) + ' alias is required', field.label + ' 第 ' + String(idx + 1) + ' 行 alias 不能为空'));
+          }
+          out[key] = value;
+        });
+        return normalizeStringMap(out);
+      }
       return raw;
     }
 
     function valuesEqual(a, b) {
       if (Array.isArray(a) || Array.isArray(b)) {
         return JSON.stringify(normalizeList(a)) === JSON.stringify(normalizeList(b));
+      }
+      if ((a && typeof a === 'object' && !Array.isArray(a)) || (b && typeof b === 'object' && !Array.isArray(b))) {
+        return JSON.stringify(normalizeStringMap(a)) === JSON.stringify(normalizeStringMap(b));
       }
       return String(a == null ? '' : a) === String(b == null ? '' : b);
     }
@@ -4646,7 +4744,7 @@ const indexHTML = `<!doctype html>
           <button id="btn_traffic_clear">Clear Filters</button>
         </div>
         <div id="traffic_summary" class="traffic-summary"></div>
-        <div id="traffic_hotspots" class="ops-grid" style="grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top:8px;"></div>
+        <div id="traffic_hotspots" class="ops-grid traffic-hotspots-grid"></div>
         <div class="traffic-summary">
           <select id="traffic_page_size">
             <option value="50">Traffic Page Size: 50</option>

@@ -47053,3 +47053,9 @@
 {"time":"2026-04-17T14:53:50.110255+08:00","level":"INFO","msg":"config_reloaded","config_path":"/Users/tobyd/Documents/agents/indie/indie.yaml","source":"fsnotify"}
 {"time":"2026-04-17T14:54:22.467789+08:00","level":"INFO","msg":"config_reloaded_runtime","source":"fsnotify","policy_file":"/Users/tobyd/Documents/agents/indie/policy.default.yaml","ignored_count":0}
 {"time":"2026-04-17T14:54:22.46833+08:00","level":"INFO","msg":"config_reloaded","config_path":"/Users/tobyd/Documents/agents/indie/indie.yaml","source":"fsnotify"}
+{"time":"2026-04-20T10:31:41.643424+08:00","level":"INFO","msg":"dashboard_request","trace_id":"b528a527376645eb","method":"GET","path":"/","status":200,"duration_ms":11,"remote_addr":"127.0.0.1:54436"}
+{"time":"2026-04-20T10:31:42.186886+08:00","level":"INFO","msg":"dashboard_request","trace_id":"132483697bcdc0f0","method":"GET","path":"/api/ui/schema","status":401,"duration_ms":1,"remote_addr":"127.0.0.1:54436"}
+{"time":"2026-04-20T10:31:42.221691+08:00","level":"INFO","msg":"dashboard_request","trace_id":"ee23c2e0bf3dad6f","method":"GET","path":"/favicon.ico","status":200,"duration_ms":0,"remote_addr":"127.0.0.1:54436"}
+{"time":"2026-04-20T10:31:56.324257+08:00","level":"INFO","msg":"dashboard_request","trace_id":"6b56bab816e85f8b","method":"POST","path":"/api/auth/login","status":401,"duration_ms":1,"remote_addr":"127.0.0.1:54436"}
+{"time":"2026-04-20T13:32:42.408854+08:00","level":"INFO","msg":"config_reloaded_runtime","source":"fsnotify","policy_file":"/Users/tobyd/Documents/agents/indie/policy.default.yaml","ignored_count":0}
+{"time":"2026-04-20T13:32:42.409255+08:00","level":"INFO","msg":"config_reloaded","config_path":"/Users/tobyd/Documents/agents/indie/indie.yaml","source":"fsnotify"}

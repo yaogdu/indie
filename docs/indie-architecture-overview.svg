@@ -1,0 +1,300 @@
+<svg width="2200" height="1760" viewBox="0 0 1600 1280" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#8fa3bf" flood-opacity="0.18"/>
+    </filter>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0 0L10 5L0 10V0Z" fill="#6C7D99"/>
+    </marker>
+    <style>
+      .title { font: 700 56px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #2E3440; }
+      .layer-cn { font: 700 26px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #2E3440; }
+      .layer-en { font: 500 18px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #6E7B8E; }
+      .card-title { font: 700 24px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #344054; }
+      .card-sub { font: 500 16px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #667085; }
+      .entry-title { font: 700 22px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #344054; }
+      .entry-sub { font: 500 15px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #667085; }
+      .mini-title { font: 700 19px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #344054; }
+      .mini-sub { font: 500 14px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #667085; }
+      .module-title { font: 700 23px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #344054; }
+      .module-sub { font: 500 15px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #667085; }
+      .runtime-title { font: 700 32px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #233044; }
+      .runtime-sub { font: 500 18px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #4C5D74; }
+      .security-title { font: 700 22px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #8A4B13; }
+      .security-sub { font: 500 15px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #9D6A35; }
+      .provider-title { font: 700 18px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #344054; }
+      .provider-sub { font: 500 13px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #667085; }
+      .line { stroke: #6C7D99; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow); }
+      .soft-line { stroke: #95A2B5; stroke-width: 3.5; stroke-linecap: round; stroke-dasharray: 8 7; }
+    </style>
+  </defs>
+
+  <rect width="1600" height="1280" rx="28" fill="#F7F8FC"/>
+  <text x="800" y="72" text-anchor="middle" class="title">indie Agent 整体架构图</text>
+
+  <!-- Layer labels -->
+  <g filter="url(#shadow)">
+    <rect x="24" y="122" width="132" height="112" rx="18" fill="#E8F0D8" stroke="#B7C89A"/>
+    <text x="90" y="162" text-anchor="middle" class="layer-cn">入口层</text>
+    <text x="90" y="188" text-anchor="middle" class="layer-en">Entry Layer</text>
+
+    <rect x="24" y="252" width="132" height="78" rx="18" fill="#DDE8CE" stroke="#AEC08B"/>
+    <text x="90" y="282" text-anchor="middle" class="layer-cn">会话 / 路由</text>
+    <text x="90" y="306" text-anchor="middle" class="layer-en">Session &amp; Routing</text>
+
+    <rect x="24" y="342" width="132" height="300" rx="18" fill="#CFE2FB" stroke="#8FB6E8"/>
+    <text x="90" y="390" text-anchor="middle" class="layer-cn">运行时核心</text>
+    <text x="90" y="418" text-anchor="middle" class="layer-en">Agent Runtime</text>
+    <text x="90" y="440" text-anchor="middle" class="layer-en">Core</text>
+
+    <rect x="24" y="660" width="132" height="86" rx="18" fill="#DFF1E2" stroke="#A7CFAA"/>
+    <text x="90" y="694" text-anchor="middle" class="layer-cn">运维能力</text>
+    <text x="90" y="718" text-anchor="middle" class="layer-en">Ops Capability</text>
+
+    <rect x="24" y="764" width="132" height="86" rx="18" fill="#E4F2D8" stroke="#B5D199"/>
+    <text x="90" y="798" text-anchor="middle" class="layer-cn">执行 / 通道</text>
+    <text x="90" y="822" text-anchor="middle" class="layer-en">Execution / Channel</text>
+
+    <rect x="24" y="868" width="132" height="92" rx="18" fill="#DDE4F6" stroke="#B0BDD9"/>
+    <text x="90" y="904" text-anchor="middle" class="layer-cn">状态层</text>
+    <text x="90" y="928" text-anchor="middle" class="layer-en">Persist &amp; State</text>
+
+    <rect x="24" y="978" width="132" height="96" rx="18" fill="#E8E3F8" stroke="#C2B6E6"/>
+    <text x="90" y="1016" text-anchor="middle" class="layer-cn">模型 / 提供方</text>
+    <text x="90" y="1042" text-anchor="middle" class="layer-en">Model / Provider</text>
+  </g>
+
+  <!-- Entry row -->
+  <rect x="178" y="122" width="1392" height="124" rx="22" fill="#F0ECFA" stroke="#D2C7EE"/>
+  <g filter="url(#shadow)">
+    <rect x="198" y="138" width="198" height="88" rx="16" fill="#FFFFFF" stroke="#D5CBF1"/>
+    <text x="297" y="166" text-anchor="middle" class="entry-title">Agent Clients</text>
+    <text x="297" y="189" text-anchor="middle" class="entry-sub">Codex / Claude Code</text>
+    <text x="297" y="208" text-anchor="middle" class="entry-sub">MCP Host</text>
+
+    <rect x="414" y="138" width="160" height="88" rx="16" fill="#FFFFFF" stroke="#D5CBF1"/>
+    <text x="494" y="166" text-anchor="middle" class="entry-title">CLI / Dashboard</text>
+    <text x="494" y="189" text-anchor="middle" class="entry-sub">indie exec</text>
+    <text x="494" y="208" text-anchor="middle" class="entry-sub">Web console</text>
+
+    <rect x="592" y="138" width="176" height="88" rx="16" fill="#FFFFFF" stroke="#D5CBF1"/>
+    <text x="680" y="166" text-anchor="middle" class="entry-title">L-IPC</text>
+    <text x="680" y="189" text-anchor="middle" class="entry-sub">stdio</text>
+    <text x="680" y="208" text-anchor="middle" class="entry-sub">MCP 子进程</text>
+
+    <rect x="786" y="138" width="208" height="88" rx="16" fill="#FFFFFF" stroke="#D5CBF1"/>
+    <text x="890" y="166" text-anchor="middle" class="entry-title">L-HTTP</text>
+    <text x="890" y="189" text-anchor="middle" class="entry-sub">/rpc / tools/call</text>
+    <text x="890" y="208" text-anchor="middle" class="entry-sub">single-entry</text>
+
+    <rect x="1012" y="138" width="200" height="88" rx="16" fill="#FFFFFF" stroke="#D5CBF1"/>
+    <text x="1112" y="166" text-anchor="middle" class="entry-title">C-HTTPS</text>
+    <text x="1112" y="189" text-anchor="middle" class="entry-sub">CONNECT / Proxy</text>
+    <text x="1112" y="208" text-anchor="middle" class="entry-sub">MITM</text>
+
+    <rect x="1230" y="138" width="196" height="88" rx="16" fill="#FFFFFF" stroke="#D5CBF1"/>
+    <text x="1328" y="166" text-anchor="middle" class="entry-title">HOST-GUARD</text>
+    <text x="1328" y="198" text-anchor="middle" class="entry-sub">/v1/host-guard/event</text>
+  </g>
+
+  <!-- Routing row -->
+  <rect x="178" y="252" width="1084" height="72" rx="22" fill="#EAF5F6" stroke="#BDDDE3"/>
+  <g filter="url(#shadow)">
+    <rect x="206" y="268" width="170" height="40" rx="12" fill="#FFFFFF" stroke="#BFD7DE"/>
+    <text x="291" y="294" text-anchor="middle" class="mini-title">Protocol Detect</text>
+
+    <rect x="394" y="268" width="182" height="40" rx="12" fill="#FFFFFF" stroke="#BFD7DE"/>
+    <text x="485" y="294" text-anchor="middle" class="mini-title">Session Window</text>
+
+    <rect x="594" y="268" width="182" height="40" rx="12" fill="#FFFFFF" stroke="#BFD7DE"/>
+    <text x="685" y="294" text-anchor="middle" class="mini-title">Approval Cache</text>
+
+    <rect x="794" y="268" width="182" height="40" rx="12" fill="#FFFFFF" stroke="#BFD7DE"/>
+    <text x="885" y="294" text-anchor="middle" class="mini-title">Risk Window</text>
+
+    <rect x="994" y="268" width="240" height="40" rx="12" fill="#FFFFFF" stroke="#BFD7DE"/>
+    <text x="1114" y="294" text-anchor="middle" class="mini-title">Config History / Metrics</text>
+  </g>
+
+  <!-- Security sidebar -->
+  <rect x="1282" y="252" width="288" height="598" rx="24" fill="#FFF1E4" stroke="#F2C9A1"/>
+  <text x="1426" y="288" text-anchor="middle" class="card-title" fill="#8A4B13">安全层</text>
+  <text x="1426" y="312" text-anchor="middle" class="card-sub" fill="#9D6A35">Security / Enforcement</text>
+
+  <g filter="url(#shadow)">
+    <rect x="1310" y="338" width="232" height="68" rx="16" fill="#FFFFFF" stroke="#F0C18D"/>
+    <text x="1426" y="366" text-anchor="middle" class="security-title">AUTH</text>
+    <text x="1426" y="389" text-anchor="middle" class="security-sub">Dashboard Token / Login Cookie</text>
+
+    <rect x="1310" y="420" width="232" height="68" rx="16" fill="#FFFFFF" stroke="#F0C18D"/>
+    <text x="1426" y="448" text-anchor="middle" class="security-title">POLICY ENGINE</text>
+    <text x="1426" y="471" text-anchor="middle" class="security-sub">YAML rules / P0 / Triad</text>
+
+    <rect x="1310" y="502" width="232" height="68" rx="16" fill="#FFFFFF" stroke="#F0C18D"/>
+    <text x="1426" y="530" text-anchor="middle" class="security-title">APPROVAL</text>
+    <text x="1426" y="553" text-anchor="middle" class="security-sub">HITL / Pending / Timeout / Nonce</text>
+
+    <rect x="1310" y="584" width="232" height="68" rx="16" fill="#FFFFFF" stroke="#F0C18D"/>
+    <text x="1426" y="612" text-anchor="middle" class="security-title">SANDBOX</text>
+    <text x="1426" y="635" text-anchor="middle" class="security-sub">Child Process / Channel Boundary</text>
+
+    <rect x="1310" y="666" width="232" height="68" rx="16" fill="#FFFFFF" stroke="#F0C18D"/>
+    <text x="1426" y="694" text-anchor="middle" class="security-title">DECISION</text>
+    <text x="1426" y="717" text-anchor="middle" class="security-sub">ALLOW / DENY / APPROVE / UNBLOCK</text>
+
+    <rect x="1310" y="748" width="232" height="68" rx="16" fill="#FFFFFF" stroke="#F0C18D"/>
+    <text x="1426" y="776" text-anchor="middle" class="security-title">RUNTIME STATE</text>
+    <text x="1426" y="799" text-anchor="middle" class="security-sub">approval / cost / semantic</text>
+  </g>
+
+  <!-- Runtime core -->
+  <rect x="178" y="342" width="1084" height="300" rx="24" fill="#DDEEFF" stroke="#9DC4F1"/>
+  <text x="206" y="376" class="card-title">Agent Runtime Core</text>
+  <rect x="214" y="388" width="1012" height="92" rx="18" fill="#BFD9F8" stroke="#8CB6E9"/>
+  <text x="720" y="430" text-anchor="middle" class="runtime-title">INDIE</text>
+  <text x="720" y="454" text-anchor="middle" class="runtime-sub">policy / approval / audit / dashboard / cost / semantic / hot reload</text>
+
+  <g filter="url(#shadow)">
+    <rect x="198" y="504" width="164" height="124" rx="16" fill="#FFFFFF" stroke="#A9C6EA"/>
+    <text x="280" y="538" text-anchor="middle" class="module-title">POLICY</text>
+    <text x="280" y="562" text-anchor="middle" class="module-sub">YAML rules / ABAC</text>
+    <text x="280" y="580" text-anchor="middle" class="module-sub">P0 / Triad</text>
+    <text x="280" y="598" text-anchor="middle" class="module-sub">fail mode</text>
+
+    <rect x="372" y="504" width="164" height="124" rx="16" fill="#FFFFFF" stroke="#A9C6EA"/>
+    <text x="454" y="538" text-anchor="middle" class="module-title">APPROVAL</text>
+    <text x="454" y="562" text-anchor="middle" class="module-sub">pending queue / cache</text>
+    <text x="454" y="580" text-anchor="middle" class="module-sub">Feishu / timeout</text>
+
+    <rect x="546" y="504" width="164" height="124" rx="16" fill="#FFFFFF" stroke="#A9C6EA"/>
+    <text x="628" y="538" text-anchor="middle" class="module-title">AUDIT</text>
+    <text x="628" y="562" text-anchor="middle" class="module-sub">SQLite / hash chain</text>
+    <text x="628" y="580" text-anchor="middle" class="module-sub">timeline / export</text>
+
+    <rect x="720" y="504" width="164" height="124" rx="16" fill="#FFFFFF" stroke="#A9C6EA"/>
+    <text x="802" y="538" text-anchor="middle" class="module-title">DASHBOARD</text>
+    <text x="802" y="562" text-anchor="middle" class="module-sub">Overview / Traffic</text>
+    <text x="802" y="580" text-anchor="middle" class="module-sub">Approvals / Settings</text>
+
+    <rect x="894" y="504" width="164" height="124" rx="16" fill="#FFFFFF" stroke="#A9C6EA"/>
+    <text x="976" y="538" text-anchor="middle" class="module-title">COST</text>
+    <text x="976" y="562" text-anchor="middle" class="module-sub">budget guard / repo</text>
+    <text x="976" y="580" text-anchor="middle" class="module-sub">session / api_key / model</text>
+
+    <rect x="1068" y="504" width="164" height="124" rx="16" fill="#FFFFFF" stroke="#A9C6EA"/>
+    <text x="1150" y="538" text-anchor="middle" class="module-title">SEMANTIC</text>
+    <text x="1150" y="562" text-anchor="middle" class="module-sub">drift / blocked session</text>
+    <text x="1150" y="580" text-anchor="middle" class="module-sub">SSE analyzer</text>
+  </g>
+
+  <!-- Ops capability layer -->
+  <rect x="178" y="660" width="1084" height="86" rx="24" fill="#E7F6E8" stroke="#B7D9BC"/>
+  <g filter="url(#shadow)">
+    <rect x="198" y="678" width="246" height="50" rx="14" fill="#FFFFFF" stroke="#B7D9BC"/>
+    <text x="321" y="709" text-anchor="middle" class="mini-title">PRICING SYNC</text>
+
+    <rect x="462" y="678" width="246" height="50" rx="14" fill="#FFFFFF" stroke="#B7D9BC"/>
+    <text x="585" y="709" text-anchor="middle" class="mini-title">EGRESS TRUST STORE</text>
+
+    <rect x="726" y="678" width="246" height="50" rx="14" fill="#FFFFFF" stroke="#B7D9BC"/>
+    <text x="849" y="709" text-anchor="middle" class="mini-title">SYMBOL MAPS</text>
+
+    <rect x="990" y="678" width="236" height="50" rx="14" fill="#FFFFFF" stroke="#B7D9BC"/>
+    <text x="1108" y="709" text-anchor="middle" class="mini-title">SSE ANALYZER</text>
+  </g>
+
+  <!-- Execution/channel layer -->
+  <rect x="178" y="764" width="1084" height="86" rx="24" fill="#EEF7E3" stroke="#C5D9A8"/>
+  <g filter="url(#shadow)">
+    <rect x="198" y="782" width="246" height="50" rx="14" fill="#FFFFFF" stroke="#C5D9A8"/>
+    <text x="321" y="809" text-anchor="middle" class="mini-title">CHILD COMMAND</text>
+    <text x="321" y="827" text-anchor="middle" class="mini-sub">indie exec -- child process</text>
+
+    <rect x="462" y="782" width="246" height="50" rx="14" fill="#FFFFFF" stroke="#C5D9A8"/>
+    <text x="585" y="809" text-anchor="middle" class="mini-title">L-HTTP API</text>
+    <text x="585" y="827" text-anchor="middle" class="mini-sub">/rpc / /v1/tools/call</text>
+
+    <rect x="726" y="782" width="246" height="50" rx="14" fill="#FFFFFF" stroke="#C5D9A8"/>
+    <text x="849" y="809" text-anchor="middle" class="mini-title">CONNECT / MITM</text>
+    <text x="849" y="827" text-anchor="middle" class="mini-sub">proxy / reverse proxy / tunnel</text>
+
+    <rect x="990" y="782" width="236" height="50" rx="14" fill="#FFFFFF" stroke="#C5D9A8"/>
+    <text x="1108" y="809" text-anchor="middle" class="mini-title">HOST-GUARD EVENT</text>
+    <text x="1108" y="827" text-anchor="middle" class="mini-sub">local exec reporting</text>
+  </g>
+
+  <!-- State layer -->
+  <rect x="178" y="868" width="1392" height="92" rx="24" fill="#E7EBFA" stroke="#C3CCE8"/>
+  <g filter="url(#shadow)">
+    <rect x="198" y="888" width="250" height="52" rx="14" fill="#FFFFFF" stroke="#C3CCE8"/>
+    <text x="323" y="917" text-anchor="middle" class="mini-title">SQLITE</text>
+    <text x="323" y="935" text-anchor="middle" class="mini-sub">audit / approval / config history</text>
+
+    <rect x="466" y="888" width="250" height="52" rx="14" fill="#FFFFFF" stroke="#C3CCE8"/>
+    <text x="591" y="917" text-anchor="middle" class="mini-title">JSONL / NDJSON</text>
+    <text x="591" y="935" text-anchor="middle" class="mini-sub">log export / profile / outbox</text>
+
+    <rect x="734" y="888" width="250" height="52" rx="14" fill="#FFFFFF" stroke="#C3CCE8"/>
+    <text x="859" y="917" text-anchor="middle" class="mini-title">CONFIG INPUT</text>
+    <text x="859" y="935" text-anchor="middle" class="mini-sub">indie.yaml / policy / pricing</text>
+
+    <rect x="1002" y="888" width="352" height="52" rx="14" fill="#FFFFFF" stroke="#C3CCE8"/>
+    <text x="1178" y="917" text-anchor="middle" class="mini-title">POSTGRES / REDIS</text>
+    <text x="1178" y="935" text-anchor="middle" class="mini-sub">cluster analytics / coordination / HA</text>
+  </g>
+
+  <!-- Model/provider layer -->
+  <rect x="178" y="978" width="1392" height="118" rx="24" fill="#F0ECFA" stroke="#D4C9EF"/>
+  <g filter="url(#shadow)">
+    <rect x="198" y="998" width="206" height="76" rx="14" fill="#FFFFFF" stroke="#D4C9EF"/>
+    <text x="301" y="1025" text-anchor="middle" class="provider-title">PROTOCOL DETECT</text>
+    <text x="301" y="1046" text-anchor="middle" class="provider-sub">auto / OpenAI</text>
+    <text x="301" y="1062" text-anchor="middle" class="provider-sub">Claude Code</text>
+
+    <rect x="416" y="998" width="206" height="76" rx="14" fill="#FFFFFF" stroke="#D4C9EF"/>
+    <text x="519" y="1025" text-anchor="middle" class="provider-title">OPENAI-COMPATIBLE</text>
+    <text x="519" y="1046" text-anchor="middle" class="provider-sub">Responses / Chat</text>
+    <text x="519" y="1062" text-anchor="middle" class="provider-sub">local SLM</text>
+
+    <rect x="634" y="998" width="200" height="76" rx="14" fill="#FFFFFF" stroke="#D4C9EF"/>
+    <text x="734" y="1025" text-anchor="middle" class="provider-title">ANTHROPIC</text>
+    <text x="734" y="1046" text-anchor="middle" class="provider-sub">Claude</text>
+    <text x="734" y="1062" text-anchor="middle" class="provider-sub">Messages API</text>
+
+    <rect x="852" y="998" width="210" height="76" rx="14" fill="#FFFFFF" stroke="#D4C9EF"/>
+    <text x="957" y="1025" text-anchor="middle" class="provider-title">CLAUDE CODE / CODEX</text>
+    <text x="957" y="1054" text-anchor="middle" class="provider-sub">agent client signals</text>
+
+    <rect x="1070" y="998" width="284" height="76" rx="14" fill="#FFFFFF" stroke="#D4C9EF"/>
+    <text x="1212" y="1025" text-anchor="middle" class="provider-title">CUSTOM UPSTREAM</text>
+    <text x="1212" y="1046" text-anchor="middle" class="provider-sub">reverse proxy</text>
+    <text x="1212" y="1062" text-anchor="middle" class="provider-sub">internal gateway / OpenAPI</text>
+  </g>
+
+  <!-- Connections -->
+  <path d="M297 226V252" class="line"/>
+  <path d="M494 226V252" class="line"/>
+  <path d="M680 226V252" class="line"/>
+  <path d="M890 226V252" class="line"/>
+  <path d="M1112 226V252" class="line"/>
+  <path d="M1328 226V244" class="line"/>
+
+  <path d="M720 324V388" class="line"/>
+  <path d="M1262 372H1300" class="line"/>
+  <path d="M1262 454H1300" class="line"/>
+  <path d="M1262 536H1300" class="line"/>
+  <path d="M1262 618H1300" class="line"/>
+  <path d="M1262 700H1300" class="line"/>
+  <path d="M1262 782H1300" class="line"/>
+
+  <path d="M720 642V660" class="line"/>
+  <path d="M720 746V764" class="line"/>
+  <path d="M720 850V868" class="line"/>
+  <path d="M720 960V978" class="line"/>
+
+  <path d="M301 941V998" class="soft-line"/>
+  <path d="M519 941V998" class="soft-line"/>
+  <path d="M734 941V998" class="soft-line"/>
+  <path d="M957 941V998" class="soft-line"/>
+  <path d="M1212 941V998" class="soft-line"/>
+</svg>
