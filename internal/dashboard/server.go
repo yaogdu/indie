@@ -54,20 +54,25 @@ type Server struct {
 	srvMu  sync.Mutex
 	server *http.Server
 
-	tokenMu             sync.RWMutex
-	accessToken         string
-	rotateHook          func(string)
-	approvalResolveHook func(approval.Pending, model.Decision)
-	settingsFn          func() map[string]any
-	settingsSet         func(map[string]any) (map[string]any, error)
-	systemFn            func() map[string]any
-	configVersionsFn    func(string, int) (map[string]any, error)
-	configRollbackFn    func(int64) (map[string]any, error)
-	policySuggestionsFn func(string, int) (map[string]any, error)
-	policyPromoteFn     func(PolicySuggestionPromoteRequest) (map[string]any, error)
-	policyActionFn      func(PolicySuggestionActionRequest) (map[string]any, error)
-	restartFn           func(string) error
-	startHook           func()
+	tokenMu                    sync.RWMutex
+	accessToken                string
+	rotateHook                 func(string)
+	approvalResolveHook        func(approval.Pending, model.Decision)
+	settingsFn                 func() map[string]any
+	settingsSet                func(map[string]any) (map[string]any, error)
+	systemFn                   func() map[string]any
+	configVersionsFn           func(string, int) (map[string]any, error)
+	runtimeBaselineFn          func() (map[string]any, error)
+	upstreamGovernanceFn       func() (map[string]any, error)
+	upstreamGovernanceSet      func(map[string]any) (map[string]any, error)
+	transparentInterceptionFn  func() (map[string]any, error)
+	transparentInterceptionSet func(map[string]any) (map[string]any, error)
+	configRollbackFn           func(int64) (map[string]any, error)
+	policySuggestionsFn        func(string, int) (map[string]any, error)
+	policyPromoteFn            func(PolicySuggestionPromoteRequest) (map[string]any, error)
+	policyActionFn             func(PolicySuggestionActionRequest) (map[string]any, error)
+	restartFn                  func(string) error
+	startHook                  func()
 
 	metric    *metrics.Engine
 	audit     *audit.Logger
@@ -159,6 +164,9 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/semantic/unblock", s.withAuth(s.handleSemanticUnblock))
 	mux.HandleFunc("/api/settings", s.withAuth(s.handleSettings))
 	mux.HandleFunc("/api/config/versions", s.withAuth(s.handleConfigVersions))
+	mux.HandleFunc("/api/runtime/baseline", s.withAuth(s.handleRuntimeBaseline))
+	mux.HandleFunc("/api/upstream/governance", s.withAuth(s.handleUpstreamGovernance))
+	mux.HandleFunc("/api/transparent/interception", s.withAuth(s.handleTransparentInterception))
 	mux.HandleFunc("/api/config/rollback", s.withAuth(s.handleConfigRollback))
 	mux.HandleFunc("/api/policy/suggestions", s.withAuth(s.handlePolicySuggestions))
 	mux.HandleFunc("/api/policy/suggestions/promote", s.withAuth(s.handlePolicySuggestionPromote))
@@ -349,6 +357,36 @@ func (s *Server) SetSystemProvider(provider func() map[string]any) {
 func (s *Server) SetConfigVersionsProvider(provider func(string, int) (map[string]any, error)) {
 	s.tokenMu.Lock()
 	s.configVersionsFn = provider
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetRuntimeBaselineProvider(provider func() (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.runtimeBaselineFn = provider
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetUpstreamGovernanceProvider(provider func() (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.upstreamGovernanceFn = provider
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetUpstreamGovernanceUpdater(updater func(map[string]any) (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.upstreamGovernanceSet = updater
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetTransparentInterceptionProvider(provider func() (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.transparentInterceptionFn = provider
+	s.tokenMu.Unlock()
+}
+
+func (s *Server) SetTransparentInterceptionUpdater(updater func(map[string]any) (map[string]any, error)) {
+	s.tokenMu.Lock()
+	s.transparentInterceptionSet = updater
 	s.tokenMu.Unlock()
 }
 
@@ -791,6 +829,10 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 	sessionNeedle := strings.ToLower(strings.TrimSpace(values.Get("session")))
 	requestNeedle := strings.ToLower(strings.TrimSpace(values.Get("request_id")))
 	apiKeyNeedle := strings.ToLower(strings.TrimSpace(values.Get("api_key")))
+	ingressMode := strings.ToLower(strings.TrimSpace(values.Get("ingress_mode")))
+	upstreamProfile := strings.ToLower(strings.TrimSpace(values.Get("upstream_profile_id")))
+	routeSource := strings.ToLower(strings.TrimSpace(values.Get("route_source")))
+	originalTarget := strings.ToLower(strings.TrimSpace(values.Get("original_target")))
 	keyword := strings.ToLower(strings.TrimSpace(values.Get("keyword")))
 
 	var (
@@ -859,6 +901,22 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 		if repo != "" && repo != "all" && itemRepo != repo {
 			continue
 		}
+		itemIngressMode := strings.ToLower(strings.TrimSpace(auditIngressModeFromEvent(item)))
+		if ingressMode != "" && ingressMode != "all" && itemIngressMode != ingressMode {
+			continue
+		}
+		itemUpstreamProfile := strings.ToLower(strings.TrimSpace(auditUpstreamProfileFromEvent(item)))
+		if upstreamProfile != "" && upstreamProfile != "all" && itemUpstreamProfile != upstreamProfile {
+			continue
+		}
+		itemRouteSource := strings.ToLower(strings.TrimSpace(auditRouteSourceFromEvent(item)))
+		if routeSource != "" && routeSource != "all" && itemRouteSource != routeSource {
+			continue
+		}
+		itemOriginalTarget := strings.ToLower(strings.TrimSpace(auditOriginalTargetFromEvent(item)))
+		if originalTarget != "" && !strings.Contains(itemOriginalTarget, originalTarget) {
+			continue
+		}
 		if sessionNeedle != "" && !strings.Contains(strings.ToLower(item.SessionID), sessionNeedle) {
 			continue
 		}
@@ -893,6 +951,10 @@ func filterAuditEventsByQuery(items []model.AuditEvent, values url.Values) ([]mo
 				strings.ToLower(item.Provider),
 				itemModel,
 				strings.ToLower(item.APIKey),
+				itemIngressMode,
+				itemUpstreamProfile,
+				itemRouteSource,
+				itemOriginalTarget,
 			}
 			hit := false
 			for _, field := range fields {
@@ -998,9 +1060,15 @@ func enrichAuditEventsWithCost(items []model.AuditEvent, snap cost.Snapshot) []m
 			}
 			if strings.TrimSpace(auditModelFromEvent(out[i])) == "" && strings.TrimSpace(session.Model) != "" {
 				if out[i].Identity == nil {
-					out[i].Identity = make(map[string]string, 1)
+					out[i].Identity = make(map[string]string, 2)
 				}
 				out[i].Identity["model"] = strings.TrimSpace(session.Model)
+			}
+			if strings.TrimSpace(auditIngressModeFromEvent(out[i])) == "" && strings.TrimSpace(session.IngressMode) != "" {
+				if out[i].Identity == nil {
+					out[i].Identity = make(map[string]string, 1)
+				}
+				out[i].Identity["ingress_mode"] = strings.TrimSpace(session.IngressMode)
 			}
 		}
 		out[i].NodeID = auditNodeIDFromEvent(out[i])
@@ -1133,6 +1201,70 @@ func auditDeploymentModeFromEvent(item model.AuditEvent) string {
 		if mode := strings.TrimSpace(item.Identity["deployment_mode"]); mode != "" {
 			return mode
 		}
+	}
+	return ""
+}
+
+func auditIngressModeFromEvent(item model.AuditEvent) string {
+	if item.Identity != nil {
+		if mode := strings.ToLower(strings.TrimSpace(item.Identity["ingress_mode"])); mode != "" {
+			return mode
+		}
+	}
+	channel := strings.ToLower(strings.TrimSpace(string(item.Channel)))
+	method := strings.ToLower(strings.TrimSpace(item.Method))
+	switch {
+	case strings.HasPrefix(method, "single_entry/"), channel == strings.ToLower(string(model.ChannelLHTTP)):
+		return "base_url"
+	case method == "https/connect", method == "http/connect", method == "https/mitm_request", channel == strings.ToLower(string(model.ChannelCHTTPS)):
+		return "explicit_proxy"
+	default:
+		return ""
+	}
+}
+
+func auditRouteSourceFromEvent(item model.AuditEvent) string {
+	if item.Identity == nil {
+		return ""
+	}
+	return strings.TrimSpace(item.Identity["route_source"])
+}
+
+func auditUpstreamProfileFromEvent(item model.AuditEvent) string {
+	if item.Identity == nil {
+		return ""
+	}
+	return strings.TrimSpace(item.Identity["upstream_profile_id"])
+}
+
+func auditOriginalTargetFromEvent(item model.AuditEvent) string {
+	if item.Identity == nil {
+		return ""
+	}
+	if raw := strings.TrimSpace(item.Identity["original_target"]); raw != "" {
+		return raw
+	}
+	host := strings.TrimSpace(item.Identity["original_target_host"])
+	port := strings.TrimSpace(item.Identity["original_target_port"])
+	path := strings.TrimSpace(item.Identity["original_target_path"])
+	query := strings.TrimSpace(item.Identity["original_target_query"])
+	if host != "" || port != "" || path != "" || query != "" {
+		target := host
+		if port != "" {
+			if target != "" {
+				target += ":" + port
+			} else {
+				target = ":" + port
+			}
+		}
+		target += path
+		if query != "" {
+			target += "?" + query
+		}
+		return strings.TrimSpace(target)
+	}
+	if connectTarget := strings.TrimSpace(item.Identity["connect_target"]); connectTarget != "" && auditIngressModeFromEvent(item) != "base_url" {
+		return connectTarget
 	}
 	return ""
 }
@@ -1533,6 +1665,124 @@ func (s *Server) handleConfigVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (s *Server) handleRuntimeBaseline(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	s.tokenMu.RLock()
+	provider := s.runtimeBaselineFn
+	s.tokenMu.RUnlock()
+	if provider == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "runtime baseline is not enabled"})
+		return
+	}
+	result, err := provider()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleUpstreamGovernance(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.tokenMu.RLock()
+		provider := s.upstreamGovernanceFn
+		s.tokenMu.RUnlock()
+		if provider == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "upstream governance is not enabled"})
+			return
+		}
+		result, err := provider()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	case http.MethodPost:
+		s.tokenMu.RLock()
+		updater := s.upstreamGovernanceSet
+		s.tokenMu.RUnlock()
+		if updater == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "upstream governance update is not enabled"})
+			return
+		}
+		defer r.Body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+			return
+		}
+		if len(payload) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "document is required"})
+			return
+		}
+		result, err := updater(payload)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrBadSettingsRequest) {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func (s *Server) handleTransparentInterception(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.tokenMu.RLock()
+		provider := s.transparentInterceptionFn
+		s.tokenMu.RUnlock()
+		if provider == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "transparent interception is not enabled"})
+			return
+		}
+		result, err := provider()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	case http.MethodPost:
+		s.tokenMu.RLock()
+		updater := s.transparentInterceptionSet
+		s.tokenMu.RUnlock()
+		if updater == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "transparent interception update is not enabled"})
+			return
+		}
+		defer r.Body.Close()
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
+			return
+		}
+		if len(payload) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "document is required"})
+			return
+		}
+		result, err := updater(payload)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrBadSettingsRequest) {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
 func (s *Server) handleConfigRollback(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -1777,6 +2027,9 @@ func defaultUISchema() uiSchema {
 			"traffic":                  "/api/traffic",
 			"settings":                 "/api/settings",
 			"config_versions":          "/api/config/versions",
+			"runtime_baseline":         "/api/runtime/baseline",
+			"upstream_governance":      "/api/upstream/governance",
+			"transparent_interception": "/api/transparent/interception",
 			"config_rollback":          "/api/config/rollback",
 			"policy_suggestions":       "/api/policy/suggestions",
 			"policy_promote":           "/api/policy/suggestions/promote",

@@ -74,6 +74,7 @@ type SessionSnapshot struct {
 	RepoPath          string               `json:"repo_path,omitempty"`
 	NodeID            string               `json:"node_id,omitempty"`
 	DeploymentMode    string               `json:"deployment_mode,omitempty"`
+	IngressMode       string               `json:"ingress_mode,omitempty"`
 	Protocol          string               `json:"protocol"`
 	Channel           model.TrafficChannel `json:"channel,omitempty"`
 	Provider          string               `json:"provider"`
@@ -166,6 +167,7 @@ type entry struct {
 	lastRepoPath       string
 	lastNodeID         string
 	lastDeploymentMode string
+	lastIngressMode    string
 	nodeBreakdown      map[string]*nodeCostEntry
 }
 
@@ -253,6 +255,7 @@ func (e *Engine) ObserveAt(call *model.ToolCall, now time.Time) Result {
 	apiKey := strings.TrimSpace(call.APIKey)
 	repoPath := repoPathFromCall(call)
 	nodeID, deploymentMode := nodeIdentityFromCall(call)
+	ingressMode := ingressModeFromCall(call)
 
 	res := Result{
 		SessionID: sessionID,
@@ -291,6 +294,9 @@ func (e *Engine) ObserveAt(call *model.ToolCall, now time.Time) Result {
 	if deploymentMode == "" {
 		deploymentMode = item.lastDeploymentMode
 	}
+	if ingressMode == "" {
+		ingressMode = item.lastIngressMode
+	}
 	if provider != "" {
 		item.lastProvider = provider
 	}
@@ -305,6 +311,9 @@ func (e *Engine) ObserveAt(call *model.ToolCall, now time.Time) Result {
 	}
 	if deploymentMode != "" {
 		item.lastDeploymentMode = deploymentMode
+	}
+	if ingressMode != "" {
+		item.lastIngressMode = ingressMode
 	}
 	if item.blocked {
 		item.requests++
@@ -391,6 +400,7 @@ func (e *Engine) Snapshot() Snapshot {
 			RepoPath:          item.lastRepoPath,
 			NodeID:            item.lastNodeID,
 			DeploymentMode:    item.lastDeploymentMode,
+			IngressMode:       item.lastIngressMode,
 			Protocol:          item.lastProtocol,
 			Channel:           item.lastChannel,
 			Provider:          item.lastProvider,
@@ -1090,6 +1100,13 @@ func repoPathFromCall(call *model.ToolCall) string {
 		}
 	}
 	return ""
+}
+
+func ingressModeFromCall(call *model.ToolCall) string {
+	if call == nil || call.Identity == nil {
+		return ""
+	}
+	return strings.TrimSpace(call.Identity["ingress_mode"])
 }
 
 func shouldSkipCostObservation(call *model.ToolCall) bool {

@@ -2,6 +2,22 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CALLER_DIR="$(pwd)"
+
+resolve_path() {
+  local value="$1"
+  local base="${2:-$CALLER_DIR}"
+  if [[ -z "$value" ]]; then
+    printf '%s' ""
+    return 0
+  fi
+  if [[ "$value" == /* ]]; then
+    printf '%s' "$value"
+    return 0
+  fi
+  printf '%s' "${base}/${value#./}"
+}
+
 INDIE_CONFIG="${INDIE_CONFIG:-${ROOT_DIR}/indie.yaml}"
 CODEX_CONFIG="${CODEX_CONFIG:-${HOME}/.codex/config.toml}"
 PROXY_HOST="${PROXY_HOST:-127.0.0.1}"
@@ -223,6 +239,12 @@ done
 
 if [[ ${#CMD[@]} -eq 0 ]]; then
   CMD=(codex)
+fi
+
+INDIE_CONFIG="$(resolve_path "$INDIE_CONFIG" "$CALLER_DIR")"
+CODEX_CONFIG="$(resolve_path "$CODEX_CONFIG" "$CALLER_DIR")"
+if [[ -n "$NODE_EXTRA_CA_OVERRIDE" ]]; then
+  NODE_EXTRA_CA_OVERRIDE="$(resolve_path "$NODE_EXTRA_CA_OVERRIDE" "$CALLER_DIR")"
 fi
 
 proxy_url="http://${PROXY_HOST}:${PROXY_PORT}"

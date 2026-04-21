@@ -152,6 +152,20 @@ func rollbackRuntimeVersion(
 					if restored, err = store.UpdateVersionMetadata(restored.ID, singleEntryVersionChangedFields(applied), singleEntryVersionChangedFields(restart)); err != nil {
 						return nil, err
 					}
+				case upstreamGovernanceVersionPath:
+					if restored, err = store.UpdateVersionMetadata(restored.ID, upstreamGovernanceChangedFields, nil); err != nil {
+						return nil, err
+					}
+					applied = append([]string(nil), upstreamGovernanceChangedFields...)
+					restart = nil
+					unchanged = nil
+				case transparentInterceptionVersionPath:
+					if restored, err = store.UpdateVersionMetadata(restored.ID, transparentInterceptionChangedFields, nil); err != nil {
+						return nil, err
+					}
+					applied = append([]string(nil), transparentInterceptionChangedFields...)
+					restart = nil
+					unchanged = nil
 				default:
 					if restored, err = store.UpdateVersionMetadata(restored.ID, fileVersionChangedFields(applied), fileVersionChangedFields(restart)); err != nil {
 						return nil, err
@@ -168,7 +182,7 @@ func rollbackRuntimeVersion(
 			}
 			result["settings"] = settingsSnapshot
 		} else if restored.ID > 0 {
-			if restored, err = store.UpdateVersionMetadata(restored.ID, []string{"policy_file"}, nil); err != nil {
+			if restored, err = store.UpdateVersionMetadata(restored.ID, policyVersionChangedFields(version.Path), nil); err != nil {
 				return nil, err
 			}
 			result["active_version_id"] = restored.ID
@@ -178,7 +192,7 @@ func rollbackRuntimeVersion(
 }
 
 func initRuntimeConfigStore(cfg config.Config) (*runtimeconfig.Store, func(), error) {
-	store, err := runtimeconfig.NewStore(cfg.Audit.SQLitePath)
+	store, err := runtimeconfig.OpenStore(cfg.SharedStateDriver(), cfg.SharedStateSQLitePath(), cfg.SharedStatePostgresDSN())
 	if err != nil {
 		return nil, nil, err
 	}

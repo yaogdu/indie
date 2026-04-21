@@ -86,7 +86,7 @@ func OpenServerFromConfig(configPath string, cfg config.Config) (*Server, func()
 }
 
 func openControlPlaneConfigStore(cfg config.Config) (*runtimeconfig.Store, func(), error) {
-	store, err := runtimeconfig.NewStore(cfg.Audit.SQLitePath)
+	store, err := runtimeconfig.OpenStore(cfg.SharedStateDriver(), cfg.SharedStateSQLitePath(), cfg.SharedStatePostgresDSN())
 	if err != nil {
 		return nil, func() {}, err
 	}

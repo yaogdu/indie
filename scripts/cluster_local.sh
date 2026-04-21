@@ -147,6 +147,35 @@ ensure_default_postgres_db() {
   docker exec "${container}" psql -U indie -d postgres -c "CREATE DATABASE ${DEFAULT_POSTGRES_DB}" >/dev/null 2>&1
 }
 
+bootstrap_default_runtime() {
+  local container="${DOCKER_PROJECT}-postgres-1"
+  local i
+  if [[ "${POSTGRES_FROM_DEFAULT}" == "1" ]] && command -v docker >/dev/null 2>&1; then
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "${container}"; then
+      for i in $(seq 1 60); do
+        if docker exec "${container}" pg_isready -U indie -d "${DEFAULT_POSTGRES_DB}" >/dev/null 2>&1; then
+          break
+        fi
+        sleep 1
+      done
+      if ! docker exec "${container}" pg_isready -U indie -d "${DEFAULT_POSTGRES_DB}" >/dev/null 2>&1; then
+        echo "ERROR: default docker postgres service is not ready for bootstrap." >&2
+        exit 1
+      fi
+      docker exec "${container}" psql -U indie -d "${DEFAULT_POSTGRES_DB}" -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/00_runtime_shared_state_schema.sql >/dev/null
+      docker exec "${container}" psql -U indie -d "${DEFAULT_POSTGRES_DB}" -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/05_runtime_defaults_seed.sql >/dev/null
+      docker exec "${container}" psql -U indie -d "${DEFAULT_POSTGRES_DB}" -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/10_policy_active_default_seed.sql >/dev/null
+      return 0
+    fi
+  fi
+  if command -v psql >/dev/null 2>&1; then
+    bash "${ROOT_DIR}/scripts/bootstrap_runtime_postgres.sh" --dsn "${POSTGRES_DSN}" --defaults-only >/dev/null
+    return 0
+  fi
+  echo "ERROR: runtime bootstrap requires either the default docker postgres service or psql on PATH for the target DSN." >&2
+  exit 1
+}
+
 process_alive() {
   local pid="$1"
   [[ -n "${pid}" ]] && kill -0 "${pid}" >/dev/null 2>&1
@@ -226,6 +255,7 @@ load_state() {
 print_endpoints() {
   cat <<INFO
 mode: local
+runtime_config_source: dashboard/shared-db
 cluster_id: ${CLUSTER_ID:-unknown}
 lb_lhttp: http://127.0.0.1:${LB_LHTTP_PORT:-28780}
 lb_chttps: http://127.0.0.1:${LB_CHTTPS_PORT:-28781}
@@ -491,8 +521,6 @@ render_worker_config() {
   local audit_db="$5"
   local output_path="$6"
   cat >"${output_path}" <<YAML
-mode: strict
-fail_strategy: fail_closed
 protocol: auto
 policy_file: ${ROOT_DIR}/policy.default.yaml
 
@@ -503,17 +531,12 @@ deployment:
 
 channels:
   l_ipc:
-    enabled: true
-    fail_strategy: fail_closed
+    listen: ""
   l_http:
-    enabled: true
     listen: 127.0.0.1:${lhttp_port}
-    fail_strategy: fail_closed
     max_body_bytes: 8388608
   c_https:
-    enabled: true
     listen: 127.0.0.1:${chttps_port}
-    fail_strategy: fail_closed
     max_body_bytes: 2097152
     allowlist:
       - 127.0.0.1
@@ -524,20 +547,6 @@ channels:
     ca_cert_path: ${ROOT_DIR}/certs/indie_ca.crt
     ca_key_path: ${ROOT_DIR}/certs/indie_ca.key
     leaf_ttl_seconds: 600
-  single_entry:
-    enabled: true
-    max_body_bytes: 8388608
-    protocol_routes:
-      openai_compatible: http://127.0.0.1:${MOCK_OPENAI_PORT}/v1
-      claude_code: http://127.0.0.1:${MOCK_CLAUDE_PORT}/v1
-      default: http://127.0.0.1:${MOCK_OPENAI_PORT}/v1
-    provider_aliases:
-      openai: openai
-      claude: claude
-    model_aliases:
-      gpt-5.3-codex: openai
-      gpt-5.4: openai
-      claude-4.6: claude
 
 audit:
   sqlite_path: ${audit_db}
@@ -573,38 +582,11 @@ pricing:
   request_timeout_seconds: 3
   signature_header: X-Price-Signature
 
-approval:
-  timeout_seconds: 60
-  webhook_timeout_seconds: 3
-
-cost:
-  enabled: true
-  task_budget_usd: 10
-  terminate_on_exceed: false
-  default_input_per_1k_usd: 0.0015
-  default_output_per_1k_usd: 0.006
-
-semantic:
-  enabled: false
-  queue_size: 512
-  workers: 1
-  window_seconds: 300
-  risk_threshold: 10
-  risky_burst: 4
-
-sse:
-  enabled: false
-  threshold_bytes: 4096
-  max_buffer_bytes: 65536
-  queue_size: 256
-  workers: 1
-  analyzer_timeout_ms: 500
-  fail_strategy: fail_open
-
 enterprise:
   enabled: false
 YAML
 }
+
 
 start_fifo_keeper() {
   local pipe_path="$1"
@@ -794,6 +776,7 @@ case "${COMMAND}" in
     render_worker_config worker-a "${WORKER_A_LHTTP_PORT}" "${WORKER_A_CHTTPS_PORT}" "${WORKER_A_DASH_PORT}" "${DATA_DIR}/worker-a-audit.db" "${WORKER_A_CFG}"
     render_worker_config worker-b "${WORKER_B_LHTTP_PORT}" "${WORKER_B_CHTTPS_PORT}" "${WORKER_B_DASH_PORT}" "${DATA_DIR}/worker-b-audit.db" "${WORKER_B_CFG}"
     build_binaries
+    bootstrap_default_runtime
 
     nohup "${PYTHON_BIN}" "${RUN_DIR}/mock_server.py" "${MOCK_OPENAI_PORT}" openai >"${MOCK_OPENAI_LOG}" 2>&1 &
     MOCK_OPENAI_PID=$!

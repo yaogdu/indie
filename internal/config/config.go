@@ -21,6 +21,7 @@ type Config struct {
 	PolicyFile   string             `yaml:"policy_file"`
 	Deployment   DeploymentConfig   `yaml:"deployment"`
 	Channels     ChannelsConfig     `yaml:"channels"`
+	Routing      RoutingConfig      `yaml:"routing"`
 	HostGuard    HostGuardConfig    `yaml:"host_guard"`
 	Audit        AuditConfig        `yaml:"audit"`
 	Storage      StorageConfig      `yaml:"storage"`
@@ -210,6 +211,32 @@ type ChannelsConfig struct {
 	SingleEntry SingleEntryConfig `yaml:"single_entry"`
 }
 
+type RoutingConfig struct {
+	UpstreamGovernance UpstreamGovernanceConfig `yaml:"upstream_governance"`
+}
+
+type UpstreamGovernanceConfig struct {
+	Enabled        bool                    `yaml:"enabled" json:"enabled"`
+	DefaultProfile string                  `yaml:"default_profile" json:"default_profile,omitempty"`
+	Profiles       []UpstreamProfileConfig `yaml:"profiles" json:"profiles,omitempty"`
+	Routes         []UpstreamRouteConfig   `yaml:"routes" json:"routes,omitempty"`
+}
+
+type UpstreamProfileConfig struct {
+	ID          string `yaml:"id" json:"id"`
+	BaseURL     string `yaml:"base_url" json:"base_url"`
+	Provider    string `yaml:"provider" json:"provider,omitempty"`
+	Enabled     bool   `yaml:"enabled" json:"enabled"`
+	Description string `yaml:"description" json:"description,omitempty"`
+}
+
+type UpstreamRouteConfig struct {
+	ID        string `yaml:"id" json:"id,omitempty"`
+	APIKey    string `yaml:"api_key" json:"api_key,omitempty"`
+	Model     string `yaml:"model" json:"model,omitempty"`
+	ProfileID string `yaml:"profile_id" json:"profile_id"`
+}
+
 type SingleEntryConfig struct {
 	Enabled         bool              `yaml:"enabled"`
 	MaxBodyBytes    int64             `yaml:"max_body_bytes"`
@@ -295,6 +322,14 @@ func Default() Config {
 				},
 				ProviderAliases: map[string]string{},
 				ModelAliases:    map[string]string{},
+			},
+		},
+		Routing: RoutingConfig{
+			UpstreamGovernance: UpstreamGovernanceConfig{
+				Enabled:        false,
+				DefaultProfile: "",
+				Profiles:       []UpstreamProfileConfig{},
+				Routes:         []UpstreamRouteConfig{},
 			},
 		},
 		HostGuard: HostGuardConfig{
@@ -555,8 +590,8 @@ func (c Config) Validate() error {
 			}
 			nonEmptyRoutes++
 		}
-		if nonEmptyRoutes == 0 {
-			return errors.New("channels.single_entry.enabled requires at least one protocol route")
+		if nonEmptyRoutes == 0 && !c.Routing.UpstreamGovernance.Enabled {
+			return errors.New("channels.single_entry.enabled requires at least one protocol route or active routing.upstream_governance")
 		}
 
 		aliasProvider := make(map[string]string, len(c.Channels.SingleEntry.ProviderAliases)+len(c.Channels.SingleEntry.ModelAliases))
@@ -587,6 +622,73 @@ func (c Config) Validate() error {
 				return fmt.Errorf("channels.single_entry alias %q maps to multiple providers (%s, %s)", name, prev, provider)
 			}
 			aliasProvider[name] = provider
+		}
+	}
+	if c.Routing.UpstreamGovernance.Enabled {
+		profiles := make(map[string]UpstreamProfileConfig, len(c.Routing.UpstreamGovernance.Profiles))
+		for idx, profile := range c.Routing.UpstreamGovernance.Profiles {
+			id := strings.TrimSpace(profile.ID)
+			if id == "" {
+				return fmt.Errorf("routing.upstream_governance.profiles[%d].id is required", idx)
+			}
+			if _, exists := profiles[id]; exists {
+				return fmt.Errorf("routing.upstream_governance.profiles contains duplicate id %q", id)
+			}
+			baseURL := strings.TrimSpace(profile.BaseURL)
+			if baseURL == "" {
+				return fmt.Errorf("routing.upstream_governance.profiles[%d].base_url is required", idx)
+			}
+			parsed, err := url.Parse(baseURL)
+			if err != nil || strings.TrimSpace(parsed.Scheme) == "" || strings.TrimSpace(parsed.Host) == "" {
+				return fmt.Errorf("routing.upstream_governance.profiles[%d].base_url must be a valid absolute URL", idx)
+			}
+			switch strings.ToLower(strings.TrimSpace(parsed.Scheme)) {
+			case "http", "https":
+			default:
+				return fmt.Errorf("routing.upstream_governance.profiles[%d].base_url must use http/https", idx)
+			}
+			profiles[id] = profile
+		}
+		if defaultID := strings.TrimSpace(c.Routing.UpstreamGovernance.DefaultProfile); defaultID != "" {
+			profile, ok := profiles[defaultID]
+			if !ok {
+				return fmt.Errorf("routing.upstream_governance.default_profile references unknown profile %q", defaultID)
+			}
+			if !profile.Enabled {
+				return fmt.Errorf("routing.upstream_governance.default_profile references disabled profile %q", defaultID)
+			}
+		}
+		seenRoutes := make(map[string]string, len(c.Routing.UpstreamGovernance.Routes))
+		seenRouteIDs := make(map[string]struct{}, len(c.Routing.UpstreamGovernance.Routes))
+		for idx, route := range c.Routing.UpstreamGovernance.Routes {
+			profileID := strings.TrimSpace(route.ProfileID)
+			if profileID == "" {
+				return fmt.Errorf("routing.upstream_governance.routes[%d].profile_id is required", idx)
+			}
+			profile, ok := profiles[profileID]
+			if !ok {
+				return fmt.Errorf("routing.upstream_governance.routes[%d].profile_id references unknown profile %q", idx, profileID)
+			}
+			if !profile.Enabled {
+				return fmt.Errorf("routing.upstream_governance.routes[%d].profile_id references disabled profile %q", idx, profileID)
+			}
+			apiKey := strings.TrimSpace(route.APIKey)
+			if apiKey == "" {
+				return fmt.Errorf("routing.upstream_governance.routes[%d].api_key is required", idx)
+			}
+			model := strings.ToLower(strings.TrimSpace(route.Model))
+			key := apiKey + "\x00" + model
+			if prev, exists := seenRoutes[key]; exists {
+				return fmt.Errorf("routing.upstream_governance.routes[%d] duplicates existing route for api_key/model -> %s", idx, prev)
+			}
+			routeID := strings.TrimSpace(route.ID)
+			if routeID != "" {
+				if _, exists := seenRouteIDs[routeID]; exists {
+					return fmt.Errorf("routing.upstream_governance.routes contains duplicate id %q", routeID)
+				}
+				seenRouteIDs[routeID] = struct{}{}
+			}
+			seenRoutes[key] = profileID
 		}
 	}
 	if c.HostGuard.FailStrategy != "" {

@@ -83,6 +83,7 @@ add_step() {
 }
 
 add_step "go test ./..." "go test ./..."
+add_step "transparent_helper" "bash ./scripts/test_transparent_interception_helper.sh"
 add_step "fault_missing_policy" "bash ./scripts/fault_missing_policy.sh"
 add_step "fault_malformed_pricing" "bash ./scripts/fault_malformed_pricing.sh"
 add_step "smoke_m2" "bash ./scripts/smoke_m2.sh"

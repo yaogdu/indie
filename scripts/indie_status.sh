@@ -2,6 +2,23 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CALLER_DIR="$(pwd)"
+
+resolve_path() {
+  local value="$1"
+  local base="${2:-$CALLER_DIR}"
+  if [[ -z "$value" ]]; then
+    printf '%s' ""
+    return 0
+  fi
+  if [[ "$value" == /* ]]; then
+    printf '%s' "$value"
+    return 0
+  fi
+  printf '%s' "${base}/${value#./}"
+}
+
+cd "$ROOT_DIR"
 PID_FILE="${PID_FILE:-${ROOT_DIR}/.indie.pid}"
 LOG_FILE="${LOG_FILE:-${ROOT_DIR}/.indie.log}"
 STDIN_KEEPER_PID_FILE="${STDIN_KEEPER_PID_FILE:-${ROOT_DIR}/.indie.stdin.pid}"
@@ -87,6 +104,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+CONFIG_PATH="$(resolve_path "$CONFIG_PATH" "$CALLER_DIR")"
+PID_FILE="$(resolve_path "$PID_FILE" "$CALLER_DIR")"
+LOG_FILE="$(resolve_path "$LOG_FILE" "$CALLER_DIR")"
+STDIN_KEEPER_PID_FILE="$(resolve_path "$STDIN_KEEPER_PID_FILE" "$CALLER_DIR")"
 
 if [[ -f "$CONFIG_PATH" ]]; then
   CONFIG_PATH="$(cd "$(dirname "$CONFIG_PATH")" && pwd)/$(basename "$CONFIG_PATH")"

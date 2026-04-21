@@ -168,8 +168,15 @@ const indexHTML = `<!doctype html>
       display: flex;
       gap: 10px;
       justify-content: space-between;
-      align-items: baseline;
+      align-items: flex-start;
       flex-wrap: wrap;
+    }
+
+    .hero-meta {
+      display: grid;
+      gap: 8px;
+      justify-items: end;
+      max-width: 100%;
     }
 
     .hero h1 {
@@ -185,6 +192,44 @@ const indexHTML = `<!doctype html>
       color: var(--muted);
       font-size: 12px;
       max-width: 72ch;
+      text-align: right;
+    }
+
+    .lang-switch {
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+      padding: 4px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: #f5f9fb;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.9);
+    }
+
+    .lang-chip {
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted);
+      padding: 7px 12px;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      cursor: pointer;
+      transition: background .12s ease, color .12s ease, transform .12s ease, box-shadow .12s ease;
+    }
+
+    .lang-chip:hover {
+      color: var(--text);
+      background: #eaf3f9;
+      transform: translateY(-1px);
+    }
+
+    .lang-chip.active {
+      background: linear-gradient(180deg, #0f6fb8, #0a5b97);
+      color: #ffffff;
+      box-shadow: 0 8px 16px rgba(15, 111, 184, 0.24);
     }
 
     .toolbar {
@@ -803,6 +848,69 @@ const indexHTML = `<!doctype html>
       font-weight: 700;
     }
 
+    .baseline-panel {
+      margin-bottom: 12px;
+    }
+
+    .baseline-summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+
+    .baseline-card {
+      border: 1px solid #e3ecf2;
+      border-radius: 10px;
+      background: #fff;
+      padding: 10px;
+      display: grid;
+      gap: 6px;
+    }
+
+    .baseline-card h4 {
+      margin: 0;
+      color: #17304b;
+      font-size: 12px;
+      letter-spacing: .02em;
+      text-transform: uppercase;
+    }
+
+    .baseline-toolbar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .baseline-toolbar button,
+    .baseline-toolbar select {
+      font: inherit;
+      font-size: 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 10px;
+      background: #f5f9fb;
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    .baseline-toolbar button:hover {
+      background: #eaf3f9;
+    }
+
+    .baseline-preview {
+      min-height: 240px;
+      resize: vertical;
+      white-space: pre;
+    }
+
+    .baseline-meta {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: var(--mono);
+      line-height: 1.45;
+    }
+
     .policy-shell {
       display: grid;
       grid-template-columns: 340px minmax(0, 1fr);
@@ -1036,6 +1144,24 @@ const indexHTML = `<!doctype html>
         position: static;
       }
       .cards { grid-template-columns: repeat(2, minmax(120px, 1fr)); }
+      .hero-head {
+        align-items: stretch;
+      }
+      .hero-meta {
+        width: 100%;
+        justify-items: stretch;
+      }
+      .hero .sub {
+        text-align: left;
+        max-width: none;
+      }
+      .lang-switch {
+        width: 100%;
+        justify-content: stretch;
+      }
+      .lang-chip {
+        flex: 1 1 0;
+      }
       .toolbar {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1066,6 +1192,14 @@ const indexHTML = `<!doctype html>
       schema: null,
       overview: {},
       settings: {values: {}, fields: []},
+      runtimeBaseline: null,
+      runtimeBaselineView: 'current_bundle',
+      upstreamGovernance: null,
+      upstreamGovernanceText: '',
+      upstreamGovernanceDirty: false,
+      transparentInterception: null,
+      transparentInterceptionText: '',
+      transparentInterceptionDirty: false,
       autoRefreshMs: 2000,
       timer: null,
       paused: false,
@@ -1080,6 +1214,10 @@ const indexHTML = `<!doctype html>
       trafficNode: 'ALL',
       trafficDeploymentMode: 'ALL',
       trafficRepo: 'ALL',
+      trafficIngressMode: 'ALL',
+      trafficUpstreamProfile: 'ALL',
+      trafficRouteSource: 'ALL',
+      trafficOriginalTarget: '',
       trafficSession: '',
       trafficAPIKey: '',
       trafficRequest: '',
@@ -1092,6 +1230,7 @@ const indexHTML = `<!doctype html>
       costRepo: '',
       costNode: '',
       costDeploymentMode: 'ALL',
+      costIngressMode: 'ALL',
       auditItems: [],
       auditWindow: '24h',
       auditDecision: 'ALL',
@@ -1101,6 +1240,10 @@ const indexHTML = `<!doctype html>
       auditNode: 'ALL',
       auditDeploymentMode: 'ALL',
       auditRepo: 'ALL',
+      auditIngressMode: 'ALL',
+      auditUpstreamProfile: 'ALL',
+      auditRouteSource: 'ALL',
+      auditOriginalTarget: '',
       auditSession: '',
       auditAPIKey: '',
       auditRequest: '',
@@ -1215,6 +1358,48 @@ const indexHTML = `<!doctype html>
       'Approval History': '审批历史',
       'Policy Ops': '策略运维',
       'Settings': '设置',
+      'Runtime Baseline': '运行时基线',
+      'Upstream Governance': '上游路由治理',
+      'Manage DB-backed api_key + model routing profiles.': '管理 DB 驱动的 api_key + model 路由档案。',
+      'Loading upstream governance...': '正在加载上游路由治理...',
+      'Upstream governance unavailable.': '上游路由治理不可用。',
+      'Refresh Governance': '刷新治理配置',
+      'Save Governance': '保存治理配置',
+      'Transparent Interception': '透明接入',
+      'Track transparent redirection readiness, helper health, and target scope.': '跟踪透明重定向就绪性、helper 健康状态与目标范围。',
+      'Loading transparent interception...': '正在加载透明接入状态...',
+      'Transparent interception unavailable.': '透明接入不可用。',
+      'Refresh Transparent': '刷新透明接入',
+      'Save Transparent': '保存透明接入',
+      'Transparent saved.': '透明接入配置已保存。',
+      'Transparent validation failed: ': '透明接入校验失败：',
+      'Transparent save failed: ': '透明接入保存失败：',
+      'Activation state': '激活状态',
+      'Platform support': '平台支持',
+      'Helper status': 'Helper 状态',
+      'Target host count': '目标 Host 数',
+      'Readiness reasons': '就绪性原因',
+      'Copy JSON': '复制 JSON',
+      'Document JSON': '文档 JSON',
+      'Governance saved.': '治理配置已保存。',
+      'Governance validation failed: ': '治理配置校验失败：',
+      'Governance save failed: ': '治理配置保存失败：',
+      'Inspect and export DB-backed runtime baseline bundles for team reuse.': '查看并导出 DB 驱动的运行时基线 bundle，便于团队复用。',
+      'Current Bundle SQL': '当前 Bundle SQL',
+      'Default Bundle SQL': '默认 Bundle SQL',
+      'Current Documents JSON': '当前文档 JSON',
+      'Default Documents JSON': '默认文档 JSON',
+      'Refresh Baseline': '刷新基线',
+      'Copy Preview': '复制预览',
+      'Download Preview': '下载预览',
+      'Baseline preview': '基线预览',
+      'Current source': '当前来源',
+      'Default source': '默认来源',
+      'Generated': '生成时间',
+      'Runtime baseline unavailable.': '运行时基线不可用。',
+      'Loading runtime baseline...': '正在加载运行时基线...',
+      'Export current SQL after dashboard edits to seed another cluster or teammate environment.': '在 Dashboard 调整完成后，可导出当前 SQL 作为另一套集群或同事环境的初始化基线。',
+      'Current version ids': '当前版本 ID',
       'Rotate Access Token': '轮换访问令牌',
       'Restart Service': '重启服务',
       'Verify Audit Chain': '校验审计链',
@@ -1537,15 +1722,16 @@ const indexHTML = `<!doctype html>
     }
 
     function applyLanguageControl() {
-      const node = document.getElementById('language_select');
-      if (!node) return;
+      const node = document.getElementById('language_switch');
       const modes = ['auto', 'en', 'zh'];
-      node.innerHTML = modes.map(function(mode) {
-        return '<option value="' + esc(mode) + '">' + esc(languageOptionLabel(mode)) + '</option>';
-      }).join('');
-      node.value = normalizeLanguageMode(state.languageMode) || 'auto';
-      node.title = bilingualLabel('Language');
-      node.setAttribute('aria-label', bilingualLabel('Language'));
+      if (node) {
+        node.innerHTML = modes.map(function(mode) {
+          const active = (normalizeLanguageMode(state.languageMode) || 'auto') === mode ? ' active' : '';
+          return '<button type="button" class="lang-chip' + active + '" data-language-mode="' + esc(mode) + '">' + esc(languageOptionLabel(mode)) + '</button>';
+        }).join('');
+        node.setAttribute('aria-label', bilingualLabel('Language'));
+        node.title = bilingualLabel('Language');
+      }
     }
 
     function bilingualRefreshLabel(seconds) {
@@ -1573,10 +1759,12 @@ const indexHTML = `<!doctype html>
       setPlaceholder('audit_session', bilingualLabel('Session contains...'));
       setPlaceholder('audit_api_key', bilingualLabel('API key contains...'));
       setPlaceholder('audit_request', bilingualLabel('Request ID contains...'));
+      setPlaceholder('audit_original_target', bilingualLabel('Original target contains...'));
       setPlaceholder('audit_keyword', bilingualLabel('Keyword (tool/reason/method)...'));
       setPlaceholder('traffic_session', bilingualLabel('Session ID contains...'));
       setPlaceholder('traffic_api_key', bilingualLabel('API key contains...'));
       setPlaceholder('traffic_request', bilingualLabel('Request ID contains...'));
+      setPlaceholder('traffic_original_target', bilingualLabel('Original target contains...'));
       setPlaceholder('traffic_keyword', bilingualLabel('Keyword: tool/reason/method...'));
       setPlaceholder('cost_api_key', bilingualLabel('API key contains...'));
       setPlaceholder('cost_repo', bilingualLabel('Repo contains...'));
@@ -1616,6 +1804,9 @@ const indexHTML = `<!doctype html>
       translateSelectOptions('audit_node');
       translateSelectOptions('audit_deployment_mode');
       translateSelectOptions('audit_repo');
+      translateSelectOptions('audit_ingress_mode');
+      translateSelectOptions('audit_upstream_profile');
+      translateSelectOptions('audit_route_source');
       translateSelectOptions('audit_page_size');
       translateSelectOptions('traffic_window');
       translateSelectOptions('traffic_decision');
@@ -1626,9 +1817,13 @@ const indexHTML = `<!doctype html>
       translateSelectOptions('traffic_node');
       translateSelectOptions('traffic_deployment_mode');
       translateSelectOptions('traffic_repo');
+      translateSelectOptions('traffic_ingress_mode');
+      translateSelectOptions('traffic_upstream_profile');
+      translateSelectOptions('traffic_route_source');
       translateSelectOptions('traffic_page_size');
       translateSelectOptions('cost_window');
       translateSelectOptions('cost_deployment_mode');
+      translateSelectOptions('cost_ingress_mode');
       translateSelectOptions('policy_status');
       setPanelHead('panel_overview', 'Overview', 'Live metric cards + default tables from schema.');
       setPanelHead('panel_approvals', 'Pending Approvals', 'Approve or deny requests in real time.');
@@ -1690,6 +1885,19 @@ const indexHTML = `<!doctype html>
         throw err;
       }
       return data;
+    }
+
+    async function fetchOptionalJSON(url, opts) {
+      if (!url) return null;
+      try {
+        return await fetchJSON(url, opts);
+      } catch (err) {
+        const status = Number(err && err.status);
+        if (status === 404 || status === 501) {
+          return {unavailable: true, error: err.message || 'not available'};
+        }
+        throw err;
+      }
     }
 
     function buildURLWithQuery(base, query) {
@@ -1902,6 +2110,10 @@ const indexHTML = `<!doctype html>
         audit_node: state.auditNode,
         audit_deployment_mode: state.auditDeploymentMode,
         audit_repo: state.auditRepo,
+        audit_ingress_mode: state.auditIngressMode,
+        audit_upstream_profile: state.auditUpstreamProfile,
+        audit_route_source: state.auditRouteSource,
+        audit_original_target: state.auditOriginalTarget,
         audit_session: state.auditSession,
         audit_api_key: state.auditAPIKey,
         audit_request: state.auditRequest,
@@ -1928,6 +2140,10 @@ const indexHTML = `<!doctype html>
       state.auditNode = pick('audit_node', 'ALL') || 'ALL';
       state.auditDeploymentMode = pick('audit_deployment_mode', 'ALL') || 'ALL';
       state.auditRepo = pick('audit_repo', 'ALL') || 'ALL';
+      state.auditIngressMode = pick('audit_ingress_mode', 'ALL') || 'ALL';
+      state.auditUpstreamProfile = pick('audit_upstream_profile', 'ALL') || 'ALL';
+      state.auditRouteSource = pick('audit_route_source', 'ALL') || 'ALL';
+      state.auditOriginalTarget = pick('audit_original_target', '');
       state.auditSession = pick('audit_session', '');
       state.auditAPIKey = pick('audit_api_key', '');
       state.auditRequest = pick('audit_request', '');
@@ -1943,6 +2159,10 @@ const indexHTML = `<!doctype html>
       state.auditNode = 'ALL';
       state.auditDeploymentMode = 'ALL';
       state.auditRepo = 'ALL';
+      state.auditIngressMode = 'ALL';
+      state.auditUpstreamProfile = 'ALL';
+      state.auditRouteSource = 'ALL';
+      state.auditOriginalTarget = '';
       state.auditSession = '';
       state.auditAPIKey = '';
       state.auditRequest = '';
@@ -1962,6 +2182,10 @@ const indexHTML = `<!doctype html>
       const node = String(state.auditNode || 'ALL').toLowerCase();
       const deploymentMode = String(state.auditDeploymentMode || 'ALL').toLowerCase();
       const repo = String(state.auditRepo || 'ALL').toLowerCase();
+      const ingressMode = String(state.auditIngressMode || 'ALL').toLowerCase();
+      const upstreamProfile = String(state.auditUpstreamProfile || 'ALL').toLowerCase();
+      const routeSource = String(state.auditRouteSource || 'ALL').toLowerCase();
+      const originalTargetNeedle = String(state.auditOriginalTarget || '').trim().toLowerCase();
       const sessionNeedle = String(state.auditSession || '').trim().toLowerCase();
       const apiKeyNeedle = String(state.auditAPIKey || '').trim().toLowerCase();
       const requestNeedle = String(state.auditRequest || '').trim().toLowerCase();
@@ -1987,6 +2211,14 @@ const indexHTML = `<!doctype html>
         if (deploymentMode !== 'all' && itemDeploymentMode !== deploymentMode) return false;
         const itemRepo = auditRepo(item).toLowerCase();
         if (repo !== 'all' && itemRepo !== repo) return false;
+        const itemIngressMode = auditIngressMode(item).toLowerCase();
+        if (ingressMode !== 'all' && itemIngressMode !== ingressMode) return false;
+        const itemUpstreamProfile = auditUpstreamProfile(item).toLowerCase();
+        if (upstreamProfile !== 'all' && itemUpstreamProfile !== upstreamProfile) return false;
+        const itemRouteSource = auditRouteSource(item).toLowerCase();
+        if (routeSource !== 'all' && itemRouteSource !== routeSource) return false;
+        const itemOriginalTarget = auditOriginalTarget(item).toLowerCase();
+        if (originalTargetNeedle && !itemOriginalTarget.includes(originalTargetNeedle)) return false;
         const itemSession = String(item && item.session_id ? item.session_id : '').toLowerCase();
         if (sessionNeedle && !itemSession.includes(sessionNeedle)) return false;
         const itemAPIKey = apiKeyLabel(item && item.api_key).toLowerCase();
@@ -2006,6 +2238,10 @@ const indexHTML = `<!doctype html>
             itemNode,
             itemDeploymentMode,
             itemRepo,
+            itemIngressMode,
+            itemUpstreamProfile,
+            itemRouteSource,
+            itemOriginalTarget,
             itemChannel,
             itemAPIKey,
           ];
@@ -2083,6 +2319,44 @@ const indexHTML = `<!doctype html>
       return String(identity.deployment_mode || '').trim();
     }
 
+    function auditIngressMode(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      const direct = String(identity.ingress_mode || '').trim().toLowerCase();
+      if (direct) return direct;
+      const channel = String(item && item.channel ? item.channel : '').trim().toLowerCase();
+      const method = String(item && item.method ? item.method : '').trim().toLowerCase();
+      if (method.startsWith('single_entry/') || channel === 'l-http') return 'base_url';
+      if (method === 'https/connect' || method === 'http/connect' || method === 'https/mitm_request' || channel === 'c-https') return 'explicit_proxy';
+      return '';
+    }
+
+    function auditRouteSource(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      return String(identity.route_source || '').trim();
+    }
+
+    function auditUpstreamProfile(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      return String(identity.upstream_profile_id || '').trim();
+    }
+
+    function auditOriginalTarget(item) {
+      const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
+      const direct = String(identity.original_target || '').trim();
+      if (direct) return direct;
+      const host = String(identity.original_target_host || '').trim();
+      const port = String(identity.original_target_port || '').trim();
+      const path = String(identity.original_target_path || '').trim();
+      const query = String(identity.original_target_query || '').trim();
+      if (host || port || path || query) {
+        const authority = host && port ? (host + ':' + port) : (host || port);
+        return authority + path + (query ? ('?' + query) : '');
+      }
+      const connectTarget = String(identity.connect_target || '').trim();
+      if (connectTarget && auditIngressMode(item) !== 'base_url') return connectTarget;
+      return '';
+    }
+
     function nodeDisplayLabel(nodeID, deploymentMode) {
       const node = String(nodeID == null ? '' : nodeID).trim() || '-';
       const mode = String(deploymentMode == null ? '' : deploymentMode).trim();
@@ -2125,6 +2399,7 @@ const indexHTML = `<!doctype html>
       state.costRepo = pick('cost_repo', '');
       state.costNode = pick('cost_node', '');
       state.costDeploymentMode = pick('cost_deployment_mode', 'ALL') || 'ALL';
+      state.costIngressMode = pick('cost_ingress_mode', 'ALL') || 'ALL';
     }
 
     function applyCostStateToControls() {
@@ -2134,6 +2409,7 @@ const indexHTML = `<!doctype html>
         cost_repo: state.costRepo,
         cost_node: state.costNode,
         cost_deployment_mode: state.costDeploymentMode,
+        cost_ingress_mode: state.costIngressMode,
       };
       for (const key of Object.keys(map)) {
         const node = document.getElementById(key);
@@ -2148,6 +2424,7 @@ const indexHTML = `<!doctype html>
       state.costRepo = '';
       state.costNode = '';
       state.costDeploymentMode = 'ALL';
+      state.costIngressMode = 'ALL';
       applyCostStateToControls();
       renderCostAnalytics();
     }
@@ -2204,14 +2481,12 @@ const indexHTML = `<!doctype html>
       const model = String(identity.model || item && item.model || '').trim();
       return model || '';
     }
-    function inferAuditProtocol(item) {
+    function auditProtocolHint(item) {
       const direct = String(item && item.protocol ? item.protocol : '').trim().toLowerCase();
       if (direct && direct !== 'other') return direct;
       const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
       const hinted = String(identity.protocol || '').trim().toLowerCase();
       if (hinted && hinted !== 'other') return hinted;
-      const provider = inferAuditProvider(item);
-      if (provider === 'claude' || provider === 'anthropic') return 'claude_code';
       const channel = String(item && item.channel ? item.channel : '').trim().toLowerCase();
       if (channel === 'host_guard') return 'host_guard';
       if (channel === 'l-http' || channel === 'c-https') return 'openai_compatible';
@@ -2220,6 +2495,15 @@ const indexHTML = `<!doctype html>
       if (method.includes('claude')) return 'claude_code';
       if (method === 'tools/call' || method === 'call_tool' || method === 'tool.call') return 'openai_compatible';
       if (method.startsWith('https/') || method.startsWith('http/') || method.startsWith('https_') || method.startsWith('http_')) return 'openai_compatible';
+      return '';
+    }
+
+    function inferAuditProtocol(item) {
+      const hintedProtocol = auditProtocolHint(item);
+      if (hintedProtocol) return hintedProtocol;
+      const provider = auditProviderHint(item);
+      if (provider === 'claude' || provider === 'anthropic') return 'claude_code';
+      if (provider) return 'openai_compatible';
       return 'other';
     }
 
@@ -2263,7 +2547,7 @@ const indexHTML = `<!doctype html>
       return inferProviderFromHost(host);
     }
 
-    function inferAuditProvider(item) {
+    function auditProviderHint(item) {
       const direct = String(item && item.provider ? item.provider : '').trim().toLowerCase();
       if (direct) return direct;
       const identity = (item && item.identity && typeof item.identity === 'object') ? item.identity : {};
@@ -2271,7 +2555,7 @@ const indexHTML = `<!doctype html>
       if (hinted) return hinted;
       const keyProvider = inferProviderFromAPIKey(item && item.api_key);
       if (keyProvider) return keyProvider;
-      const protocol = inferAuditProtocol(item);
+      const protocol = auditProtocolHint(item);
       if (protocol === 'claude_code') return 'claude';
       if (protocol === 'openai_compatible') return 'openai';
       const reasonProvider = inferProviderFromReason(item && item.reason);
@@ -2279,6 +2563,15 @@ const indexHTML = `<!doctype html>
       const method = String(item && item.method ? item.method : '').trim().toLowerCase();
       if (method.includes('claude')) return 'claude';
       if (method.includes('openai') || method.includes('responses')) return 'openai';
+      return '';
+    }
+
+    function inferAuditProvider(item) {
+      const hintedProvider = auditProviderHint(item);
+      if (hintedProvider) return hintedProvider;
+      const protocol = auditProtocolHint(item);
+      if (protocol === 'claude_code') return 'claude';
+      if (protocol === 'openai_compatible') return 'openai';
       return '';
     }
 
@@ -2318,6 +2611,9 @@ const indexHTML = `<!doctype html>
       update('traffic_node', 'Node: ALL', uniqueTrafficValues(items.map(function(it) { return {node_id: auditNodeID(it)}; }), 'node_id'), state.trafficNode);
       update('traffic_deployment_mode', 'Deployment: ALL', uniqueTrafficValues(items.map(function(it) { return {deployment_mode: auditDeploymentMode(it)}; }), 'deployment_mode'), state.trafficDeploymentMode);
       update('traffic_repo', 'Repo: ALL', uniqueTrafficRepoValues(items), state.trafficRepo);
+      update('traffic_ingress_mode', 'Ingress: ALL', uniqueTrafficValues(items.map(function(it) { return {ingress_mode: auditIngressMode(it)}; }), 'ingress_mode'), state.trafficIngressMode);
+      update('traffic_upstream_profile', 'Upstream: ALL', uniqueTrafficValues(items.map(function(it) { return {upstream_profile_id: auditUpstreamProfile(it)}; }), 'upstream_profile_id'), state.trafficUpstreamProfile);
+      update('traffic_route_source', 'Route: ALL', uniqueTrafficValues(items.map(function(it) { return {route_source: auditRouteSource(it)}; }), 'route_source'), state.trafficRouteSource);
     }
 
     function refreshAuditFilterOptions(items) {
@@ -2336,6 +2632,9 @@ const indexHTML = `<!doctype html>
       update('audit_node', 'Node: ALL', uniqueTrafficValues(items.map(function(it) { return {node_id: auditNodeID(it)}; }), 'node_id'), state.auditNode);
       update('audit_deployment_mode', 'Deployment: ALL', uniqueTrafficValues(items.map(function(it) { return {deployment_mode: auditDeploymentMode(it)}; }), 'deployment_mode'), state.auditDeploymentMode);
       update('audit_repo', 'Repo: ALL', uniqueTrafficRepoValues(items), state.auditRepo);
+      update('audit_ingress_mode', 'Ingress: ALL', uniqueTrafficValues(items.map(function(it) { return {ingress_mode: auditIngressMode(it)}; }), 'ingress_mode'), state.auditIngressMode);
+      update('audit_upstream_profile', 'Upstream: ALL', uniqueTrafficValues(items.map(function(it) { return {upstream_profile_id: auditUpstreamProfile(it)}; }), 'upstream_profile_id'), state.auditUpstreamProfile);
+      update('audit_route_source', 'Route: ALL', uniqueTrafficValues(items.map(function(it) { return {route_source: auditRouteSource(it)}; }), 'route_source'), state.auditRouteSource);
     }
 
     function filterTraffic(items) {
@@ -2349,6 +2648,10 @@ const indexHTML = `<!doctype html>
       const node = String(state.trafficNode || 'ALL').toLowerCase();
       const deploymentMode = String(state.trafficDeploymentMode || 'ALL').toLowerCase();
       const repo = String(state.trafficRepo || 'ALL').toLowerCase();
+      const ingressMode = String(state.trafficIngressMode || 'ALL').toLowerCase();
+      const upstreamProfile = String(state.trafficUpstreamProfile || 'ALL').toLowerCase();
+      const routeSource = String(state.trafficRouteSource || 'ALL').toLowerCase();
+      const originalTargetNeedle = String(state.trafficOriginalTarget || '').trim().toLowerCase();
       const sessionNeedle = String(state.trafficSession || '').trim().toLowerCase();
       const apiKeyNeedle = String(state.trafficAPIKey || '').trim().toLowerCase();
       const requestNeedle = String(state.trafficRequest || '').trim().toLowerCase();
@@ -2365,6 +2668,7 @@ const indexHTML = `<!doctype html>
         const itemChannel = String(item && item.channel ? item.channel : '').toLowerCase();
         if (channel !== 'all' && itemChannel !== channel) return false;
         const itemTarget = auditTarget(item).toLowerCase();
+        const itemOriginalTarget = auditOriginalTarget(item).toLowerCase();
         const itemReqPreview = auditRequestPreview(item).toLowerCase();
         const itemRespPreview = auditResponsePreview(item).toLowerCase();
         const itemProtocol = inferAuditProtocol(item).toLowerCase();
@@ -2379,6 +2683,13 @@ const indexHTML = `<!doctype html>
         if (model !== 'all' && itemModel !== model) return false;
         const itemRepo = auditRepo(item).toLowerCase();
         if (repo !== 'all' && itemRepo !== repo) return false;
+        const itemIngressMode = auditIngressMode(item).toLowerCase();
+        if (ingressMode !== 'all' && itemIngressMode !== ingressMode) return false;
+        const itemUpstreamProfile = auditUpstreamProfile(item).toLowerCase();
+        if (upstreamProfile !== 'all' && itemUpstreamProfile !== upstreamProfile) return false;
+        const itemRouteSource = auditRouteSource(item).toLowerCase();
+        if (routeSource !== 'all' && itemRouteSource !== routeSource) return false;
+        if (originalTargetNeedle && !itemOriginalTarget.includes(originalTargetNeedle)) return false;
         const itemSession = String(item && item.session_id ? item.session_id : '').toLowerCase();
         if (sessionNeedle && !itemSession.includes(sessionNeedle)) return false;
         const itemAPIKey = apiKeyLabel(item && item.api_key).toLowerCase();
@@ -2399,6 +2710,10 @@ const indexHTML = `<!doctype html>
             itemDeploymentMode,
             itemModel,
             itemRepo,
+            itemIngressMode,
+            itemUpstreamProfile,
+            itemRouteSource,
+            itemOriginalTarget,
             itemTarget,
             itemReqPreview,
             itemRespPreview,
@@ -2501,6 +2816,14 @@ const indexHTML = `<!doctype html>
         function(item) { return auditModel(item); },
         function(item) { return inferAuditProvider(item) || inferAuditProtocol(item) || ''; },
         6);
+      const ingresses = trafficAggRows(filtered,
+        function(item) { return auditIngressMode(item); },
+        function(item) { return auditRouteSource(item) || ''; },
+        6);
+      const upstreams = trafficAggRows(filtered,
+        function(item) { return auditUpstreamProfile(item); },
+        function(item) { return auditRouteSource(item) || auditIngressMode(item) || ''; },
+        6);
       const section = function(title, rows, formatter) {
         if (!rows.length) {
           return '<div class="traffic-hot-card"><h4>' + esc(bilingualLabel(title)) + '</h4><div class="hint">' + esc(bilingualLabel('No data in current window.')) + '</div></div>';
@@ -2521,6 +2844,12 @@ const indexHTML = `<!doctype html>
           return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + trafficHotMeta(row) + '</div>';
         }),
         section('Active Models', models, function(row) {
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + trafficHotMeta(row) + '</div>';
+        }),
+        section('Active Ingress Modes', ingresses, function(row) {
+          return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + trafficHotMeta(row) + '</div>';
+        }),
+        section('Active Upstream Profiles', upstreams, function(row) {
           return '<div class="ops-row">' + trafficHotKey(row.key, row.extra) + trafficHotMeta(row) + '</div>';
         })
       ].join('');
@@ -2558,16 +2887,20 @@ const indexHTML = `<!doctype html>
       const sizeSel = document.getElementById('traffic_page_size');
       if (sizeSel) sizeSel.value = String(state.trafficPageSize);
       if (shown.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="20" style="color:#607186;">' + esc(bilingualLabel('No traffic logs matched current filters.')) + '</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="24" style="color:#607186;">' + esc(bilingualLabel('No traffic logs matched current filters.')) + '</td></tr>';
         return;
       }
       tbody.innerHTML = shown.map(function(item) {
         const repo = auditRepo(item);
+        const ingress = auditIngressMode(item);
+        const originalTarget = auditOriginalTarget(item);
+        const upstreamProfile = auditUpstreamProfile(item);
+        const routeSource = auditRouteSource(item);
         const target = auditTarget(item);
         const path = auditPath(item);
         const reqPreview = auditRequestPreview(item);
         const respPreview = auditResponsePreview(item);
-        const protocol = inferAuditProtocol(item);
+        const protocol = auditProtocolHint(item);
         const provider = inferAuditProvider(item);
         const model = auditModel(item);
         return '<tr>' +
@@ -2577,7 +2910,11 @@ const indexHTML = `<!doctype html>
           '<td>' + esc(auditNodeID(item) || '-') + '</td>' +
           '<td>' + esc(auditDeploymentMode(item) || '-') + '</td>' +
           '<td>' + esc(repo || '-') + '</td>' +
-          '<td>' + esc(target || '-') + '</td>' +
+          '<td>' + esc(ingress || '-') + '</td>' +
+          '<td><span title="' + esc(originalTarget) + '">' + esc(originalTarget ? shortPreview(originalTarget) : '-') + '</span></td>' +
+          '<td><span title="' + esc(upstreamProfile) + '">' + esc(upstreamProfile ? shortPreview(upstreamProfile) : '-') + '</span></td>' +
+          '<td><span title="' + esc(routeSource) + '">' + esc(routeSource ? shortPreview(routeSource) : '-') + '</span></td>' +
+          '<td><span title="' + esc(target) + '">' + esc(target ? shortPreview(target) : '-') + '</span></td>' +
           '<td>' + esc(path) + '</td>' +
           '<td><span title="' + esc(reqPreview) + '">' + esc(reqPreview ? shortPreview(reqPreview) : '-') + '</span></td>' +
           '<td><span title="' + esc(respPreview) + '">' + esc(respPreview ? shortPreview(respPreview) : '-') + '</span></td>' +
@@ -2613,8 +2950,13 @@ const indexHTML = `<!doctype html>
       if (col.key === 'api_key') return esc(apiKeyLabel(value));
       if (col.key === 'protocol') return esc(inferAuditProtocol(item) || '-');
       if (col.key === 'provider') return esc(inferAuditProvider(item) || '-');
+      if (col.key === 'repo') return esc(auditRepo(item) || '-');
       if (col.key === 'node_id') return esc(auditNodeID(item) || '-');
       if (col.key === 'deployment_mode') return esc(auditDeploymentMode(item) || '-');
+      if (col.key === 'ingress_mode') return esc(auditIngressMode(item) || '-');
+      if (col.key === 'upstream_profile_id') return esc(auditUpstreamProfile(item) || '-');
+      if (col.key === 'route_source') return esc(auditRouteSource(item) || '-');
+      if (col.key === 'original_target') return esc(auditOriginalTarget(item) || '-');
       if (col.key === 'model') return esc(auditModel(item) || '-');
       if (kind === 'decision_badge') return decisionBadge(value);
       if (kind === 'reason_short') return '<span title="' + esc(value) + '">' + esc(shortReason(value)) + '</span>';
@@ -2762,6 +3104,413 @@ const indexHTML = `<!doctype html>
       }).join('');
     }
 
+    function prettyJSON(value) {
+      try {
+        return JSON.stringify(value == null ? null : value, null, 2);
+      } catch (_) {
+        return String(value == null ? '' : value);
+      }
+    }
+
+    function currentRuntimeBaselinePreviewMode() {
+      return String(state.runtimeBaselineView || 'current_bundle');
+    }
+
+    function runtimeBaselinePreviewTitle(mode) {
+      switch (mode) {
+        case 'default_bundle': return bilingualLabel('Default Bundle SQL');
+        case 'current_docs': return bilingualLabel('Current Documents JSON');
+        case 'default_docs': return bilingualLabel('Default Documents JSON');
+        default: return bilingualLabel('Current Bundle SQL');
+      }
+    }
+
+    function runtimeBaselinePreviewText(mode) {
+      const payload = state.runtimeBaseline || {};
+      const current = payload.current || {};
+      const defaults = payload.defaults || {};
+      switch (mode) {
+        case 'default_bundle':
+          return getPath(defaults, 'sql.bundle') || '';
+        case 'current_docs':
+          return prettyJSON(getPath(current, 'documents') || {});
+        case 'default_docs':
+          return prettyJSON(getPath(defaults, 'documents') || {});
+        default:
+          return getPath(current, 'sql.bundle') || '';
+      }
+    }
+
+    function runtimeBaselineDownloadName(mode) {
+      switch (mode) {
+        case 'default_bundle': return 'indie-default-runtime-baseline.sql';
+        case 'current_docs': return 'indie-current-runtime-documents.json';
+        case 'default_docs': return 'indie-default-runtime-documents.json';
+        default: return 'indie-current-runtime-baseline.sql';
+      }
+    }
+
+    function runtimeBaselineVersionSummary(side) {
+      const versions = (side && side.versions) || {};
+      const dash = versions['dashboard.runtime_settings'] && versions['dashboard.runtime_settings'].id;
+      const single = versions['channels.single_entry'] && versions['channels.single_entry'].id;
+      const policy = versions['policy.active'] && versions['policy.active'].id;
+      const parts = [];
+      if (dash) parts.push('dashboard=' + dash);
+      if (single) parts.push('single_entry=' + single);
+      if (policy) parts.push('policy=' + policy);
+      return parts.length ? parts.join(', ') : '-';
+    }
+
+    async function copyRuntimeBaselinePreview() {
+      const mode = currentRuntimeBaselinePreviewMode();
+      const text = runtimeBaselinePreviewText(mode);
+      if (!text) {
+        renderStatus('Runtime baseline unavailable.', 'warn');
+        return;
+      }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const area = document.createElement('textarea');
+          area.value = text;
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand('copy');
+          document.body.removeChild(area);
+        }
+        renderStatus(runtimeBaselinePreviewTitle(mode) + ' copied');
+      } catch (err) {
+        renderStatus('Copy failed: ' + (err && err.message ? err.message : err), 'warn');
+      }
+    }
+
+    function downloadRuntimeBaselinePreview() {
+      const mode = currentRuntimeBaselinePreviewMode();
+      const text = runtimeBaselinePreviewText(mode);
+      if (!text) {
+        renderStatus('Runtime baseline unavailable.', 'warn');
+        return;
+      }
+      const blob = new Blob([text], {type: mode.endsWith('_docs') ? 'application/json' : 'text/plain'});
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = runtimeBaselineDownloadName(mode);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(function() { URL.revokeObjectURL(link.href); }, 1000);
+    }
+
+    async function refreshRuntimeBaseline() {
+      if (!state.schema) return;
+      const endpoint = getPath(state.schema, 'endpoints.runtime_baseline') || '/api/runtime/baseline';
+      state.runtimeBaseline = await fetchOptionalJSON(endpoint);
+      renderRuntimeBaselinePanel();
+    }
+
+    async function refreshUpstreamGovernance() {
+      if (!state.schema) return;
+      const endpoint = getPath(state.schema, 'endpoints.upstream_governance') || '/api/upstream/governance';
+      state.upstreamGovernance = await fetchOptionalJSON(endpoint);
+      if (!state.upstreamGovernanceDirty) state.upstreamGovernanceText = '';
+      renderUpstreamGovernancePanel();
+    }
+
+    async function refreshTransparentInterception() {
+      if (!state.schema) return;
+      const endpoint = getPath(state.schema, 'endpoints.transparent_interception') || '/api/transparent/interception';
+      state.transparentInterception = await fetchOptionalJSON(endpoint);
+      if (!state.transparentInterceptionDirty) state.transparentInterceptionText = '';
+      renderTransparentInterceptionPanel();
+    }
+
+    function upstreamGovernanceDocumentText() {
+      if (state.upstreamGovernanceDirty) return String(state.upstreamGovernanceText || '');
+      const payload = state.upstreamGovernance || {};
+      return JSON.stringify(payload.document || {}, null, 2);
+    }
+
+    function transparentInterceptionDocumentText() {
+      if (state.transparentInterceptionDirty) return String(state.transparentInterceptionText || '');
+      const payload = state.transparentInterception || {};
+      return JSON.stringify(payload.document || {}, null, 2);
+    }
+
+    async function copyUpstreamGovernanceJSON() {
+      const text = upstreamGovernanceDocumentText();
+      if (!text) {
+        renderStatus(bilingualLabel('Upstream governance unavailable.'), 'warn');
+        return;
+      }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          throw new Error('clipboard unavailable');
+        }
+        renderStatus(bilingualLabel('Document JSON') + ' copied');
+      } catch (err) {
+        renderStatus((err && err.message) ? err.message : String(err), 'warn');
+      }
+    }
+
+    async function saveUpstreamGovernance() {
+      const endpoint = getPath(state.schema, 'endpoints.upstream_governance') || '/api/upstream/governance';
+      const editor = document.getElementById('upstream_governance_text');
+      const raw = String((editor && editor.value) || state.upstreamGovernanceText || '').trim();
+      let documentPayload = {};
+      try {
+        documentPayload = raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        renderStatus(bilingualLabel('Governance validation failed: ') + ((err && err.message) ? err.message : err), 'warn');
+        return;
+      }
+      try {
+        const result = await fetchJSON(endpoint, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({document: documentPayload})
+        });
+        state.upstreamGovernance = result || null;
+        state.upstreamGovernanceText = '';
+        state.upstreamGovernanceDirty = false;
+        renderUpstreamGovernancePanel();
+        await refreshRuntimeBaseline();
+        renderStatus(bilingualLabel('Governance saved.'));
+      } catch (err) {
+        renderStatus(bilingualLabel('Governance save failed: ') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    function renderUpstreamGovernancePanel() {
+      const root = document.getElementById('upstream_governance_panel');
+      if (!root) return;
+      const payload = state.upstreamGovernance;
+      if (!payload) {
+        root.innerHTML = '<h3>' + esc(bilingualLabel('Upstream Governance')) + '</h3><div class="baseline-meta">' + esc(bilingualLabel('Loading upstream governance...')) + '</div>';
+        return;
+      }
+      if (payload.unavailable) {
+        root.innerHTML = '<h3>' + esc(bilingualLabel('Upstream Governance')) + '</h3><div class="settings-result"><span class="warn">' + esc(payload.error || bilingualLabel('Upstream governance unavailable.')) + '</span></div>';
+        return;
+      }
+      const version = payload.version || {};
+      const source = String(payload.source || '-');
+      const preview = upstreamGovernanceDocumentText();
+      root.innerHTML =
+        '<h3>' + esc(bilingualLabel('Upstream Governance')) + '</h3>' +
+        '<p class="settings-help">' + esc(bilingualLabel('Manage DB-backed api_key + model routing profiles.')) + '</p>' +
+        '<div class="baseline-summary">' +
+          '<div class="baseline-card">' +
+            '<h4>' + esc(bilingualLabel('Current source')) + '</h4>' +
+            '<div class="runtime-row"><span class="k">source</span><span class="v">' + esc(source) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">version</span><span class="v">' + esc(String(version.id || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">updated</span><span class="v">' + esc(String(version.created_at || payload.generated_at || '-')) + '</span></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="baseline-toolbar">' +
+          '<button id="btn_upstream_governance_refresh">' + esc(bilingualLabel('Refresh Governance')) + '</button>' +
+          '<button id="btn_upstream_governance_copy">' + esc(bilingualLabel('Copy JSON')) + '</button>' +
+          '<button id="btn_upstream_governance_save">' + esc(bilingualLabel('Save Governance')) + '</button>' +
+        '</div>' +
+        '<div class="settings-field">' +
+          '<div class="settings-label">' + esc(bilingualLabel('Document JSON')) + '</div>' +
+          '<textarea id="upstream_governance_text" class="settings-textarea baseline-preview">' + esc(preview) + '</textarea>' +
+        '</div>';
+      const refreshBtn = document.getElementById('btn_upstream_governance_refresh');
+      if (refreshBtn) refreshBtn.onclick = function() { refreshUpstreamGovernance(); };
+      const copyBtn = document.getElementById('btn_upstream_governance_copy');
+      if (copyBtn) copyBtn.onclick = function() { copyUpstreamGovernanceJSON(); };
+      const saveBtn = document.getElementById('btn_upstream_governance_save');
+      if (saveBtn) saveBtn.onclick = function() { saveUpstreamGovernance(); };
+      const editor = document.getElementById('upstream_governance_text');
+      if (editor) editor.oninput = function(e) {
+        state.upstreamGovernanceDirty = true;
+        state.upstreamGovernanceText = String((e && e.target && e.target.value) || '');
+      };
+    }
+
+
+    async function copyTransparentInterceptionJSON() {
+      const text = transparentInterceptionDocumentText();
+      if (!text) {
+        renderStatus(bilingualLabel('Transparent interception unavailable.'), 'warn');
+        return;
+      }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          throw new Error('clipboard unavailable');
+        }
+        renderStatus(bilingualLabel('Document JSON') + ' copied');
+      } catch (err) {
+        renderStatus((err && err.message) ? err.message : String(err), 'warn');
+      }
+    }
+
+    async function saveTransparentInterception() {
+      const endpoint = getPath(state.schema, 'endpoints.transparent_interception') || '/api/transparent/interception';
+      const editor = document.getElementById('transparent_interception_text');
+      const raw = String((editor && editor.value) || state.transparentInterceptionText || '').trim();
+      let documentPayload = {};
+      try {
+        documentPayload = raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        renderStatus(bilingualLabel('Transparent validation failed: ') + ((err && err.message) ? err.message : err), 'warn');
+        return;
+      }
+      try {
+        const result = await fetchJSON(endpoint, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({document: documentPayload})
+        });
+        state.transparentInterception = result || null;
+        state.transparentInterceptionText = '';
+        state.transparentInterceptionDirty = false;
+        renderTransparentInterceptionPanel();
+        await refreshRuntimeBaseline();
+        renderStatus(bilingualLabel('Transparent saved.'));
+      } catch (err) {
+        renderStatus(bilingualLabel('Transparent save failed: ') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    function renderTransparentInterceptionPanel() {
+      const root = document.getElementById('transparent_interception_panel');
+      if (!root) return;
+      const payload = state.transparentInterception;
+      if (!payload) {
+        root.innerHTML = '<h3>' + esc(bilingualLabel('Transparent Interception')) + '</h3><div class="baseline-meta">' + esc(bilingualLabel('Loading transparent interception...')) + '</div>';
+        return;
+      }
+      if (payload.unavailable) {
+        root.innerHTML = '<h3>' + esc(bilingualLabel('Transparent Interception')) + '</h3><div class="settings-result"><span class="warn">' + esc(payload.error || bilingualLabel('Transparent interception unavailable.')) + '</span></div>';
+        return;
+      }
+      const version = payload.version || {};
+      const status = payload.status || {};
+      const reasons = Array.isArray(status.reasons) && status.reasons.length ? status.reasons.join(', ') : '-';
+      const preview = transparentInterceptionDocumentText();
+      root.innerHTML =
+        '<h3>' + esc(bilingualLabel('Transparent Interception')) + '</h3>' +
+        '<p class="settings-help">' + esc(bilingualLabel('Track transparent redirection readiness, helper health, and target scope.')) + '</p>' +
+        '<div class="baseline-summary">' +
+          '<div class="baseline-card">' +
+            '<h4>' + esc(bilingualLabel('Activation state')) + '</h4>' +
+            '<div class="runtime-row"><span class="k">state</span><span class="v">' + esc(String(status.state || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">listener</span><span class="v">' + esc(String(status.listener || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">version</span><span class="v">' + esc(String(version.id || '-')) + '</span></div>' +
+          '</div>' +
+          '<div class="baseline-card">' +
+            '<h4>' + esc(bilingualLabel('Platform support')) + '</h4>' +
+            '<div class="runtime-row"><span class="k">platform</span><span class="v">' + esc(String(status.platform || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">mode</span><span class="v">' + esc(String(status.platform_mode || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">ready</span><span class="v">' + esc(String(status.activation_ready || false)) + '</span></div>' +
+          '</div>' +
+          '<div class="baseline-card">' +
+            '<h4>' + esc(bilingualLabel('Helper status')) + '</h4>' +
+            '<div class="runtime-row"><span class="k">helper</span><span class="v">' + esc(String(status.helper_present || false)) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">rules_active</span><span class="v">' + esc(String(status.rules_active || false)) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">health</span><span class="v">' + esc(String(status.last_health_result || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">ca</span><span class="v">' + esc(String(status.ca_ready || false)) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">targets</span><span class="v">' + esc(String((status.target_hosts || []).length || 0)) + '</span></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="settings-field">' +
+          '<div class="settings-label">' + esc(bilingualLabel('Readiness reasons')) + '</div>' +
+          '<pre class="policy-report">' + esc(reasons) + '</pre>' +
+        '</div>' +
+        '<div class="baseline-toolbar">' +
+          '<button id="btn_transparent_refresh">' + esc(bilingualLabel('Refresh Transparent')) + '</button>' +
+          '<button id="btn_transparent_copy">' + esc(bilingualLabel('Copy JSON')) + '</button>' +
+          '<button id="btn_transparent_save">' + esc(bilingualLabel('Save Transparent')) + '</button>' +
+        '</div>' +
+        '<div class="settings-field">' +
+          '<div class="settings-label">' + esc(bilingualLabel('Document JSON')) + '</div>' +
+          '<textarea id="transparent_interception_text" class="settings-textarea baseline-preview">' + esc(preview) + '</textarea>' +
+        '</div>';
+      const refreshBtn = document.getElementById('btn_transparent_refresh');
+      if (refreshBtn) refreshBtn.onclick = function() { refreshTransparentInterception(); };
+      const copyBtn = document.getElementById('btn_transparent_copy');
+      if (copyBtn) copyBtn.onclick = function() { copyTransparentInterceptionJSON(); };
+      const saveBtn = document.getElementById('btn_transparent_save');
+      if (saveBtn) saveBtn.onclick = function() { saveTransparentInterception(); };
+      const editor = document.getElementById('transparent_interception_text');
+      if (editor) editor.oninput = function(e) {
+        state.transparentInterceptionDirty = true;
+        state.transparentInterceptionText = String((e && e.target && e.target.value) || '');
+      };
+    }
+
+    function renderRuntimeBaselinePanel() {
+      const root = document.getElementById('runtime_baseline_panel');
+      if (!root) return;
+      const payload = state.runtimeBaseline;
+      if (!payload) {
+        root.innerHTML = '<h3>' + esc(bilingualLabel('Runtime Baseline')) + '</h3><div class="baseline-meta">' + esc(bilingualLabel('Loading runtime baseline...')) + '</div>';
+        return;
+      }
+      if (payload.unavailable) {
+        root.innerHTML = '<h3>' + esc(bilingualLabel('Runtime Baseline')) + '</h3><div class="settings-result"><span class="warn">' + esc(payload.error || bilingualLabel('Runtime baseline unavailable.')) + '</span></div>';
+        return;
+      }
+      const current = payload.current || {};
+      const defaults = payload.defaults || {};
+      const mode = currentRuntimeBaselinePreviewMode();
+      const preview = runtimeBaselinePreviewText(mode);
+      root.innerHTML =
+        '<h3>' + esc(bilingualLabel('Runtime Baseline')) + '</h3>' +
+        '<p class="settings-help">' + esc(bilingualLabel('Inspect and export DB-backed runtime baseline bundles for team reuse.')) + '</p>' +
+        '<div class="baseline-summary">' +
+          '<div class="baseline-card">' +
+            '<h4>' + esc(bilingualLabel('Current source')) + '</h4>' +
+            '<div class="runtime-row"><span class="k">driver</span><span class="v">' + esc(String(payload.shared_state_driver || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">policy</span><span class="v">' + esc(String((((current.document_sources || {})['policy.active'])) || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">' + esc(bilingualLabel('Current version ids')) + '</span><span class="v">' + esc(runtimeBaselineVersionSummary(current)) + '</span></div>' +
+          '</div>' +
+          '<div class="baseline-card">' +
+            '<h4>' + esc(bilingualLabel('Default source')) + '</h4>' +
+            '<div class="runtime-row"><span class="k">policy</span><span class="v">' + esc(String((((defaults.document_sources || {})['policy.active'])) || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">schema</span><span class="v">' + esc(String(getPath(defaults, 'artifact_paths.schema_sql') || '-')) + '</span></div>' +
+            '<div class="runtime-row"><span class="k">bundle</span><span class="v">' + esc(String(getPath(defaults, 'artifact_paths.runtime_seed_sql') || '-')) + '</span></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="baseline-toolbar">' +
+          '<select id="runtime_baseline_view">' +
+            '<option value="current_bundle" ' + (mode === 'current_bundle' ? 'selected' : '') + '>' + esc(bilingualLabel('Current Bundle SQL')) + '</option>' +
+            '<option value="default_bundle" ' + (mode === 'default_bundle' ? 'selected' : '') + '>' + esc(bilingualLabel('Default Bundle SQL')) + '</option>' +
+            '<option value="current_docs" ' + (mode === 'current_docs' ? 'selected' : '') + '>' + esc(bilingualLabel('Current Documents JSON')) + '</option>' +
+            '<option value="default_docs" ' + (mode === 'default_docs' ? 'selected' : '') + '>' + esc(bilingualLabel('Default Documents JSON')) + '</option>' +
+          '</select>' +
+          '<button id="btn_runtime_baseline_refresh">' + esc(bilingualLabel('Refresh Baseline')) + '</button>' +
+          '<button id="btn_runtime_baseline_copy">' + esc(bilingualLabel('Copy Preview')) + '</button>' +
+          '<button id="btn_runtime_baseline_download">' + esc(bilingualLabel('Download Preview')) + '</button>' +
+        '</div>' +
+        '<div class="baseline-meta">' + esc(bilingualLabel('Export current SQL after dashboard edits to seed another cluster or teammate environment.')) + '</div>' +
+        '<div class="baseline-meta">' + esc(bilingualLabel('Generated')) + ': ' + esc(String(payload.generated_at || '-')) + '</div>' +
+        '<div class="settings-field">' +
+          '<div class="settings-label">' + esc(runtimeBaselinePreviewTitle(mode)) + '</div>' +
+          '<textarea class="settings-textarea baseline-preview" readonly>' + esc(preview) + '</textarea>' +
+        '</div>';
+      const view = document.getElementById('runtime_baseline_view');
+      if (view) {
+        view.onchange = function(e) {
+          state.runtimeBaselineView = String(e.target.value || 'current_bundle');
+          renderRuntimeBaselinePanel();
+        };
+      }
+      const refreshBtn = document.getElementById('btn_runtime_baseline_refresh');
+      if (refreshBtn) refreshBtn.onclick = function() { refreshRuntimeBaseline(); };
+      const copyBtn = document.getElementById('btn_runtime_baseline_copy');
+      if (copyBtn) copyBtn.onclick = function() { copyRuntimeBaselinePreview(); };
+      const downloadBtn = document.getElementById('btn_runtime_baseline_download');
+      if (downloadBtn) downloadBtn.onclick = function() { downloadRuntimeBaselinePreview(); };
+    }
+
     function fmtTime(v) {
       const s = String(v == null ? '' : v).trim();
       if (!s) return '-';
@@ -2830,6 +3579,10 @@ const indexHTML = `<!doctype html>
       const chttpsSystem = channelSystem.c_https || {};
       const hostGuardSystem = channelSystem.host_guard || {};
       const hostSystem = getPath(state.overview, 'system.host_guard') || {};
+      const transparent = state.transparentInterception || {};
+      const transparentDoc = (transparent && typeof transparent.document === 'object') ? transparent.document : {};
+      const transparentStatus = (transparent && typeof transparent.status === 'object') ? transparent.status : {};
+      const transparentReasons = Array.isArray(transparentStatus.reasons) && transparentStatus.reasons.length ? transparentStatus.reasons.join(', ') : '-';
       const tail =
         '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;display:grid;gap:6px;">' +
           '<div class="ops-row"><span class="k">' + esc(bilingualLabel('L-IPC Control')) + '</span><span class="v">' + toggleButton('channels.l_ipc.enabled', lipcEnabled, 'L-IPC') + '</span></div>' +
@@ -2859,6 +3612,21 @@ const indexHTML = `<!doctype html>
         ['C-HTTPS status', String(chttpsSystem.runtime_status || '-')],
         ['C-HTTPS last_error', String(chttpsSystem.last_error || '-')],
         ['MITM enabled', mitmEnabled],
+        ['Transparent enabled', String(!!transparentDoc.enabled)],
+        ['Transparent state', String(transparentStatus.state || '-')],
+        ['Transparent platform', String(transparentStatus.platform || '-')],
+        ['Transparent mode', String(transparentStatus.platform_mode || '-')],
+        ['Transparent ready', String(transparentStatus.activation_ready || false)],
+        ['Transparent listener', String(transparentStatus.listener || '-')],
+        ['Transparent listener_ready', String(transparentStatus.listener_ready || false)],
+        ['Transparent helper', String(transparentStatus.helper_present || false)],
+        ['Transparent rules_active', String(transparentStatus.rules_active || false)],
+        ['Transparent health', String(transparentStatus.last_health_result || '-')],
+        ['Transparent helper_message', String(transparentStatus.helper_message || '-')],
+        ['Transparent CA', String(transparentStatus.ca_ready || false)],
+        ['Transparent fail_open', String(transparentDoc.fail_open_policy || '-')],
+        ['Transparent hint', String(transparentStatus.status_hint || transparentDoc.status_hint || '-')],
+        ['Transparent reasons', transparentReasons],
         ['Host Guard enabled', hostGuardEnabled],
         ['Host Guard mode', hostMode],
         ['Host Guard qps', formatValue(hostGuard.qps || 0, 'number:2')],
@@ -2920,6 +3688,7 @@ const indexHTML = `<!doctype html>
               const sid = String(item && item.session_id || '-');
               const repo = String(item && item.repo_path || '-');
               const proto = String(item && item.protocol || 'other');
+              const ingress = String(item && item.ingress_mode || '-');
               const provider = String(item && item.provider || '-');
               const apiKey = String(item && item.api_key || '-');
               const blocked = !!(item && item.blocked);
@@ -2928,7 +3697,7 @@ const indexHTML = `<!doctype html>
               const total = Number(item && item.total_usd || 0);
               const model = String(item && item.model || '-');
               const stateLabel = blocked ? ' ' + bilingualLabel('BLOCKED') : '';
-              const left = sid + ' [' + proto + ']' + stateLabel;
+              const left = sid + ' [' + proto + '/' + ingress + ']' + stateLabel;
               const right = '$' + total.toFixed(4) + ' in:' + Math.trunc(input) + ' out:' + Math.trunc(output) + ' model:' + model + ' provider:' + provider + ' key:' + apiKey + ' repo:' + repo;
               return '<div class="ops-row"><span class="k">' + esc(left) + '</span><span class="v">' + esc(right) + '</span></div>';
             }).join('') +
@@ -3143,16 +3912,21 @@ const indexHTML = `<!doctype html>
     }
 
     function refreshCostFilterOptions(sessions) {
-      const node = document.getElementById('cost_deployment_mode');
-      if (!node) return;
-      const values = uniqueTrafficValues((sessions || []).map(function(item) {
+      const update = function(id, label, values, selected) {
+        const node = document.getElementById(id);
+        if (!node) return;
+        const known = ['ALL'].concat(values || []);
+        node.innerHTML = known.map(function(v) {
+          return '<option value="' + esc(v) + '">' + esc(bilingualLabel(v === 'ALL' ? label : v)) + '</option>';
+        }).join('');
+        node.value = known.includes(selected) ? selected : 'ALL';
+      };
+      update('cost_deployment_mode', 'Deployment: ALL', uniqueTrafficValues((sessions || []).map(function(item) {
         return {deployment_mode: auditDeploymentMode(item)};
-      }), 'deployment_mode');
-      const known = ['ALL'].concat(values || []);
-      node.innerHTML = known.map(function(v) {
-        return '<option value="' + esc(v) + '">' + esc(bilingualLabel(v === 'ALL' ? 'Deployment: ALL' : v)) + '</option>';
-      }).join('');
-      node.value = known.includes(state.costDeploymentMode) ? state.costDeploymentMode : 'ALL';
+      }), 'deployment_mode'), state.costDeploymentMode);
+      update('cost_ingress_mode', 'Ingress: ALL', uniqueTrafficValues((sessions || []).map(function(item) {
+        return {ingress_mode: String(item && item.ingress_mode || '').trim()};
+      }), 'ingress_mode'), state.costIngressMode);
     }
 
     function joinList(values, limit) {
@@ -3391,6 +4165,7 @@ const indexHTML = `<!doctype html>
       const repoNeedle = String(state.costRepo || '').trim().toLowerCase();
       const nodeNeedle = String(state.costNode || '').trim().toLowerCase();
       const deploymentMode = String(state.costDeploymentMode || 'ALL').trim().toLowerCase();
+      const ingressMode = String(state.costIngressMode || 'ALL').trim().toLowerCase();
 
       const inWindow = function(lastSeen) {
         if (windowMS <= 0) return true;
@@ -3418,8 +4193,10 @@ const indexHTML = `<!doctype html>
         if (!inWindow(item && item.last_seen)) return false;
         const repo = String(item && item.repo_path || '').toLowerCase();
         const apiKey = apiKeyLabel(item && item.api_key).toLowerCase();
+        const itemIngress = String(item && item.ingress_mode || '').trim().toLowerCase();
         if (repoNeedle && !repo.includes(repoNeedle)) return false;
         if (apiKeyNeedle && !apiKey.includes(apiKeyNeedle)) return false;
+        if (ingressMode !== 'all' && itemIngress !== ingressMode) return false;
         if (!matchesNode(item)) return false;
         return true;
       });
@@ -3443,6 +4220,7 @@ const indexHTML = `<!doctype html>
         const repoPath = String(item && item.repo_path || '-');
         const model = String(item && item.model || '').trim();
         const protocol = String(item && item.protocol || '').trim();
+        const ingress = String(item && item.ingress_mode || '').trim();
         const totalUSD = Number(item && item.total_usd || 0);
         const input = Number(item && item.input_tokens || 0);
         const output = Number(item && item.output_tokens || 0);
@@ -3466,6 +4244,7 @@ const indexHTML = `<!doctype html>
             session_count: 0,
             repos: new Set(),
             models: new Map(),
+            ingress_modes: new Map(),
             nodes: new Map(),
           };
           keyBuckets.set(keyID, keyItem);
@@ -3478,6 +4257,7 @@ const indexHTML = `<!doctype html>
         keyItem.session_count += 1;
         keyItem.repos.add(repoPath);
         bumpCountMap(keyItem.models, model, requests);
+        bumpCountMap(keyItem.ingress_modes, ingress || '-', requests || 1);
         accumulateNodes(keyItem.nodes, item, requests);
         if (String(lastSeen).localeCompare(String(keyItem.last_seen || '')) > 0) {
           keyItem.last_seen = lastSeen;
@@ -3496,6 +4276,7 @@ const indexHTML = `<!doctype html>
             total_usd: 0,
             last_seen: lastSeen,
             models: new Map(),
+            ingress_modes: new Map(),
             nodes: new Map(),
           };
           repoBuckets.set(repoPath, repoItem);
@@ -3508,6 +4289,7 @@ const indexHTML = `<!doctype html>
         repoItem.requests += requests;
         repoItem.total_usd += totalUSD;
         bumpCountMap(repoItem.models, model, requests);
+        bumpCountMap(repoItem.ingress_modes, ingress || '-', requests || 1);
         accumulateNodes(repoItem.nodes, item, requests);
         if (String(lastSeen).localeCompare(String(repoItem.last_seen || '')) > 0) {
           repoItem.last_seen = lastSeen;
@@ -3529,6 +4311,7 @@ const indexHTML = `<!doctype html>
               requests: 0,
               total_usd: 0,
               last_seen: lastSeen,
+              ingress_modes: new Map(),
               nodes: new Map(),
             };
             modelBuckets.set(modelID, modelItem);
@@ -3540,6 +4323,7 @@ const indexHTML = `<!doctype html>
           modelItem.output_tokens += output;
           modelItem.requests += requests;
           modelItem.total_usd += totalUSD;
+          bumpCountMap(modelItem.ingress_modes, ingress || '-', requests || 1);
           accumulateNodes(modelItem.nodes, item, requests);
           if (String(lastSeen).localeCompare(String(modelItem.last_seen || '')) > 0) {
             modelItem.last_seen = lastSeen;
@@ -3554,6 +4338,7 @@ const indexHTML = `<!doctype html>
           repo_count: item.repos.size,
           sessions: item.session_count,
           models: summarizeCountMap(item.models, 3),
+          ingress_modes: summarizeCountMap(item.ingress_modes, 3),
           nodes: summarizeCountMap(item.nodes, 3),
           input_tokens: item.input_tokens,
           output_tokens: item.output_tokens,
@@ -3575,6 +4360,7 @@ const indexHTML = `<!doctype html>
           sessions: item.sessions,
           blocked_sessions: item.blocked_sessions,
           models: summarizeCountMap(item.models, 4),
+          ingress_modes: summarizeCountMap(item.ingress_modes, 3),
           nodes: summarizeCountMap(item.nodes, 3),
           input_tokens: item.input_tokens,
           output_tokens: item.output_tokens,
@@ -3596,6 +4382,7 @@ const indexHTML = `<!doctype html>
           sessions: item.sessions,
           repo_count: item.repos.size,
           api_key_count: item.api_keys.size,
+          ingress_modes: summarizeCountMap(item.ingress_modes, 3),
           nodes: summarizeCountMap(item.nodes, 3),
           input_tokens: item.input_tokens,
           output_tokens: item.output_tokens,
@@ -3617,6 +4404,7 @@ const indexHTML = `<!doctype html>
           '<span>' + esc(bilingualLabel('models')) + '=' + esc(String(filteredModels.length)) + '</span>' +
           '<span>' + esc(bilingualLabel('source_sessions')) + '=' + esc(String(filteredSessions.length)) + '</span>' +
           '<span>' + esc(bilingualLabel('window')) + '=' + esc(String(state.costWindow || '24h')) + '</span>' +
+          '<span>' + esc(bilingualLabel('Ingress')) + '=' + esc(String(state.costIngressMode || 'ALL')) + '</span>' +
           '<span>' + esc(bilingualLabel('budget_usd')) + '=' + esc(formatValue(cost.budget_usd || 0, 'number:4')) + '</span>' +
           '<span>' + esc(bilingualLabel('total_usd')) + '=' + esc(formatValue(filteredTotalUSD || 0, 'number:4')) + '</span>';
       }
@@ -3624,13 +4412,14 @@ const indexHTML = `<!doctype html>
       const keyBody = document.getElementById('cost_key_tbody');
       if (keyBody) {
         if (filteredKeys.length === 0) {
-          keyBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">' + esc(bi('No API key cost records matched current filters. Only traffic that actually traversed indie is counted here.', '当前筛选条件下没有命中的 API Key 成本记录。这里只统计真正经过 indie 的流量。')) + '</td></tr>';
+          keyBody.innerHTML = '<tr><td colspan="12" style="color:#607186;">' + esc(bi('No API key cost records matched current filters. Only traffic that actually traversed indie is counted here.', '当前筛选条件下没有命中的 API Key 成本记录。这里只统计真正经过 indie 的流量。')) + '</td></tr>';
         } else {
           keyBody.innerHTML = filteredKeys.map(function(item) {
             return '<tr>' +
               '<td>' + esc(String(item.provider || '-')) + '</td>' +
               '<td>' + esc(String(item.api_key || '-')) + '</td>' +
               '<td><span title="' + esc(String(item.models || '-')) + '">' + esc(item.models ? shortPreview(item.models) : '-') + '</span></td>' +
+              '<td><span title="' + esc(String(item.ingress_modes || '-')) + '">' + esc(item.ingress_modes ? shortPreview(item.ingress_modes) : '-') + '</span></td>' +
               '<td><span title="' + esc(String(item.nodes || '-')) + '">' + esc(item.nodes ? shortPreview(item.nodes) : '-') + '</span></td>' +
               '<td>' + esc(String(Math.trunc(Number(item.repo_count || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.sessions || 0)))) + '</td>' +
@@ -3647,12 +4436,13 @@ const indexHTML = `<!doctype html>
       const repoBody = document.getElementById('cost_repo_tbody');
       if (repoBody) {
         if (filteredRepos.length === 0) {
-          repoBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">' + esc(bi('No repo cost records matched current filters. If your current repo is not shown, its traffic likely is not traversing indie yet.', '当前筛选条件下没有命中的仓库成本记录。如果没有看到当前仓库，说明它的流量大概率还没有经过 indie。')) + '</td></tr>';
+          repoBody.innerHTML = '<tr><td colspan="12" style="color:#607186;">' + esc(bi('No repo cost records matched current filters. If your current repo is not shown, its traffic likely is not traversing indie yet.', '当前筛选条件下没有命中的仓库成本记录。如果没有看到当前仓库，说明它的流量大概率还没有经过 indie。')) + '</td></tr>';
         } else {
           repoBody.innerHTML = filteredRepos.map(function(item) {
             return '<tr>' +
               '<td>' + esc(String(item.repo_path || '-')) + '</td>' +
               '<td><span title="' + esc(String(item.models || '-')) + '">' + esc(item.models ? shortPreview(item.models) : '-') + '</span></td>' +
+              '<td><span title="' + esc(String(item.ingress_modes || '-')) + '">' + esc(item.ingress_modes ? shortPreview(item.ingress_modes) : '-') + '</span></td>' +
               '<td><span title="' + esc(String(item.nodes || '-')) + '">' + esc(item.nodes ? shortPreview(item.nodes) : '-') + '</span></td>' +
               '<td>' + esc(String(Math.trunc(Number(item.api_key_count || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.sessions || 0)))) + '</td>' +
@@ -3670,13 +4460,14 @@ const indexHTML = `<!doctype html>
       const modelBody = document.getElementById('cost_model_tbody');
       if (modelBody) {
         if (filteredModels.length === 0) {
-          modelBody.innerHTML = '<tr><td colspan="11" style="color:#607186;">' + esc(bi('No model cost records matched current filters.', '当前筛选条件下没有命中的模型成本记录。')) + '</td></tr>';
+          modelBody.innerHTML = '<tr><td colspan="12" style="color:#607186;">' + esc(bi('No model cost records matched current filters.', '当前筛选条件下没有命中的模型成本记录。')) + '</td></tr>';
         } else {
           modelBody.innerHTML = filteredModels.map(function(item) {
             return '<tr>' +
               '<td>' + esc(String(item.provider || '-')) + '</td>' +
               '<td>' + esc(String(item.protocol || '-')) + '</td>' +
               '<td>' + esc(String(item.model || '-')) + '</td>' +
+              '<td><span title="' + esc(String(item.ingress_modes || '-')) + '">' + esc(item.ingress_modes ? shortPreview(item.ingress_modes) : '-') + '</span></td>' +
               '<td><span title="' + esc(String(item.nodes || '-')) + '">' + esc(item.nodes ? shortPreview(item.nodes) : '-') + '</span></td>' +
               '<td>' + esc(String(Math.trunc(Number(item.repo_count || 0)))) + '</td>' +
               '<td>' + esc(String(Math.trunc(Number(item.api_key_count || 0)))) + '</td>' +
@@ -3700,8 +4491,7 @@ const indexHTML = `<!doctype html>
         return value.map(function(x) { return String(x || '').trim(); }).filter(Boolean);
       }
       const text = String(value == null ? '' : value);
-      return text.split(/[,
-;]/).map(function(x) { return x.trim(); }).filter(Boolean);
+      return text.split(/[\n,;]/).map(function(x) { return x.trim(); }).filter(Boolean);
     }
 
     function normalizeStringMap(value) {
@@ -3739,16 +4529,14 @@ const indexHTML = `<!doctype html>
           '</select>';
       }
       if (type === 'string_list') {
-        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(bilingualLabel('one item per line')) + '">' + esc(normalizeList(value).join('
-')) + '</textarea>';
+        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(bilingualLabel('one item per line')) + '">' + esc(normalizeList(value).join('\n')) + '</textarea>';
       }
       if (type === 'string_map') {
         const normalizedMap = normalizeStringMap(value);
         const lines = Object.keys(normalizedMap).map(function(key) {
           return key + '=' + String(normalizedMap[key] || '');
         });
-        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(field.placeholder || 'alias=provider') + '">' + esc(lines.join('
-')) + '</textarea>';
+        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(field.placeholder || 'alias=provider') + '">' + esc(lines.join('\n')) + '</textarea>';
       }
       const inputType = (type === 'password') ? 'password' : ((type === 'int' || type === 'int64' || type === 'float') ? 'number' : 'text');
       const step = type === 'float' ? 'any' : '1';
@@ -3842,8 +4630,7 @@ const indexHTML = `<!doctype html>
       }
       if (type === 'string_map') {
         const out = {};
-        raw.split(/?
-/).forEach(function(line, idx) {
+        raw.split(/\r?\n/).forEach(function(line, idx) {
           const text = String(line || '').trim();
           if (!text) return;
           const pos = text.indexOf('=');
@@ -4042,6 +4829,7 @@ const indexHTML = `<!doctype html>
           renderSettingsForm();
           renderRuntimeSnapshot();
         }
+        renderRuntimeBaselinePanel();
         updateCards();
         renderTables();
         renderTrafficLogs();
@@ -4085,6 +4873,10 @@ const indexHTML = `<!doctype html>
         traffic_node: state.trafficNode,
         traffic_deployment_mode: state.trafficDeploymentMode,
         traffic_repo: state.trafficRepo,
+        traffic_ingress_mode: state.trafficIngressMode,
+        traffic_upstream_profile: state.trafficUpstreamProfile,
+        traffic_route_source: state.trafficRouteSource,
+        traffic_original_target: state.trafficOriginalTarget,
         traffic_session: state.trafficSession,
         traffic_api_key: state.trafficAPIKey,
         traffic_request: state.trafficRequest,
@@ -4112,6 +4904,10 @@ const indexHTML = `<!doctype html>
       state.trafficNode = pick('traffic_node', 'ALL') || 'ALL';
       state.trafficDeploymentMode = pick('traffic_deployment_mode', 'ALL') || 'ALL';
       state.trafficRepo = pick('traffic_repo', 'ALL') || 'ALL';
+      state.trafficIngressMode = pick('traffic_ingress_mode', 'ALL') || 'ALL';
+      state.trafficUpstreamProfile = pick('traffic_upstream_profile', 'ALL') || 'ALL';
+      state.trafficRouteSource = pick('traffic_route_source', 'ALL') || 'ALL';
+      state.trafficOriginalTarget = pick('traffic_original_target', '');
       state.trafficSession = pick('traffic_session', '');
       state.trafficAPIKey = pick('traffic_api_key', '');
       state.trafficRequest = pick('traffic_request', '');
@@ -4128,6 +4924,10 @@ const indexHTML = `<!doctype html>
       state.trafficNode = 'ALL';
       state.trafficDeploymentMode = 'ALL';
       state.trafficRepo = 'ALL';
+      state.trafficIngressMode = 'ALL';
+      state.trafficUpstreamProfile = 'ALL';
+      state.trafficRouteSource = 'ALL';
+      state.trafficOriginalTarget = '';
       state.trafficSession = '';
       state.trafficAPIKey = '';
       state.trafficRequest = '';
@@ -4147,10 +4947,12 @@ const indexHTML = `<!doctype html>
       document.getElementById('btn_export_approvals').onclick = exportApprovalHistory;
       document.getElementById('btn_refresh').onclick = function() { refreshAll(true); };
       document.getElementById('btn_pause').onclick = togglePause;
-      const languageSelect = document.getElementById('language_select');
-      if (languageSelect) {
-        languageSelect.onchange = function(e) {
-          setLanguageMode(e.target.value || 'auto');
+      const languageSwitch = document.getElementById('language_switch');
+      if (languageSwitch) {
+        languageSwitch.onclick = function(e) {
+          const target = e.target && e.target.closest ? e.target.closest('[data-language-mode]') : null;
+          if (!target) return;
+          setLanguageMode(target.getAttribute('data-language-mode') || 'auto');
         };
       }
       document.getElementById('btn_save_settings').onclick = saveSettings;
@@ -4204,6 +5006,10 @@ const indexHTML = `<!doctype html>
         'traffic_node',
         'traffic_deployment_mode',
         'traffic_repo',
+        'traffic_ingress_mode',
+        'traffic_upstream_profile',
+        'traffic_route_source',
+        'traffic_original_target',
         'traffic_session',
         'traffic_api_key',
         'traffic_request',
@@ -4249,7 +5055,7 @@ const indexHTML = `<!doctype html>
           renderTrafficLogs();
         };
       }
-      const costInputs = ['cost_window', 'cost_api_key', 'cost_repo', 'cost_node', 'cost_deployment_mode'];
+      const costInputs = ['cost_window', 'cost_api_key', 'cost_repo', 'cost_node', 'cost_deployment_mode', 'cost_ingress_mode'];
       for (const id of costInputs) {
         const node = document.getElementById(id);
         if (!node) continue;
@@ -4298,6 +5104,10 @@ const indexHTML = `<!doctype html>
         'audit_node',
         'audit_deployment_mode',
         'audit_repo',
+        'audit_ingress_mode',
+        'audit_upstream_profile',
+        'audit_route_source',
+        'audit_original_target',
         'audit_session',
         'audit_api_key',
         'audit_request',
@@ -4453,6 +5263,10 @@ const indexHTML = `<!doctype html>
         ['Session', item.session_id || '-'],
         ['Node', auditNodeID(item) || '-'],
         ['Deployment', auditDeploymentMode(item) || '-'],
+        ['Ingress', auditIngressMode(item) || '-'],
+        ['Original Target', auditOriginalTarget(item) || '-'],
+        ['Upstream Profile', auditUpstreamProfile(item) || '-'],
+        ['Route Source', auditRouteSource(item) || '-'],
         ['Protocol', inferAuditProtocol(item) || '-'],
         ['Provider', inferAuditProvider(item) || '-'],
         ['Model', auditModel(item) || '-'],
@@ -4495,14 +5309,17 @@ const indexHTML = `<!doctype html>
           scope: 'policy',
           limit: 100
         });
-        const [overview, settings, audits, traffic, policySuggestions, configVersions, policyVersions] = await Promise.all([
+        const [overview, settings, audits, traffic, policySuggestions, configVersions, policyVersions, runtimeBaseline, upstreamGovernance, transparentInterception] = await Promise.all([
           fetchJSON(overviewURL),
           fetchJSON(state.schema.endpoints.settings || '/api/settings'),
           fetchJSON(auditsURL),
           fetchJSON(trafficURL),
           fetchJSON(policySuggestionsURL),
           fetchJSON(configVersionsURL),
-          fetchJSON(policyVersionsURL)
+          fetchJSON(policyVersionsURL),
+          fetchOptionalJSON(state.schema.endpoints.runtime_baseline || '/api/runtime/baseline'),
+          fetchOptionalJSON(state.schema.endpoints.upstream_governance || '/api/upstream/governance'),
+          fetchOptionalJSON(state.schema.endpoints.transparent_interception || '/api/transparent/interception')
         ]);
 
         state.overview = overview || {};
@@ -4511,12 +5328,18 @@ const indexHTML = `<!doctype html>
         state.policySuggestions = Array.isArray(policySuggestions && policySuggestions.items) ? policySuggestions.items : [];
         state.configVersions = Array.isArray(configVersions && configVersions.items) ? configVersions.items : [];
         state.policyVersions = Array.isArray(policyVersions && policyVersions.items) ? policyVersions.items : [];
+        state.runtimeBaseline = runtimeBaseline || null;
+        state.upstreamGovernance = upstreamGovernance || null;
+        state.transparentInterception = transparentInterception || null;
         ensureSelectedPolicySuggestion();
         if (!state.settingsDirty || force) {
           state.settings = settings || {values: {}, fields: []};
           renderSettingsForm();
           renderRuntimeSnapshot();
         }
+        renderRuntimeBaselinePanel();
+        renderUpstreamGovernancePanel();
+        renderTransparentInterceptionPanel();
 
         updateCards();
         renderTables();
@@ -4580,7 +5403,10 @@ const indexHTML = `<!doctype html>
       <section class="hero">
         <div class="hero-head">
           <h1 id="title">indie dashboard</h1>
-          <div class="sub" id="subtitle">P0 Console / Local Zero-Trust / Extensible UI</div>
+          <div class="hero-meta">
+            <div class="sub" id="subtitle">P0 Console / Local Zero-Trust / Extensible UI</div>
+            <div id="language_switch" class="lang-switch" role="group"></div>
+          </div>
         </div>
 
         <div class="toolbar">
@@ -4591,7 +5417,6 @@ const indexHTML = `<!doctype html>
           <button id="btn_export_approvals">Export Approval History</button>
           <button id="btn_refresh" class="ok">Refresh Now</button>
           <button id="btn_pause">Pause</button>
-          <select id="language_select"></select>
           <select id="refresh_select"></select>
           <select id="filter_decision">
             <option value="ALL" selected>Decision: ALL</option>
@@ -4675,6 +5500,16 @@ const indexHTML = `<!doctype html>
           <select id="audit_repo">
             <option value="ALL" selected>Repo: ALL</option>
           </select>
+          <select id="audit_ingress_mode">
+            <option value="ALL" selected>Ingress: ALL</option>
+          </select>
+          <select id="audit_upstream_profile">
+            <option value="ALL" selected>Upstream: ALL</option>
+          </select>
+          <select id="audit_route_source">
+            <option value="ALL" selected>Route: ALL</option>
+          </select>
+          <input id="audit_original_target" placeholder="Original target contains..." />
           <input id="audit_session" placeholder="Session contains..." />
           <input id="audit_api_key" placeholder="API key contains..." />
           <input id="audit_request" placeholder="Request ID contains..." />
@@ -4737,6 +5572,16 @@ const indexHTML = `<!doctype html>
           <select id="traffic_repo">
             <option value="ALL" selected>Repo: ALL</option>
           </select>
+          <select id="traffic_ingress_mode">
+            <option value="ALL" selected>Ingress: ALL</option>
+          </select>
+          <select id="traffic_upstream_profile">
+            <option value="ALL" selected>Upstream: ALL</option>
+          </select>
+          <select id="traffic_route_source">
+            <option value="ALL" selected>Route: ALL</option>
+          </select>
+          <input id="traffic_original_target" placeholder="Original target contains..." />
           <input id="traffic_session" placeholder="Session ID contains..." />
           <input id="traffic_api_key" placeholder="API key contains..." />
           <input id="traffic_request" placeholder="Request ID contains..." />
@@ -4766,6 +5611,10 @@ const indexHTML = `<!doctype html>
                 <th>Node</th>
                 <th>Deployment</th>
                 <th>Repo</th>
+                <th>Ingress</th>
+                <th>Original Target</th>
+                <th>Upstream Profile</th>
+                <th>Route Source</th>
                 <th>Target</th>
                 <th>Path</th>
                 <th>Request Preview</th>
@@ -4876,6 +5725,9 @@ const indexHTML = `<!doctype html>
           <select id="cost_deployment_mode">
             <option value="ALL" selected>Deployment: ALL</option>
           </select>
+          <select id="cost_ingress_mode">
+            <option value="ALL" selected>Ingress: ALL</option>
+          </select>
           <button id="btn_cost_clear">Clear Filters</button>
         </div>
         <div id="cost_summary" class="traffic-summary"></div>
@@ -4889,6 +5741,7 @@ const indexHTML = `<!doctype html>
                   <th>Provider</th>
                   <th>API Key</th>
                   <th>Models</th>
+                  <th>Ingress Modes</th>
                   <th>Nodes</th>
                   <th>Repos</th>
                   <th>Sessions</th>
@@ -4912,6 +5765,7 @@ const indexHTML = `<!doctype html>
                 <tr>
                   <th>Repo</th>
                   <th>Models</th>
+                  <th>Ingress Modes</th>
                   <th>Nodes</th>
                   <th>API Keys</th>
                   <th>Sessions</th>
@@ -4937,6 +5791,7 @@ const indexHTML = `<!doctype html>
                   <th>Provider</th>
                   <th>Protocol</th>
                   <th>Model</th>
+                  <th>Ingress Modes</th>
                   <th>Nodes</th>
                   <th>Repos</th>
                   <th>API Keys</th>
@@ -5032,6 +5887,9 @@ const indexHTML = `<!doctype html>
           <button id="btn_discard_settings" class="discard">Discard Edits</button>
           <div id="settings_dirty" class="status"></div>
         </div>
+        <section id="runtime_baseline_panel" class="settings-group baseline-panel"></section>
+        <section id="upstream_governance_panel" class="settings-group baseline-panel"></section>
+        <section id="transparent_interception_panel" class="settings-group baseline-panel"></section>
         <div id="settings_result" class="settings-result"></div>
         <div id="settings_form" class="settings-grid"></div>
       </section>

@@ -70,11 +70,11 @@ make cluster-docker-deps-stop
 
 默认地址：
 
-- Docker cluster dashboard: `http://127.0.0.1:27801/?token=cluster-demo-token` / `http://127.0.0.1:27802/?token=cluster-demo-token`
-- Docker cluster ingress: `http://127.0.0.1:27780` / `http://127.0.0.1:27781`
-- 本地 cluster dashboard: `http://127.0.0.1:28801/?token=cluster-demo-token` / `http://127.0.0.1:28802/?token=cluster-demo-token`
-- 本地 cluster ingress: `http://127.0.0.1:28780` / `http://127.0.0.1:28781`
-- 本地 cluster 默认共享依赖: `postgres://indie:indie@127.0.0.1:25432/indie_local?sslmode=disable` 和 `redis://127.0.0.1:26379/1`
+- Docker cluster dashboard: use `make cluster-docker-status` to print the current URLs and access token
+- Docker cluster ingress: use `make cluster-docker-status` to print the current `L-HTTP / C-HTTPS` addresses
+- 本地 cluster dashboard: use `make cluster-local-status` to print the current URLs and access token
+- 本地 cluster ingress: use `make cluster-local-status` to print the current `L-HTTP / C-HTTPS` addresses
+- 本地 cluster 默认共享依赖: use `make cluster-local-status` to print the active Postgres DSN and Redis URL
 
 需要更完整的 cluster/HA 说明时，再看 `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`。
 
@@ -95,9 +95,9 @@ make seed-dashboard-demo
 
 ```bash
 bash ./scripts/dashboard_seed_demo.sh \
-  --dashboard http://127.0.0.1:27801 \
-  --lhttp http://127.0.0.1:27780 \
-  --token cluster-demo-token
+  --dashboard <dashboard-url> \
+  --lhttp <l-http-url> \
+  --token <dashboard-token>
 ```
 
 
@@ -109,9 +109,17 @@ bash ./scripts/dashboard_seed_demo.sh \
 ./bin/indie runtime migrate --config ./indie.yaml --strip-yaml=true
 ```
 
-这个命令会做两件事：
-- 把已迁移的 runtime 字段写入 SQLite `runtime_documents`
-- 从 `indie.yaml` 中剔除这些字段，避免后续继续维护两份来源
+这个命令会做三件事：
+- 把已迁移的 runtime 字段写入当前 shared-state backend 的 `runtime_documents`
+- 把当前 `policy_file` 指向的 policy YAML 导入 shared DB 的 `policy.active`
+- 从 `indie.yaml` 中剔除这些 runtime 字段，避免后续继续维护两份来源
+
+当前建议迁移到 DB 的运行时内容包括：
+- `dashboard.runtime_settings` 对应的 live 配置
+- `channels.single_entry`
+- `routing.upstream_governance`
+- `onboarding.transparent_interception`
+- `policy.active`
 
 迁移完成后，正常启动即可：
 
@@ -121,7 +129,31 @@ bash ./scripts/dashboard_seed_demo.sh \
 
 说明：
 - 这是一次性迁移，不是每次启动都执行。
+- 迁移写入的是当前配置选中的 shared-state backend；单机通常为 `sqlite`，集群推荐 `postgres`。
+- 运行期优先读取 DB 中的 `policy.active`；`policy_file` 留在 YAML 中，仅作为 bootstrap fallback / import source。
 - `indie.yaml` 仍然保留 bootstrap / restart-required 配置，例如监听地址、证书路径、policy 文件、dashboard token 等。
+
+### 2.3 Postgres 一次性初始化
+
+如果你要把 shared-state 放到 Postgres，仓库已经带了可发布的初始化产物：
+
+- schema SQL: `deploy/postgres/00_runtime_shared_state_schema.sql`
+- default runtime seed SQL: `deploy/postgres/05_runtime_defaults_seed.sql`
+- default policy seed SQL: `deploy/postgres/10_policy_active_default_seed.sql`
+
+推荐使用脚本：
+
+```bash
+# 只做 schema + 默认 runtime/policy 基线
+bash ./scripts/bootstrap_runtime_postgres.sh --dsn "$CLUSTER_SHARED_POSTGRES_DSN"
+
+# 用某份 worker 配置把运行时 baseline 同步到 Postgres
+bash ./scripts/bootstrap_runtime_postgres.sh   --dsn "$CLUSTER_SHARED_POSTGRES_DSN"   --config /path/to/worker-a.yaml
+```
+
+说明：
+- `--config` 模式会执行 `indie runtime migrate --strip-yaml=false`，把当前 worker config 中的 runtime baseline 同步进 Postgres。
+- 没带 `--config` 时，脚本会应用 schema、默认 `dashboard.runtime_settings`、默认 `channels.single_entry` 和默认 `policy.active` seed，不会覆盖环境特定的 runtime 设置。
 
 ## 3. 可选：本地 SLM 验收
 
@@ -274,12 +306,12 @@ curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
 - `Pending Approvals` 只显示“当前待审批”请求（已处理/超时会消失）
 - 在 dashboard 里审批入口就是 `Pending Approvals` 表格 `Action` 列的 `ALLOW/DENY`
 - `Approval History` 支持状态筛选（`APPROVED/DENIED/EXPIRED`）与时间窗口筛选（`1h/24h/7d/all`）
-- `Traffic Logs` 提供独立流量列表与多条件筛选（`window/decision/channel/protocol/provider/repo/session/api_key/request/keyword`）
+- `Traffic Logs` 提供独立流量列表与多条件筛选（`window/decision/channel/protocol/provider/repo/ingress_mode/upstream_profile_id/route_source/original_target/session/api_key/request/keyword`）
 - `Traffic Logs` 里 `API Key` 为空时显示 `N/A (not observable)`（表示该请求链路无法观测到 key）
 - `Traffic Logs` 新增 `Target` 列：`CONNECT` 显示 `host:port`；MITM 场景显示 `host/path?query`
 - `Traffic Logs` 新增 `Request Preview / Response Preview` 列（截断预览，默认不展示全量请求体）
 - `CONNECT` 协议本身不携带 HTTP 路径；如需看连接层原始信息，日志会输出 `c_https_connect_received`（含 target/host/port/header keys）
-- 新增 `Cost Analytics` 页面：支持按 `session_id`、`repo`、时间窗口（`5m/15m/1h/24h/7d/all`）筛选消费统计
+- 新增 `Cost Analytics` 页面：支持按 `api_key`、`repo`、`node`、`deployment_mode`、`ingress_mode` 与时间窗口（`5m/15m/1h/24h/7d/all`）筛选消费统计
 - 可导出审批历史（NDJSON）：`GET /api/approvals/history/export`
 - `Processed (24h)` 表示最近 24 小时累计处理量
 - 审批超时可配置：`approval.timeout_seconds`（当前默认示例为 `300` 秒，`0` 表示不超时，直到手工审批）
@@ -318,7 +350,67 @@ curl -X POST \
 
 返回里会明确哪些字段 `applied_runtime_fields`，哪些 `restart_required_fields`。
 
-### 5.2 Operations 面板（运维态势）
+### 5.2 Upstream Governance（上游治理）
+
+`Settings -> Upstream Governance` 面板对应 shared DB 文档 `routing.upstream_governance`，用于统一管理：
+
+- 命名 upstream profile（`id / provider / base_url / api_key / enabled`）
+- 路由规则（如 `api_key + model`、`protocol + provider + model`、默认 profile）
+- 三种入口共享的治理优先级
+
+说明：
+
+- governance 启用后，single-entry 与 MITM 代理都会优先走该文档决策。
+- `channels.single_entry.protocol_routes` 仍保留为兼容 fallback，不再是主治理层。
+- 保存后会写入 config version 历史，并触发节点热重载。
+
+对应 API：
+
+```bash
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  "http://127.0.0.1:17800/api/upstream/governance"
+```
+
+### 5.3 Transparent Interception（透明接入状态面）
+
+`Settings -> Transparent Interception` 面板对应 shared DB 文档 `onboarding.transparent_interception`，当前用于：
+
+- 管理目标 host、平台模式、fail-open 策略、状态提示
+- 展示平台支持情况、helper 是否存在、MITM 监听是否 ready、CA 材料是否齐备
+- 展示 `rules_active`、`last_health_result`、`helper_message` 等运维状态
+- 给 rollout 提供显式健康门禁，而不是隐式假设透明接入可用
+
+当前状态：
+
+- 已实现 runtime 文档、Dashboard 状态、版本历史、平台 readiness 评估。
+- 已实现平台 helper、真实透明 TLS 数据面接入、fail-open 策略与自动化测试。
+- 当前仍建议作为受控 rollout 能力使用：需要 macOS / Linux、平台权限，以及节点本地透明规则配置。
+- 集群场景下，透明接入规则应指向当前节点自身的 `C-HTTPS` 监听地址，而不是 LB 地址。
+
+对应 API：
+
+```bash
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  "http://127.0.0.1:17800/api/transparent/interception"
+```
+
+### 5.4 Runtime Baseline 导出 / Team Baseline 推广
+
+`Settings` 页顶部新增了 `Runtime Baseline` 卡片，可直接：
+
+- 查看当前 shared DB 中的 `dashboard.runtime_settings` / `channels.single_entry` / `routing.upstream_governance` / `onboarding.transparent_interception` / `policy.active`
+- 查看当前环境使用的默认 seed 来源
+- 复制或下载 `schema + runtime seed + policy seed` 的完整 SQL bundle
+- 将当前 dashboard 中已经调好的 runtime baseline 同步到其它环境或团队成员，作为 team baseline 推广
+
+对应 API：
+
+```bash
+curl -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  "http://127.0.0.1:17800/api/runtime/baseline"
+```
+
+### 5.5 Operations 面板（运维态势）
 
 `Operations` 面板用于可视化之前仅在日志里出现的系统状态，包含：
 
@@ -462,7 +554,7 @@ channels:
     mitm_enabled: true
     upstream_insecure_skip_verify: false # 本地自签 upstream 测试可临时设 true
     allowlist:
-      - api.openai.com
+      - <llm-domain>
     ca_cert_path: ./certs/indie_ca.crt
     ca_key_path: ./certs/indie_ca.key
 ```
@@ -530,3 +622,28 @@ args = [
 - 工具正常返回 `echo: hello indie`
 - Dashboard 再新增一条 `ALLOW` 审计记录
 
+
+### Docker Cluster Bootstrap 与 Runtime 配置
+
+默认 Docker cluster 启动现在只做 bootstrap：
+
+```bash
+make cluster-docker-up
+```
+
+等价显式写法：
+
+```bash
+make cluster-docker-up-real
+```
+
+如果你只是做演示、灌数或 E2E，需要把 mock upstream 容器也拉起来：
+
+```bash
+make cluster-docker-up-mock
+```
+
+启动后：
+- `single_entry` 的开关、协议路由、provider/model alias 都应在 Dashboard `Settings` 中配置。
+- 这些值会写入 shared DB，而不是写死在启动脚本里。
+- worker 启动时从 DB 读取 runtime overlay；control-plane 修改后会通过 cluster invalidation 推送到其它节点热生效。

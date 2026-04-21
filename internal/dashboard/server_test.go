@@ -117,13 +117,62 @@ func TestIndexHTMLContainsTrafficHotspotHelpers(t *testing.T) {
 	}
 }
 
+func jsFunctionBody(t *testing.T, src, name string) string {
+	t.Helper()
+	marker := "function " + name + "("
+	start := strings.Index(src, marker)
+	if start < 0 {
+		t.Fatalf("expected index HTML to define %s", name)
+	}
+	braceOffset := strings.Index(src[start:], "{")
+	if braceOffset < 0 {
+		t.Fatalf("expected %s to have a function body", name)
+	}
+	depth := 1
+	bodyStart := start + braceOffset + 1
+	for i := bodyStart; i < len(src); i++ {
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[bodyStart:i]
+			}
+		}
+	}
+	t.Fatalf("expected %s to terminate", name)
+	return ""
+}
+
+func TestIndexHTMLInferenceHelpersDoNotMutuallyRecurse(t *testing.T) {
+	protocolHintBody := jsFunctionBody(t, indexHTML, "auditProtocolHint")
+	providerHintBody := jsFunctionBody(t, indexHTML, "auditProviderHint")
+	protocolBody := jsFunctionBody(t, indexHTML, "inferAuditProtocol")
+	providerBody := jsFunctionBody(t, indexHTML, "inferAuditProvider")
+
+	if strings.Contains(protocolHintBody, "inferAuditProvider(") {
+		t.Fatalf("expected auditProtocolHint to avoid inferAuditProvider recursion")
+	}
+	if strings.Contains(providerHintBody, "inferAuditProtocol(") {
+		t.Fatalf("expected auditProviderHint to avoid inferAuditProtocol recursion")
+	}
+	if strings.Contains(protocolBody, "inferAuditProvider(") {
+		t.Fatalf("expected inferAuditProtocol to rely on hint helpers, not inferAuditProvider")
+	}
+	if strings.Contains(providerBody, "inferAuditProtocol(") {
+		t.Fatalf("expected inferAuditProvider to rely on hint helpers, not inferAuditProtocol")
+	}
+}
+
 func TestIndexHTMLContainsBilingualDashboardHooks(t *testing.T) {
 	checks := []string{
 		"function bilingualLabel(v)",
 		"function bilingualRuntimeMessage(msg)",
 		"function applyLanguageControl()",
 		"function setLanguageMode(mode, opts)",
-		"id=\"language_select\"",
+		"id=\"language_switch\"",
+		"lang-chip",
 		"总览",
 		"轮换访问令牌",
 		"Traffic Details",
@@ -164,6 +213,9 @@ func TestHandleUISchema(t *testing.T) {
 	}
 	if endpoints["settings"] != "/api/settings" {
 		t.Fatalf("expected settings endpoint in schema, got %v", endpoints["settings"])
+	}
+	if endpoints["runtime_baseline"] != "/api/runtime/baseline" {
+		t.Fatalf("expected runtime_baseline endpoint in schema, got %v", endpoints["runtime_baseline"])
 	}
 	if endpoints["system"] != "/api/system" {
 		t.Fatalf("expected system endpoint in schema, got %v", endpoints["system"])
@@ -711,6 +763,57 @@ func TestHandleUISchemaIncludesPolicyEndpoints(t *testing.T) {
 	}
 }
 
+func TestHandleRuntimeBaselineRequiresProvider(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodGet, "/api/runtime/baseline", nil)
+	rr := httptest.NewRecorder()
+	s.handleRuntimeBaseline(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleRuntimeBaselineUsesProvider(t *testing.T) {
+	s := &Server{}
+	s.SetRuntimeBaselineProvider(func() (map[string]any, error) {
+		return map[string]any{
+			"ok": true,
+			"current": map[string]any{
+				"documents": map[string]any{
+					"dashboard.runtime_settings": map[string]any{"mode": "strict"},
+				},
+			},
+		}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/runtime/baseline", nil)
+	rr := httptest.NewRecorder()
+	s.handleRuntimeBaseline(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if ok, _ := body["ok"].(bool); !ok {
+		t.Fatalf("expected ok=true, got %#v", body)
+	}
+}
+
+func TestIndexHTMLContainsRuntimeBaselinePanel(t *testing.T) {
+	checks := []string{
+		"Runtime Baseline",
+		"function renderRuntimeBaselinePanel()",
+		"runtime_baseline_panel",
+		"btn_runtime_baseline_copy",
+	}
+	for _, needle := range checks {
+		if !strings.Contains(indexHTML, needle) {
+			t.Fatalf("expected index HTML to contain %q", needle)
+		}
+	}
+}
+
 func TestHandleConfigVersionsUsesProvider(t *testing.T) {
 	s := &Server{}
 	s.SetConfigVersionsProvider(func(scope string, limit int) (map[string]any, error) {
@@ -791,6 +894,106 @@ func TestHandlePolicySuggestionActionUsesHook(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/policy/suggestions/action", bytes.NewBufferString(`{"id":12,"action":"validate"}`))
 	rr := httptest.NewRecorder()
 	s.handlePolicySuggestionAction(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleUpstreamGovernanceRequiresProvider(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodGet, "/api/upstream/governance", nil)
+	rr := httptest.NewRecorder()
+	s.handleUpstreamGovernance(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleUpstreamGovernanceUsesProvider(t *testing.T) {
+	s := &Server{}
+	s.SetUpstreamGovernanceProvider(func() (map[string]any, error) {
+		return map[string]any{
+			"ok": true,
+			"document": map[string]any{
+				"enabled": true,
+			},
+		}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/upstream/governance", nil)
+	rr := httptest.NewRecorder()
+	s.handleUpstreamGovernance(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleUpstreamGovernancePostUsesUpdater(t *testing.T) {
+	s := &Server{}
+	s.SetUpstreamGovernanceUpdater(func(payload map[string]any) (map[string]any, error) {
+		doc, _ := payload["document"].(map[string]any)
+		if got := doc["enabled"]; got != true {
+			t.Fatalf("expected enabled=true, got %#v", payload)
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/upstream/governance", bytes.NewBufferString(`{"document":{"enabled":true}}`))
+	rr := httptest.NewRecorder()
+	s.handleUpstreamGovernance(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleUISchemaIncludesUpstreamGovernanceEndpoint(t *testing.T) {
+	schema := defaultUISchema()
+	if schema.Endpoints["upstream_governance"] != "/api/upstream/governance" {
+		t.Fatalf("expected upstream_governance endpoint, got %q", schema.Endpoints["upstream_governance"])
+	}
+	if schema.Endpoints["transparent_interception"] != "/api/transparent/interception" {
+		t.Fatalf("expected transparent_interception endpoint, got %q", schema.Endpoints["transparent_interception"])
+	}
+}
+
+func TestHandleTransparentInterceptionRequiresProvider(t *testing.T) {
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodGet, "/api/transparent/interception", nil)
+	rr := httptest.NewRecorder()
+	s.handleTransparentInterception(rr, req)
+	if rr.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleTransparentInterceptionUsesProvider(t *testing.T) {
+	s := &Server{}
+	s.SetTransparentInterceptionProvider(func() (map[string]any, error) {
+		return map[string]any{
+			"ok": true,
+			"document": map[string]any{
+				"enabled": true,
+			},
+		}, nil
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/transparent/interception", nil)
+	rr := httptest.NewRecorder()
+	s.handleTransparentInterception(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestHandleTransparentInterceptionPostUsesUpdater(t *testing.T) {
+	s := &Server{}
+	s.SetTransparentInterceptionUpdater(func(payload map[string]any) (map[string]any, error) {
+		doc, _ := payload["document"].(map[string]any)
+		if got := doc["enabled"]; got != true {
+			t.Fatalf("expected enabled=true, got %#v", payload)
+		}
+		return map[string]any{"ok": true}, nil
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/transparent/interception", bytes.NewBufferString(`{"document":{"enabled":true}}`))
+	rr := httptest.NewRecorder()
+	s.handleTransparentInterception(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
 	}

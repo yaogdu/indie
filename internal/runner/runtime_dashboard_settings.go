@@ -200,6 +200,12 @@ func runtimeDocumentKeyForVersionPath(path string) string {
 		return dashboardRuntimeDocumentKey
 	case singleEntryRuntimeVersionPath:
 		return singleEntryRuntimeDocumentKey
+	case policyRuntimeVersionPath:
+		return policyRuntimeDocumentKey
+	case upstreamGovernanceVersionPath:
+		return upstreamGovernanceDocumentKey
+	case transparentInterceptionVersionPath:
+		return transparentInterceptionDocumentKey
 	default:
 		return ""
 	}

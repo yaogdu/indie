@@ -12,6 +12,9 @@ services:
       retries: 30
     volumes:
       - cluster_pg:/var/lib/postgresql/data
+      - ../postgres/00_runtime_shared_state_schema.sql:/docker-entrypoint-initdb.d/00_runtime_shared_state_schema.sql:ro
+      - ../postgres/05_runtime_defaults_seed.sql:/docker-entrypoint-initdb.d/05_runtime_defaults_seed.sql:ro
+      - ../postgres/10_policy_active_default_seed.sql:/docker-entrypoint-initdb.d/10_policy_active_default_seed.sql:ro
     ports:
       - "${CLUSTER_POSTGRES_HOST_PORT:-25432}:5432"
     restart: unless-stopped
@@ -31,6 +34,7 @@ services:
     restart: unless-stopped
 
   mock-openai:
+    profiles: ["mock"]
     image: ${MOCK_ECHO_IMAGE:-mendhak/http-https-echo:31}
     hostname: mock-openai.local
     networks:
@@ -43,6 +47,7 @@ services:
     restart: unless-stopped
 
   mock-claude:
+    profiles: ["mock"]
     image: ${MOCK_ECHO_IMAGE:-mendhak/http-https-echo:31}
     hostname: mock-claude.local
     networks:
@@ -71,12 +76,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      mock-openai:
-        condition: service_started
-      mock-claude:
-        condition: service_started
     volumes:
-      - ./worker-a.yaml:/etc/indie/worker-a.yaml:ro
+      - ${CLUSTER_WORKER_A_CONFIG:-./worker-a.yaml}:/etc/indie/worker-a.yaml:ro
       - ../../policy.default.yaml:/etc/indie/policy.default.yaml:ro
       - ../../pricing.json:/etc/indie/pricing.json:ro
       - ../../certs:/etc/indie/certs:ro
@@ -102,12 +103,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      mock-openai:
-        condition: service_started
-      mock-claude:
-        condition: service_started
     volumes:
-      - ./worker-b.yaml:/etc/indie/worker-b.yaml:ro
+      - ${CLUSTER_WORKER_B_CONFIG:-./worker-b.yaml}:/etc/indie/worker-b.yaml:ro
       - ../../policy.default.yaml:/etc/indie/policy.default.yaml:ro
       - ../../pricing.json:/etc/indie/pricing.json:ro
       - ../../certs:/etc/indie/certs:ro

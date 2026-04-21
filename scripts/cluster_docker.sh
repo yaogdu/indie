@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-${ROOT_DIR}/deploy/cluster/docker-compose.yaml}"
 STATE_DIR="${STATE_DIR:-${ROOT_DIR}/.cluster/docker}"
 STATE_FILE="${STATE_DIR}/state.env"
+GENERATED_DIR="${STATE_DIR}/generated"
 PROJECT="${PROJECT:-indie-cluster-dev}"
 TOKEN="${TOKEN:-cluster-demo-token}"
 LHTTP_PORT="${CLUSTER_LHTTP_HOST_PORT:-27780}"
@@ -13,6 +14,9 @@ DASH_A_PORT="${CLUSTER_DASH_A_HOST_PORT:-27801}"
 DASH_B_PORT="${CLUSTER_DASH_B_HOST_PORT:-27802}"
 POSTGRES_PORT="${CLUSTER_POSTGRES_HOST_PORT:-25432}"
 REDIS_PORT="${CLUSTER_REDIS_HOST_PORT:-26379}"
+UPSTREAM_MODE="${CLUSTER_UPSTREAM_MODE:-real}"
+WORKER_A_CONFIG="${CLUSTER_WORKER_A_CONFIG:-${GENERATED_DIR}/worker-a.yaml}"
+WORKER_B_CONFIG="${CLUSTER_WORKER_B_CONFIG:-${GENERATED_DIR}/worker-b.yaml}"
 
 usage() {
   cat <<'USAGE'
@@ -27,27 +31,40 @@ Commands:
   logs     Show compose logs; add -f to follow
 
 Options:
-  --skip-build    Reuse existing images when running `up`
-  --deps-only     Only start/stop shared Postgres and Redis
-  --no-wait       Return immediately after compose reports started
-  --purge         Only valid with `down`; also remove named volumes
-  -f, --follow    Only valid with `logs`; follow log output
-  -h, --help      Show help
+  --skip-build              Reuse existing images when running `up`
+  --deps-only               Only start/stop shared Postgres and Redis
+  --no-wait                 Return immediately after compose reports started
+  --upstream-mode real|mock real=bootstrap only, mock=also start demo upstream containers
+  --purge                   Only valid with `down`; also remove named volumes
+  -f, --follow              Only valid with `logs`; follow log output
+  -h, --help                Show help
 
 Environment:
   PROJECT / COMPOSE_FILE
   CLUSTER_LHTTP_HOST_PORT / CLUSTER_CHTTPS_HOST_PORT
   CLUSTER_DASH_A_HOST_PORT / CLUSTER_DASH_B_HOST_PORT
   CLUSTER_POSTGRES_HOST_PORT / CLUSTER_REDIS_HOST_PORT
+  CLUSTER_UPSTREAM_MODE=real|mock
   TOKEN
 USAGE
+}
+
+validate_mode() {
+  case "${UPSTREAM_MODE}" in
+    real|mock) ;;
+    *)
+      echo "unsupported upstream mode: ${UPSTREAM_MODE}" >&2
+      exit 1
+      ;;
+  esac
 }
 
 wait_tcp() {
   local host="$1"
   local port="$2"
   local attempts="${3:-60}"
-  for _ in $(seq 1 "${attempts}"); do
+  local i
+  for i in $(seq 1 "${attempts}"); do
     if (echo >"/dev/tcp/${host}/${port}") >/dev/null 2>&1; then
       return 0
     fi
@@ -59,7 +76,8 @@ wait_tcp() {
 wait_url() {
   local url="$1"
   local auth="${2:-}"
-  for _ in $(seq 1 120); do
+  local i
+  for i in $(seq 1 120); do
     if [[ -n "${auth}" ]]; then
       if curl -fsS -H "Authorization: Bearer ${auth}" "${url}" >/dev/null 2>&1; then
         return 0
@@ -75,6 +93,19 @@ wait_url() {
 }
 
 compose() {
+  if [[ "${UPSTREAM_MODE}" == "mock" ]]; then
+    COMPOSE_PROJECT_NAME="${PROJECT}" \
+    CLUSTER_LHTTP_HOST_PORT="${LHTTP_PORT}" \
+    CLUSTER_CHTTPS_HOST_PORT="${CHTTPS_PORT}" \
+    CLUSTER_DASH_A_HOST_PORT="${DASH_A_PORT}" \
+    CLUSTER_DASH_B_HOST_PORT="${DASH_B_PORT}" \
+    CLUSTER_POSTGRES_HOST_PORT="${POSTGRES_PORT}" \
+    CLUSTER_REDIS_HOST_PORT="${REDIS_PORT}" \
+    CLUSTER_WORKER_A_CONFIG="${WORKER_A_CONFIG}" \
+    CLUSTER_WORKER_B_CONFIG="${WORKER_B_CONFIG}" \
+    docker compose --profile mock -f "${COMPOSE_FILE}" "$@"
+    return
+  fi
   COMPOSE_PROJECT_NAME="${PROJECT}" \
   CLUSTER_LHTTP_HOST_PORT="${LHTTP_PORT}" \
   CLUSTER_CHTTPS_HOST_PORT="${CHTTPS_PORT}" \
@@ -82,7 +113,124 @@ compose() {
   CLUSTER_DASH_B_HOST_PORT="${DASH_B_PORT}" \
   CLUSTER_POSTGRES_HOST_PORT="${POSTGRES_PORT}" \
   CLUSTER_REDIS_HOST_PORT="${REDIS_PORT}" \
+  CLUSTER_WORKER_A_CONFIG="${WORKER_A_CONFIG}" \
+  CLUSTER_WORKER_B_CONFIG="${WORKER_B_CONFIG}" \
   docker compose -f "${COMPOSE_FILE}" "$@"
+}
+
+
+write_worker_config() {
+  local node_id="$1"
+  local output_path="$2"
+  local chtps_allowlist=""
+
+  if [[ "${UPSTREAM_MODE}" == "mock" ]]; then
+    chtps_allowlist=$(cat <<'LIST'
+      - api.openai.com
+      - auth.openai.com
+      - api.anthropic.com
+      - mock-openai.local
+      - mock-claude.local
+LIST
+)
+  else
+    chtps_allowlist=$(cat <<'LIST'
+      - api.openai.com
+      - auth.openai.com
+      - api.anthropic.com
+LIST
+)
+  fi
+
+  mkdir -p "$(dirname "${output_path}")"
+  cat >"${output_path}" <<YAML
+protocol: auto
+policy_file: /etc/indie/policy.default.yaml
+
+deployment:
+  mode: clustered-active-active
+  node_id: ${node_id}
+  cluster_id: docker-cluster
+
+channels:
+  l_ipc:
+    listen: ""
+  l_http:
+    listen: 0.0.0.0:17780
+    max_body_bytes: 8388608
+  c_https:
+    listen: 0.0.0.0:17781
+    max_body_bytes: 2097152
+    allowlist:
+${chtps_allowlist}
+    ca_cert_path: /etc/indie/certs/indie_ca.crt
+    ca_key_path: /etc/indie/certs/indie_ca.key
+    leaf_ttl_seconds: 600
+
+audit:
+  sqlite_path: /var/lib/indie/audit.db
+  retention_days: 30
+  max_size_gb: 5
+  buffer: 2048
+
+storage:
+  shared_state:
+    driver: postgres
+    postgres_dsn: postgres://indie:indie@postgres:5432/indie?sslmode=disable
+  coordination:
+    driver: redis
+    redis_url: redis://redis:6379/0
+    prefix: indie:cluster-demo
+    lock_ttl_seconds: 15
+
+console:
+  listen: 0.0.0.0:17800
+  access_token: ${TOKEN}
+  auto_generate_token: false
+
+sessions:
+  window_seconds: 300
+  max_sessions: 10000
+  session_ttl_min: 30
+  max_events_window: 4096
+
+pricing:
+  file: /etc/indie/pricing.json
+  max_stale_days: 7
+  refresh_seconds: 3600
+  request_timeout_seconds: 3
+  signature_header: X-Price-Signature
+
+enterprise:
+  enabled: false
+YAML
+}
+
+bootstrap_default_runtime() {
+  local i
+  wait_tcp "127.0.0.1" "${POSTGRES_PORT}" 60 || {
+    echo "docker postgres not ready on host port ${POSTGRES_PORT}" >&2
+    exit 1
+  }
+  for i in $(seq 1 60); do
+    if compose exec -T postgres pg_isready -U indie -d indie >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  if ! compose exec -T postgres pg_isready -U indie -d indie >/dev/null 2>&1; then
+    echo "docker postgres service is not ready for bootstrap" >&2
+    exit 1
+  fi
+  compose exec -T postgres psql -U indie -d indie -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/00_runtime_shared_state_schema.sql >/dev/null
+  compose exec -T postgres psql -U indie -d indie -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/05_runtime_defaults_seed.sql >/dev/null
+  compose exec -T postgres psql -U indie -d indie -v ON_ERROR_STOP=1 -f /docker-entrypoint-initdb.d/10_policy_active_default_seed.sql >/dev/null
+}
+
+generate_worker_configs() {
+  validate_mode
+  write_worker_config "docker-a" "${WORKER_A_CONFIG}"
+  write_worker_config "docker-b" "${WORKER_B_CONFIG}"
 }
 
 save_state() {
@@ -98,6 +246,10 @@ DASH_B_PORT=${DASH_B_PORT}
 POSTGRES_PORT=${POSTGRES_PORT}
 REDIS_PORT=${REDIS_PORT}
 STATE_DIR=${STATE_DIR}
+GENERATED_DIR=${GENERATED_DIR}
+UPSTREAM_MODE=${UPSTREAM_MODE}
+WORKER_A_CONFIG=${WORKER_A_CONFIG}
+WORKER_B_CONFIG=${WORKER_B_CONFIG}
 STATE
 }
 
@@ -111,15 +263,22 @@ load_state() {
 print_endpoints() {
   cat <<INFO
 mode: docker
+upstream_mode: ${UPSTREAM_MODE}
+runtime_config_source: dashboard/shared-db
 project: ${PROJECT}
 lb_lhttp: http://127.0.0.1:${LHTTP_PORT}
 lb_chttps: http://127.0.0.1:${CHTTPS_PORT}
 dashboard_a: http://127.0.0.1:${DASH_A_PORT}/?token=${TOKEN}
 dashboard_b: http://127.0.0.1:${DASH_B_PORT}/?token=${TOKEN}
+shared_state_driver: postgres
 shared_postgres_dsn: postgres://indie:indie@127.0.0.1:${POSTGRES_PORT}/indie?sslmode=disable
 coord_redis_url: redis://127.0.0.1:${REDIS_PORT}/0
 token: ${TOKEN}
 compose_file: ${COMPOSE_FILE}
+worker_a_config: ${WORKER_A_CONFIG}
+worker_b_config: ${WORKER_B_CONFIG}
+single_entry: configure in Dashboard -> Settings (runtime DB-backed)
+mock_upstreams: $(if [[ "${UPSTREAM_MODE}" == "mock" ]]; then echo started; else echo disabled; fi)
 INFO
 }
 
@@ -149,6 +308,10 @@ case "${COMMAND}" in
           WAIT_READY=0
           shift
           ;;
+        --upstream-mode)
+          UPSTREAM_MODE="$2"
+          shift 2
+          ;;
         -h|--help)
           usage
           exit 0
@@ -160,12 +323,20 @@ case "${COMMAND}" in
           ;;
       esac
     done
+    validate_mode
+    if [[ "${DEPS_ONLY}" != "1" ]]; then
+      generate_worker_configs
+    fi
     if [[ "${DEPS_ONLY}" == "1" ]]; then
       compose up -d postgres redis
-    elif [[ "${SKIP_BUILD}" == "1" ]]; then
-      compose up -d
     else
-      compose up -d --build
+      compose up -d postgres redis
+      bootstrap_default_runtime
+      if [[ "${SKIP_BUILD}" == "1" ]]; then
+        compose up -d
+      else
+        compose up -d --build
+      fi
     fi
     if [[ "${WAIT_READY}" == "1" ]]; then
       if [[ "${DEPS_ONLY}" == "1" ]]; then
@@ -178,6 +349,10 @@ case "${COMMAND}" in
           exit 1
         }
       else
+        wait_tcp "127.0.0.1" "${REDIS_PORT}" 30 || {
+          echo "docker redis not ready on host port ${REDIS_PORT}" >&2
+          exit 1
+        }
         wait_url "http://127.0.0.1:${DASH_A_PORT}/readyz" "${TOKEN}" || {
           echo "worker-a dashboard not ready" >&2
           exit 1

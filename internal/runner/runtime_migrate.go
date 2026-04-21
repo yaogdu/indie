@@ -16,6 +16,8 @@ import (
 
 type RuntimeMigrationResult struct {
 	ConfigPath     string
+	StoreDriver    string
+	StoreTarget    string
 	SQLitePath     string
 	Documents      []string
 	StrippedFields []string
@@ -33,7 +35,7 @@ func MigrateRuntimeSettingsToDB(configPath string, stripYAML bool) (RuntimeMigra
 	if err != nil {
 		return RuntimeMigrationResult{}, err
 	}
-	store, err := runtimeconfig.NewStore(cfg.Audit.SQLitePath)
+	store, err := runtimeconfig.OpenStore(cfg.SharedStateDriver(), cfg.SharedStateSQLitePath(), cfg.SharedStatePostgresDSN())
 	if err != nil {
 		return RuntimeMigrationResult{}, err
 	}
@@ -52,12 +54,50 @@ func MigrateRuntimeSettingsToDB(configPath string, stripYAML bool) (RuntimeMigra
 			return RuntimeMigrationResult{}, err
 		}
 	}
+	if _, ok, err := loadUpstreamGovernanceSnapshot(store); err != nil {
+		return RuntimeMigrationResult{}, err
+	} else if !ok {
+		if err := saveUpstreamGovernanceSnapshot(store, upstreamGovernanceSnapshotFromConfig(cfg)); err != nil {
+			return RuntimeMigrationResult{}, err
+		}
+	}
+	if _, ok, err := loadTransparentInterceptionSnapshot(store); err != nil {
+		return RuntimeMigrationResult{}, err
+	} else if !ok {
+		if err := saveTransparentInterceptionSnapshot(store, defaultTransparentInterceptionSnapshot()); err != nil {
+			return RuntimeMigrationResult{}, err
+		}
+	}
+	if _, ok, err := loadPolicyRuntimeSnapshot(store); err != nil {
+		return RuntimeMigrationResult{}, err
+	} else if !ok {
+		policyPath, err := normalizeVersionPath(cfg.PolicyFile)
+		if err != nil {
+			return RuntimeMigrationResult{}, err
+		}
+		raw, err := os.ReadFile(policyPath)
+		if err != nil {
+			return RuntimeMigrationResult{}, fmt.Errorf("read policy fallback source: %w", err)
+		}
+		if err := savePolicyRuntimeSnapshot(store, string(raw)); err != nil {
+			return RuntimeMigrationResult{}, err
+		}
+	}
+	sqlitePath := ""
+	if cfg.SharedStateDriver() == "sqlite" {
+		sqlitePath = cfg.SharedStateSQLitePath()
+	}
 	result := RuntimeMigrationResult{
-		ConfigPath: absPath,
-		SQLitePath: cfg.Audit.SQLitePath,
+		ConfigPath:  absPath,
+		StoreDriver: cfg.SharedStateDriver(),
+		StoreTarget: runtimeMigrationStoreTarget(cfg),
+		SQLitePath:  sqlitePath,
 		Documents: []string{
 			dashboardRuntimeDocumentKey,
 			singleEntryRuntimeDocumentKey,
+			upstreamGovernanceDocumentKey,
+			transparentInterceptionDocumentKey,
+			policyRuntimeDocumentKey,
 		},
 	}
 	if !stripYAML {
@@ -88,6 +128,20 @@ func MigrateRuntimeSettingsToDB(configPath string, stripYAML bool) (RuntimeMigra
 	return result, nil
 }
 
+func runtimeMigrationStoreTarget(cfg config.Config) string {
+	if cfg.SharedStateDriver() == "postgres" {
+		return cfg.SharedStatePostgresDSN()
+	}
+	return cfg.SharedStateSQLitePath()
+}
+
+func dbBackedRuntimeDocumentPaths() []string {
+	return []string{
+		"routing.upstream_governance",
+		"onboarding.transparent_interception",
+	}
+}
+
 func stripDBBackedRuntimeSettingsYAML(raw []byte) ([]byte, []string, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
@@ -96,8 +150,13 @@ func stripDBBackedRuntimeSettingsYAML(raw []byte) ([]byte, []string, error) {
 	if len(doc.Content) == 0 {
 		return raw, nil, nil
 	}
-	removed := make([]string, 0, len(dbBackedRuntimeSettingKeys()))
+	removed := make([]string, 0, len(dbBackedRuntimeSettingKeys())+len(dbBackedRuntimeDocumentPaths()))
 	for _, path := range dbBackedRuntimeSettingKeys() {
+		if removeYAMLPath(doc.Content[0], strings.Split(path, ".")) {
+			removed = append(removed, path)
+		}
+	}
+	for _, path := range dbBackedRuntimeDocumentPaths() {
 		if removeYAMLPath(doc.Content[0], strings.Split(path, ".")) {
 			removed = append(removed, path)
 		}

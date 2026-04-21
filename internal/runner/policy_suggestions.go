@@ -1,10 +1,14 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"indie/internal/audit"
+	"indie/internal/clusterstate"
+	"indie/internal/config"
 	"indie/internal/cost"
 	"indie/internal/dashboard"
 	"indie/internal/model"
@@ -12,9 +16,11 @@ import (
 	"indie/internal/runtimeconfig"
 	"indie/internal/semantic"
 	"indie/internal/sse"
+	"indie/internal/ulog"
 )
 
 func bindPolicySuggestionDashboard(
+	ctx context.Context,
 	dash *dashboard.Server,
 	store *runtimeconfig.Store,
 	auditLogger *audit.Logger,
@@ -25,6 +31,8 @@ func bindPolicySuggestionDashboard(
 	sseEngine *sse.Engine,
 	hostStatus *hostGuardStatusTracker,
 	channelStatus *channelStatusTracker,
+	sharedStores *clusterstate.Stores,
+	coordination clusterstate.Coordinator,
 ) {
 	if dash == nil || store == nil {
 		return
@@ -37,7 +45,16 @@ func bindPolicySuggestionDashboard(
 		return map[string]any{"items": items}, nil
 	})
 	dash.SetConfigRollbackHook(func(versionID int64) (map[string]any, error) {
-		return rollbackRuntimeVersion(store, versionID, configPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+		result, err := rollbackRuntimeVersion(store, versionID, configPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+		if err != nil {
+			return nil, err
+		}
+		scope, _ := result["scope"].(string)
+		scope = strings.TrimSpace(scope)
+		if scope == runtimeconfig.ScopeConfig || scope == runtimeconfig.ScopePolicy {
+			publishRuntimeClusterInvalidation(ctx, sharedStores, coordination, state.Config(), configPath, "dashboard_rollback")
+		}
+		return result, nil
 	})
 	dash.SetPolicySuggestionsProvider(func(status string, limit int) (map[string]any, error) {
 		items, err := store.ListSuggestions(runtimeconfig.SuggestionFilter{Status: status, Limit: limit})
@@ -64,7 +81,7 @@ func bindPolicySuggestionDashboard(
 		if err != nil {
 			return nil, err
 		}
-		policyPath, err := normalizeVersionPath(state.Config().PolicyFile)
+		policyPath, err := currentPolicyVersionPath(state.Config(), store)
 		if err != nil {
 			return nil, err
 		}
@@ -119,7 +136,7 @@ func bindPolicySuggestionDashboard(
 		case "test":
 			return validateOrTestSuggestion(store, item, true)
 		case "apply":
-			return applyPolicySuggestion(store, item, configPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+			return applyPolicySuggestion(ctx, store, item, configPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus, sharedStores, coordination)
 		case "dismiss":
 			item.Status = runtimeconfig.SuggestionStatusDismissed
 			item.DismissedReason = strings.TrimSpace(req.DismissReason)
@@ -132,6 +149,24 @@ func bindPolicySuggestionDashboard(
 			return nil, fmt.Errorf("unsupported policy suggestion action %q", req.Action)
 		}
 	})
+}
+
+func publishRuntimeClusterInvalidation(
+	ctx context.Context,
+	sharedStores *clusterstate.Stores,
+	coordination clusterstate.Coordinator,
+	cfg config.Config,
+	configPath string,
+	source string,
+) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if version, ok, err := storeClusterConfigVersion(sharedStores, cfg, configPath, source, time.Now()); err != nil {
+		ulog.Warn("cluster_config_version_store_failed", "node_id", deploymentNodeID(cfg), "source", source, "error", err.Error())
+	} else if ok {
+		publishClusterConfigInvalidation(ctx, coordination, cfg, version)
+	}
 }
 
 func mergeSuggestionEdits(item *runtimeconfig.Suggestion, req dashboard.PolicySuggestionActionRequest) {
@@ -156,7 +191,11 @@ func mergeSuggestionEdits(item *runtimeconfig.Suggestion, req dashboard.PolicySu
 }
 
 func validateOrTestSuggestion(store *runtimeconfig.Store, item runtimeconfig.Suggestion, runTests bool) (map[string]any, error) {
-	eval, err := policy.EvaluateDraftChange(item.BasePolicyPath, item.DraftRuleYAML, item.InsertBeforeRuleID)
+	baseSnapshot, err := versionSnapshot(store, item.BasePolicyPath)
+	if err != nil {
+		return nil, err
+	}
+	eval, err := policy.EvaluateDraftChangeYAML([]byte(baseSnapshot), item.BasePolicyPath, item.DraftRuleYAML, item.InsertBeforeRuleID)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +226,7 @@ func validateOrTestSuggestion(store *runtimeconfig.Store, item runtimeconfig.Sug
 }
 
 func applyPolicySuggestion(
+	ctx context.Context,
 	store *runtimeconfig.Store,
 	item runtimeconfig.Suggestion,
 	configPath string,
@@ -197,8 +237,14 @@ func applyPolicySuggestion(
 	sseEngine *sse.Engine,
 	hostStatus *hostGuardStatusTracker,
 	channelStatus *channelStatusTracker,
+	sharedStores *clusterstate.Stores,
+	coordination clusterstate.Coordinator,
 ) (map[string]any, error) {
-	eval, err := policy.EvaluateDraftChange(item.BasePolicyPath, item.DraftRuleYAML, item.InsertBeforeRuleID)
+	baseSnapshot, err := versionSnapshot(store, item.BasePolicyPath)
+	if err != nil {
+		return nil, err
+	}
+	eval, err := policy.EvaluateDraftChangeYAML([]byte(baseSnapshot), item.BasePolicyPath, item.DraftRuleYAML, item.InsertBeforeRuleID)
 	if err != nil {
 		return nil, err
 	}
@@ -216,13 +262,13 @@ func applyPolicySuggestion(
 		_, _ = store.UpdateSuggestion(item)
 		return nil, fmt.Errorf("policy tests failed")
 	}
-	if err := writeTextAtomic(item.BasePolicyPath, eval.MergedYAML); err != nil {
+	if err := restoreVersionSnapshot(store, item.BasePolicyPath, string(eval.MergedYAML)); err != nil {
 		return nil, err
 	}
 	if _, err := reloadRuntimeConfigFromPath("policy_suggestion_apply", configPath, store, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus); err != nil {
 		return nil, err
 	}
-	version, err := recordRuntimeVersion(store, runtimeconfig.ScopePolicy, item.BasePolicyPath, "policy_suggestion_apply", item.Title, []string{fmt.Sprintf("suggestion:%d", item.ID)}, []string{"policy_file"}, nil, 0)
+	version, err := recordRuntimeVersion(store, runtimeconfig.ScopePolicy, item.BasePolicyPath, "policy_suggestion_apply", item.Title, []string{fmt.Sprintf("suggestion:%d", item.ID)}, policyVersionChangedFields(item.BasePolicyPath), nil, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -232,5 +278,6 @@ func applyPolicySuggestion(
 	if err != nil {
 		return nil, err
 	}
+	publishRuntimeClusterInvalidation(ctx, sharedStores, coordination, state.Config(), configPath, "policy_suggestion_apply")
 	return map[string]any{"ok": true, "item": updated, "version": version}, nil
 }

@@ -8,13 +8,15 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"indie/internal/config"
 	"indie/internal/runtimeconfig"
 )
 
 func TestMigrateRuntimeSettingsToDBStripsYAMLAndPreservesEffectiveConfig(t *testing.T) {
 	tmp := t.TempDir()
 	policyPath := filepath.Join(tmp, "policy.default.yaml")
-	if err := os.WriteFile(policyPath, mustReadDefaultPolicy(t), 0o600); err != nil {
+	policyRaw := mustReadDefaultPolicy(t)
+	if err := os.WriteFile(policyPath, policyRaw, 0o600); err != nil {
 		t.Fatalf("write policy file: %v", err)
 	}
 	configPath, _, _ := writeTestRuntimeConfig(t, tmp, policyPath)
@@ -28,12 +30,23 @@ func TestMigrateRuntimeSettingsToDBStripsYAMLAndPreservesEffectiveConfig(t *test
 	cfg.Semantic.QueueSize = 77
 	cfg.Channels.LHTTP.Enabled = true
 	cfg.Channels.SingleEntry.Enabled = true
-	cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{
-		"openai_compatible": "https://openai-a.example.com/v1",
-		"default":           "https://openai-a.example.com/v1",
+	cfg.Channels.SingleEntry.ProtocolRoutes = map[string]string{}
+	cfg.Routing.UpstreamGovernance = config.UpstreamGovernanceConfig{
+		Enabled:        true,
+		DefaultProfile: "openai-default",
+		Profiles: []config.UpstreamProfileConfig{{
+			ID:       "openai-default",
+			BaseURL:  "https://openai-a.example.com/v1",
+			Provider: "openai",
+			Enabled:  true,
+		}},
+		Routes: []config.UpstreamRouteConfig{{
+			ID:        "codex-gpt5",
+			APIKey:    "sk-team-a",
+			Model:     "gpt-5",
+			ProfileID: "openai-default",
+		}},
 	}
-	cfg.Channels.SingleEntry.ProviderAliases = map[string]string{"codex": "openai"}
-	cfg.Channels.SingleEntry.ModelAliases = map[string]string{"gpt-5": "openai"}
 	if err := writeConfigAtomic(configPath, cfg); err != nil {
 		t.Fatalf("write config for migration setup: %v", err)
 	}
@@ -42,8 +55,8 @@ func TestMigrateRuntimeSettingsToDBStripsYAMLAndPreservesEffectiveConfig(t *test
 	if err != nil {
 		t.Fatalf("migrate runtime settings to db: %v", err)
 	}
-	if len(result.Documents) != 2 {
-		t.Fatalf("expected 2 runtime documents, got %#v", result)
+	if len(result.Documents) != 5 {
+		t.Fatalf("expected 5 runtime documents, got %#v", result)
 	}
 	if len(result.StrippedFields) == 0 {
 		t.Fatal("expected stripped yaml fields to be reported")
@@ -61,12 +74,26 @@ func TestMigrateRuntimeSettingsToDBStripsYAMLAndPreservesEffectiveConfig(t *test
 	if !ok || generic["mode"] != "observation" {
 		t.Fatalf("expected generic runtime snapshot to be stored, got %#v", generic)
 	}
-	singleEntry, ok, err := loadSingleEntryRuntimeSnapshot(store)
+	upstream, ok, err := loadUpstreamGovernanceSnapshot(store)
 	if err != nil {
-		t.Fatalf("load single-entry runtime snapshot: %v", err)
+		t.Fatalf("load upstream governance snapshot: %v", err)
 	}
-	if !ok || singleEntry.ProtocolRoutes["openai_compatible"] != "https://openai-a.example.com/v1" {
-		t.Fatalf("expected single-entry runtime snapshot to be stored, got %#v", singleEntry)
+	if !ok || !upstream.Enabled || upstream.DefaultProfile != "openai-default" {
+		t.Fatalf("expected upstream governance snapshot to be stored, got %#v", upstream)
+	}
+	transparent, ok, err := loadTransparentInterceptionSnapshot(store)
+	if err != nil {
+		t.Fatalf("load transparent interception snapshot: %v", err)
+	}
+	if !ok || transparent.FailOpenPolicy != "bypass" {
+		t.Fatalf("expected transparent interception snapshot to be stored, got %#v", transparent)
+	}
+	policySnapshot, ok, err := loadPolicyRuntimeSnapshot(store)
+	if err != nil {
+		t.Fatalf("load policy runtime snapshot: %v", err)
+	}
+	if !ok || strings.TrimSpace(policySnapshot) != strings.TrimSpace(string(policyRaw)) {
+		t.Fatalf("expected policy runtime snapshot to be stored, got %#v", policySnapshot)
 	}
 
 	raw, err := os.ReadFile(configPath)
@@ -79,9 +106,7 @@ func TestMigrateRuntimeSettingsToDBStripsYAMLAndPreservesEffectiveConfig(t *test
 		"semantic.queue_size",
 		"channels.l_http.enabled",
 		"channels.single_entry.enabled",
-		"channels.single_entry.protocol_routes.openai_compatible",
-		"channels.single_entry.provider_aliases",
-		"channels.single_entry.model_aliases",
+		"routing.upstream_governance",
 	} {
 		if yamlPathExists(t, raw, path) {
 			t.Fatalf("expected yaml path %q to be stripped, got:\n%s", path, string(raw))
@@ -89,6 +114,9 @@ func TestMigrateRuntimeSettingsToDBStripsYAMLAndPreservesEffectiveConfig(t *test
 	}
 	if !strings.Contains(string(raw), "listen: 127.0.0.1:17780") {
 		t.Fatalf("expected non-migrated l_http bootstrap settings to remain, got:\n%s", string(raw))
+	}
+	if !strings.Contains(string(raw), "policy_file:") {
+		t.Fatalf("expected policy_file bootstrap fallback to remain in yaml, got:\n%s", string(raw))
 	}
 
 	effective, _, err := loadConfigWithRuntimeOverlay(configPath, "", store)
@@ -98,8 +126,8 @@ func TestMigrateRuntimeSettingsToDBStripsYAMLAndPreservesEffectiveConfig(t *test
 	if effective.Mode != "observation" || effective.Approval.TimeoutSeconds != 321 || effective.Semantic.QueueSize != 77 || !effective.Channels.SingleEntry.Enabled {
 		t.Fatalf("expected effective config to come from runtime db after strip, got %#v", effective)
 	}
-	if effective.Channels.SingleEntry.ProtocolRoutes["openai_compatible"] != "https://openai-a.example.com/v1" {
-		t.Fatalf("expected single-entry route from runtime db after strip, got %#v", effective.Channels.SingleEntry.ProtocolRoutes)
+	if !effective.Routing.UpstreamGovernance.Enabled || effective.Routing.UpstreamGovernance.DefaultProfile != "openai-default" {
+		t.Fatalf("expected upstream governance to come from runtime db after strip, got %#v", effective.Routing.UpstreamGovernance)
 	}
 }
 

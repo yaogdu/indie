@@ -2,6 +2,23 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CALLER_DIR="$(pwd)"
+
+resolve_path() {
+  local value="$1"
+  local base="${2:-$CALLER_DIR}"
+  if [[ -z "$value" ]]; then
+    printf '%s' ""
+    return 0
+  fi
+  if [[ "$value" == /* ]]; then
+    printf '%s' "$value"
+    return 0
+  fi
+  printf '%s' "${base}/${value#./}"
+}
+
+cd "$ROOT_DIR"
 
 CONFIG_PATH="${CONFIG_PATH:-${ROOT_DIR}/indie.yaml}"
 PID_FILE="${PID_FILE:-${ROOT_DIR}/.indie.pid}"
@@ -310,13 +327,27 @@ if [[ ${#CHILD_CMD[@]} -eq 0 ]]; then
   CHILD_CMD=(cat)
 fi
 
+CONFIG_PATH="$(resolve_path "$CONFIG_PATH" "$CALLER_DIR")"
+PID_FILE="$(resolve_path "$PID_FILE" "$CALLER_DIR")"
+LOG_FILE="$(resolve_path "$LOG_FILE" "$CALLER_DIR")"
+BIN_PATH="$(resolve_path "$BIN_PATH" "$CALLER_DIR")"
+STDIN_PIPE_FILE="$(resolve_path "$STDIN_PIPE_FILE" "$CALLER_DIR")"
+STDIN_KEEPER_PID_FILE="$(resolve_path "$STDIN_KEEPER_PID_FILE" "$CALLER_DIR")"
+TOKEN_FILE="$(resolve_path "$TOKEN_FILE" "$CALLER_DIR")"
+if [[ ${#CHILD_CMD[@]} -gt 0 ]] && [[ "${CHILD_CMD[0]}" == */* ]] && [[ "${CHILD_CMD[0]}" != /* ]]; then
+  CHILD_CMD[0]="$(resolve_path "${CHILD_CMD[0]}" "$CALLER_DIR")"
+fi
+
 if [[ ! -f "$CONFIG_PATH" ]]; then
   echo "ERROR: config file not found: $CONFIG_PATH" >&2
   exit 1
 fi
 
 CONFIG_PATH="$(cd "$(dirname "$CONFIG_PATH")" && pwd)/$(basename "$CONFIG_PATH")"
-TOKEN_FILE="${TOKEN_FILE:-$(dirname "${CONFIG_PATH}")/.indie_dashboard_token}"
+if [[ -z "${TOKEN_FILE:-}" ]]; then
+  TOKEN_FILE="$(dirname "${CONFIG_PATH}")/.indie_dashboard_token"
+fi
+TOKEN_FILE="$(resolve_path "$TOKEN_FILE" "$(dirname "$CONFIG_PATH")")"
 
 listen_addr="$(parse_console_listen "$CONFIG_PATH" || true)"
 listen_host="127.0.0.1"

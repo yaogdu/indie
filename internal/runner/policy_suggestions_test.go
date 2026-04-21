@@ -38,13 +38,16 @@ func TestValidateSuggestionDoesNotAutoApplyPolicy(t *testing.T) {
 		t.Fatalf("new runtime store: %v", err)
 	}
 	defer store.Close()
+	if err := savePolicyRuntimeSnapshot(store, string(policyRaw)); err != nil {
+		t.Fatalf("seed runtime policy snapshot: %v", err)
+	}
 
 	item, err := store.CreateSuggestion(runtimeconfig.Suggestion{
 		Status:             runtimeconfig.SuggestionStatusPending,
 		Kind:               "guardrail",
 		Title:              "Protect suspicious upload",
 		InsertBeforeRuleID: "SEC-004",
-		BasePolicyPath:     policyPath,
+		BasePolicyPath:     policyRuntimeVersionPath,
 		DraftRuleYAML:      testSuggestionDraftYAML,
 	})
 	if err != nil {
@@ -55,12 +58,19 @@ func TestValidateSuggestionDoesNotAutoApplyPolicy(t *testing.T) {
 		t.Fatalf("validate/test suggestion: %v", err)
 	}
 
+	runtimePolicy, ok, err := loadPolicyRuntimeSnapshot(store)
+	if err != nil {
+		t.Fatalf("read runtime policy after validate/test: %v", err)
+	}
+	if !ok || strings.TrimSpace(runtimePolicy) != strings.TrimSpace(string(policyRaw)) {
+		t.Fatalf("expected runtime policy document to remain unchanged before apply")
+	}
 	afterRaw, err := os.ReadFile(policyPath)
 	if err != nil {
-		t.Fatalf("read policy after validate/test: %v", err)
+		t.Fatalf("read fallback policy file after validate/test: %v", err)
 	}
 	if string(afterRaw) != string(policyRaw) {
-		t.Fatalf("expected policy file to remain unchanged before apply")
+		t.Fatalf("expected fallback policy file to remain unchanged before apply")
 	}
 	updated, err := store.GetSuggestion(item.ID)
 	if err != nil {
@@ -81,16 +91,18 @@ func TestApplySuggestionCreatesVersionAndRollbackRestoresPolicy(t *testing.T) {
 	if err := os.WriteFile(policyPath, policyRaw, 0o600); err != nil {
 		t.Fatalf("write policy file: %v", err)
 	}
-	configPath, cfg, state := writeTestRuntimeConfig(t, tmp, policyPath)
-	_ = cfg
+	configPath, _, state := writeTestRuntimeConfig(t, tmp, policyPath)
 
 	store, err := runtimeconfig.NewStore(filepath.Join(tmp, "runtime.db"))
 	if err != nil {
 		t.Fatalf("new runtime store: %v", err)
 	}
 	defer store.Close()
+	if err := savePolicyRuntimeSnapshot(store, string(policyRaw)); err != nil {
+		t.Fatalf("seed runtime policy snapshot: %v", err)
+	}
 
-	initial, err := recordRuntimeVersion(store, runtimeconfig.ScopePolicy, policyPath, "startup", "initial policy snapshot", nil, nil, nil, 0)
+	initial, err := recordRuntimeVersion(store, runtimeconfig.ScopePolicy, policyRuntimeVersionPath, "startup", "initial policy snapshot", nil, nil, nil, 0)
 	if err != nil {
 		t.Fatalf("record initial policy version: %v", err)
 	}
@@ -100,14 +112,14 @@ func TestApplySuggestionCreatesVersionAndRollbackRestoresPolicy(t *testing.T) {
 		Kind:               "guardrail",
 		Title:              "Protect suspicious upload",
 		InsertBeforeRuleID: "SEC-004",
-		BasePolicyPath:     policyPath,
+		BasePolicyPath:     policyRuntimeVersionPath,
 		DraftRuleYAML:      testSuggestionDraftYAML,
 	})
 	if err != nil {
 		t.Fatalf("create suggestion: %v", err)
 	}
 
-	result, err := applyPolicySuggestion(store, item, configPath, state, nil, nil, nil, nil, nil, nil)
+	result, err := applyPolicySuggestion(nil, store, item, configPath, state, nil, nil, nil, nil, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("apply suggestion: %v", err)
 	}
@@ -115,13 +127,23 @@ func TestApplySuggestionCreatesVersionAndRollbackRestoresPolicy(t *testing.T) {
 	if !ok || versionMap.ID == 0 {
 		t.Fatalf("expected stored policy version in result, got %#v", result["version"])
 	}
-
-	appliedRaw, err := os.ReadFile(policyPath)
-	if err != nil {
-		t.Fatalf("read applied policy: %v", err)
+	if versionMap.Path != policyRuntimeVersionPath {
+		t.Fatalf("expected runtime policy version path, got %#v", versionMap)
 	}
-	if !strings.Contains(string(appliedRaw), "SUG-TEST-1") {
-		t.Fatalf("expected applied policy to contain suggestion rule")
+
+	appliedRuntimePolicy, ok, err := loadPolicyRuntimeSnapshot(store)
+	if err != nil {
+		t.Fatalf("read applied runtime policy: %v", err)
+	}
+	if !ok || !strings.Contains(appliedRuntimePolicy, "SUG-TEST-1") {
+		t.Fatalf("expected applied runtime policy document to contain suggestion rule")
+	}
+	appliedFile, err := os.ReadFile(policyPath)
+	if err != nil {
+		t.Fatalf("read fallback policy file: %v", err)
+	}
+	if string(appliedFile) != string(policyRaw) {
+		t.Fatalf("expected fallback policy file to remain unchanged during runtime policy apply")
 	}
 	updated, err := store.GetSuggestion(item.ID)
 	if err != nil {
@@ -135,15 +157,15 @@ func TestApplySuggestionCreatesVersionAndRollbackRestoresPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rollback policy version: %v", err)
 	}
-	if Number, ok := rollbackResult["active_version_id"].(int64); ok && Number == 0 {
+	if activeID, ok := rollbackResult["active_version_id"].(int64); !ok || activeID == 0 {
 		t.Fatalf("expected active_version_id after rollback, got %#v", rollbackResult)
 	}
-	rolledBackRaw, err := os.ReadFile(policyPath)
+	rolledBackRuntimePolicy, ok, err := loadPolicyRuntimeSnapshot(store)
 	if err != nil {
-		t.Fatalf("read rolled back policy: %v", err)
+		t.Fatalf("read rolled back runtime policy: %v", err)
 	}
-	if string(rolledBackRaw) != string(policyRaw) {
-		t.Fatalf("expected rollback to restore original policy snapshot")
+	if !ok || strings.TrimSpace(rolledBackRuntimePolicy) != strings.TrimSpace(string(policyRaw)) {
+		t.Fatalf("expected rollback to restore original runtime policy snapshot")
 	}
 }
 

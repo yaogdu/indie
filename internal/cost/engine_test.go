@@ -127,6 +127,44 @@ func TestSnapshotIncludesSessionProtocol(t *testing.T) {
 	}
 }
 
+func TestSnapshotIncludesSessionIngressMode(t *testing.T) {
+	e := NewEngine(Options{
+		Config: Config{
+			Enabled:       true,
+			TaskBudgetUSD: 100,
+		},
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 100,
+		Rates: pricing.Rates{
+			Default: pricing.ModelRate{
+				InputPer1KUSD:  0.01,
+				OutputPer1KUSD: 0.01,
+			},
+			Models: map[string]pricing.ModelRate{},
+		},
+	})
+	defer e.Close()
+
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-ingress",
+		Method:    "http/request",
+		Channel:   model.ChannelLHTTP,
+		Identity: map[string]string{
+			"ingress_mode": "base_url",
+			"repo_path":    "/repo/ingress",
+		},
+		Params: mustJSON(map[string]any{"model": "gpt-5.4", "input_tokens": 42, "output_tokens": 7}),
+	})
+
+	snap := e.Snapshot()
+	if len(snap.Sessions) != 1 {
+		t.Fatalf("expected one session snapshot, got %d", len(snap.Sessions))
+	}
+	if got := snap.Sessions[0].IngressMode; got != "base_url" {
+		t.Fatalf("expected ingress_mode=base_url, got %q", got)
+	}
+}
+
 func TestSnapshotIncludesAPIKeyAggregation(t *testing.T) {
 	e := NewEngine(Options{
 		Config: Config{

@@ -50,6 +50,11 @@ const (
 	defaultMITMMaxBodyBytes        = 2 << 20
 )
 
+type ingressServer interface {
+	Serve(net.Listener) error
+	Shutdown(context.Context) error
+}
+
 func startChannelIngressServers(
 	ctx context.Context,
 	state *runtimeState,
@@ -73,18 +78,19 @@ func startChannelIngressServers(
 	cfg := state.Config()
 	type channelServer struct {
 		channel  model.TrafficChannel
-		server   *http.Server
+		addr     string
+		server   ingressServer
 		listener net.Listener
 	}
 	servers := make([]channelServer, 0, 3)
 
-	addServer := func(channelName model.TrafficChannel, srv *http.Server) error {
-		ln, err := netutil.ListenTCP(strings.TrimSpace(srv.Addr))
+	addServer := func(channelName model.TrafficChannel, addr string, srv ingressServer) error {
+		ln, err := netutil.ListenTCP(strings.TrimSpace(addr))
 		if err != nil {
 			return err
 		}
 		channelStatus.MarkReady(channelName, true)
-		servers = append(servers, channelServer{channel: channelName, server: srv, listener: ln})
+		servers = append(servers, channelServer{channel: channelName, addr: strings.TrimSpace(addr), server: srv, listener: ln})
 		return nil
 	}
 
@@ -108,7 +114,7 @@ func startChannelIngressServers(
 		if err != nil {
 			return nil, err
 		}
-		if err := addServer(model.ChannelLHTTP, srv); err != nil {
+		if err := addServer(model.ChannelLHTTP, srv.Addr, srv); err != nil {
 			return nil, err
 		}
 	}
@@ -136,7 +142,7 @@ func startChannelIngressServers(
 		if err != nil {
 			return nil, err
 		}
-		if err := addServer(model.ChannelCHTTPS, srv); err != nil {
+		if err := addServer(model.ChannelCHTTPS, srv.Addr, srv); err != nil {
 			return nil, err
 		}
 	}
@@ -168,7 +174,7 @@ func startChannelIngressServers(
 			if err != nil {
 				return nil, err
 			}
-			if err := addServer(model.ChannelHostGuard, srv); err != nil {
+			if err := addServer(model.ChannelHostGuard, srv.Addr, srv); err != nil {
 				return nil, err
 			}
 		}
@@ -178,7 +184,7 @@ func startChannelIngressServers(
 		item := item
 		go func() {
 			if err := item.server.Serve(item.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				ulog.Error("channel_server_error", "listen", item.server.Addr, "error", err.Error())
+				ulog.Error("channel_server_error", "listen", item.addr, "error", err.Error())
 				channelStatus.SetLastError(item.channel, err.Error())
 			}
 		}()
@@ -188,6 +194,7 @@ func startChannelIngressServers(
 	cleanup := func() {
 		cleanupOnce.Do(func() {
 			for _, item := range servers {
+				_ = item.listener.Close()
 				shutdownCtx, cancel := context.WithTimeout(context.Background(), channelServerShutdownTimeout)
 				_ = item.server.Shutdown(shutdownCtx)
 				cancel()
@@ -423,6 +430,164 @@ func newLHTTPServer(
 	}, nil
 }
 
+type bufferedPeekConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func newBufferedPeekConn(conn net.Conn) *bufferedPeekConn {
+	return &bufferedPeekConn{Conn: conn, reader: bufio.NewReader(conn)}
+}
+
+func (c *bufferedPeekConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
+}
+
+func (c *bufferedPeekConn) Peek(n int) ([]byte, error) {
+	return c.reader.Peek(n)
+}
+
+type injectedConnListener struct {
+	addr   net.Addr
+	ch     chan net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newInjectedConnListener(addr net.Addr) *injectedConnListener {
+	return &injectedConnListener{
+		addr:   addr,
+		ch:     make(chan net.Conn, 64),
+		closed: make(chan struct{}),
+	}
+}
+
+func (l *injectedConnListener) Accept() (net.Conn, error) {
+	select {
+	case <-l.closed:
+		return nil, net.ErrClosed
+	case conn, ok := <-l.ch:
+		if !ok {
+			return nil, net.ErrClosed
+		}
+		return conn, nil
+	}
+}
+
+func (l *injectedConnListener) Close() error {
+	l.once.Do(func() {
+		close(l.closed)
+		close(l.ch)
+	})
+	return nil
+}
+
+func (l *injectedConnListener) Addr() net.Addr {
+	return l.addr
+}
+
+func (l *injectedConnListener) Inject(conn net.Conn) bool {
+	select {
+	case <-l.closed:
+		return false
+	case l.ch <- conn:
+		return true
+	}
+}
+
+type cHTTPSHybridServer struct {
+	Addr               string
+	Handler            http.Handler
+	httpServer         *http.Server
+	dispatchListener   *injectedConnListener
+	transparentHandler func(net.Conn) error
+}
+
+func (s *cHTTPSHybridServer) Serve(listener net.Listener) error {
+	if listener == nil {
+		return errors.New("c_https listener is required")
+	}
+	if s.httpServer == nil {
+		return errors.New("c_https http server is required")
+	}
+	if s.transparentHandler == nil {
+		return errors.New("c_https transparent handler is required")
+	}
+	dispatch := newInjectedConnListener(listener.Addr())
+	s.dispatchListener = dispatch
+
+	errCh := make(chan error, 1)
+	go func() {
+		err := s.httpServer.Serve(dispatch)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+		close(errCh)
+	}()
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			_ = dispatch.Close()
+			if errors.Is(err, net.ErrClosed) {
+				if serveErr, ok := <-errCh; ok && serveErr != nil {
+					return serveErr
+				}
+				return http.ErrServerClosed
+			}
+			if serveErr, ok := <-errCh; ok && serveErr != nil {
+				return serveErr
+			}
+			return err
+		}
+
+		peekConn := newBufferedPeekConn(conn)
+		isTLS, detectErr := detectTransparentTLSConn(peekConn)
+		if detectErr != nil {
+			_ = peekConn.Close()
+			continue
+		}
+		if isTLS {
+			go func() {
+				if err := s.transparentHandler(peekConn); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+					ulog.Warn("c_https_transparent_error", "error", err.Error())
+				}
+			}()
+			continue
+		}
+		if !dispatch.Inject(peekConn) {
+			_ = peekConn.Close()
+			return http.ErrServerClosed
+		}
+	}
+}
+
+func (s *cHTTPSHybridServer) Shutdown(ctx context.Context) error {
+	if s.dispatchListener != nil {
+		_ = s.dispatchListener.Close()
+	}
+	if s.httpServer != nil {
+		return s.httpServer.Shutdown(ctx)
+	}
+	return nil
+}
+
+func detectTransparentTLSConn(conn *bufferedPeekConn) (bool, error) {
+	if conn == nil {
+		return false, errors.New("nil connection")
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	head, err := conn.Peek(1)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		return false, err
+	}
+	if len(head) == 0 {
+		return false, io.EOF
+	}
+	return head[0] == 0x16, nil
+}
+
 func newCHTTPSServer(
 	listen string,
 	state *runtimeState,
@@ -441,7 +606,7 @@ func newCHTTPSServer(
 	terminateChild func(),
 	gatewayReadyCheck func() (bool, string),
 	channelStatus *channelStatusTracker,
-) (*http.Server, error) {
+) (*cHTTPSHybridServer, error) {
 	listen = strings.TrimSpace(listen)
 	if listen == "" {
 		return nil, errors.New("channels.c_https.listen is required")
@@ -504,6 +669,7 @@ func newCHTTPSServer(
 		call.Identity["connect_target"] = target
 		call.Identity["connect_host"] = host
 		call.Identity["connect_port"] = port
+		call.Identity["ingress_mode"] = "explicit_proxy"
 		ensureRepoIdentity(call, repoRoot)
 
 		cfg := state.Config()
@@ -520,20 +686,7 @@ func newCHTTPSServer(
 			"proxy_authorization_present", strings.TrimSpace(r.Header.Get("Proxy-Authorization")) != "",
 			"header_keys", strings.Join(headerKeys(r.Header), ","),
 		)
-		verdict := egress.Verdict{
-			Unknown: true,
-			Reason:  "DOMAIN_NOT_ALLOWLISTED",
-			Source:  egress.TrustNone,
-		}
-		if egressStore != nil {
-			verdict = egressStore.Check(host, port)
-		} else if allowedConnectTarget(host, port, cfg.Channels.CHTTPS.Allowlist) {
-			verdict = egress.Verdict{
-				Unknown: false,
-				Reason:  "ALLOWLIST_MATCH",
-				Source:  egress.TrustStatic,
-			}
-		}
+		verdict := interceptionVerdict(cfg, egressStore, host, port)
 		if verdict.Unknown {
 			metric.ObserveChannelCall(call.Channel)
 			metric.ObserveChannelDenied(call.Channel)
@@ -640,11 +793,193 @@ func newCHTTPSServer(
 		channelStatus.ClearLastError(model.ChannelCHTTPS)
 	})
 
-	return &http.Server{
+	httpSrv := &http.Server{
 		Addr:              listen,
 		Handler:           handler,
 		ReadHeaderTimeout: 2 * time.Second,
-	}, nil
+	}
+	server := &cHTTPSHybridServer{
+		Addr:       listen,
+		Handler:    handler,
+		httpServer: httpSrv,
+	}
+	server.transparentHandler = func(conn net.Conn) error {
+		cfg := state.Config()
+		return serveTransparentInterceptConn(
+			context.Background(),
+			conn,
+			cfg.Channels.CHTTPS.UpstreamInsecureSkipVerify,
+			cfg.Channels.CHTTPS.MaxBodyBytes,
+			caManager,
+			obfuscationEngine,
+			state,
+			ss,
+			metric,
+			auditLogger,
+			approvals,
+			costEngine,
+			semanticEngine,
+			adapterRegistry,
+			approvalCache,
+			repoRoot,
+			egressStore,
+			terminateChild,
+			channelStatus,
+		)
+	}
+	return server, nil
+}
+
+func interceptionVerdict(cfg config.Config, store *egress.Store, host, port string) egress.Verdict {
+	verdict := egress.Verdict{Unknown: true, Reason: "DOMAIN_NOT_ALLOWLISTED", Source: egress.TrustNone}
+	if store != nil {
+		return store.Check(host, port)
+	}
+	if allowedConnectTarget(host, port, cfg.Channels.CHTTPS.Allowlist) {
+		return egress.Verdict{Unknown: false, Reason: "ALLOWLIST_MATCH", Source: egress.TrustStatic}
+	}
+	return verdict
+}
+
+func transparentTargetEnabled(snapshot transparentInterceptionRuntimeSnapshot, host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
+	for _, item := range snapshot.TargetHosts {
+		candidate := strings.ToLower(strings.TrimSpace(item))
+		if candidate == "" {
+			continue
+		}
+		if candidate == host {
+			return true
+		}
+		if strings.HasPrefix(candidate, "*.") && strings.HasSuffix(host, strings.TrimPrefix(candidate, "*")) {
+			return true
+		}
+	}
+	return false
+}
+
+func serveTransparentInterceptConn(
+	ctx context.Context,
+	conn net.Conn,
+	insecureSkipVerify bool,
+	maxBodyBytes int64,
+	caManager *obfuscator.CAManager,
+	obfuscationEngine *obfuscator.Engine,
+	state *runtimeState,
+	ss *session.Store,
+	metric *metrics.Engine,
+	auditLogger *audit.Logger,
+	approvals approval.RuntimeStore,
+	costEngine *cost.Engine,
+	semanticEngine *semantic.Engine,
+	adapterRegistry *channel.Registry,
+	approvalCache *approval.Cache,
+	repoRoot string,
+	egressStore *egress.Store,
+	terminateChild func(),
+	channelStatus *channelStatusTracker,
+) error {
+	if conn == nil {
+		return errors.New("transparent connection is required")
+	}
+	if caManager == nil {
+		_ = conn.Close()
+		return errors.New("transparent interception requires ca manager")
+	}
+	snapshot := state.TransparentInterceptionSnapshot()
+	if !snapshot.Enabled {
+		_ = conn.Close()
+		return errors.New("transparent interception is disabled")
+	}
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = defaultMITMMaxBodyBytes
+	}
+	var targetHost string
+	clientTLS := tls.Server(conn, &tls.Config{
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			host := strings.ToLower(strings.TrimSpace(hello.ServerName))
+			if host == "" {
+				return nil, errors.New("transparent interception requires SNI")
+			}
+			targetHost = host
+			leaf, err := caManager.LeafForHost(host)
+			if err != nil {
+				return nil, err
+			}
+			return &leaf, nil
+		},
+		MinVersion: tls.VersionTLS12,
+	})
+	if err := clientTLS.Handshake(); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	defer clientTLS.Close()
+	if targetHost == "" {
+		targetHost = strings.ToLower(strings.TrimSpace(clientTLS.ConnectionState().ServerName))
+	}
+	if targetHost == "" {
+		return errors.New("transparent interception missing target host")
+	}
+	if !transparentTargetEnabled(snapshot, targetHost) {
+		_ = writeMITMJSONResponse(clientTLS, http.StatusForbidden, "TRANSPARENT_TARGET_NOT_ENABLED")
+		return nil
+	}
+	port := "443"
+	cfg := state.Config()
+	verdict := interceptionVerdict(cfg, egressStore, targetHost, port)
+	if verdict.Unknown {
+		call := &model.ToolCall{
+			RequestID: strconv.FormatInt(time.Now().UnixNano(), 10),
+			SessionID: stableSessionID("transparent", targetHost, normalizeClientAddr(conn.RemoteAddr().String())),
+			Method:    "https/transparent_connect",
+			ToolName:  "https_connect",
+			Resource:  targetHost,
+			Received:  time.Now(),
+			Channel:   model.ChannelCHTTPS,
+			Direction: model.DirectionRequest,
+			Identity: map[string]string{
+				"connect_target": targetHost + ":" + port,
+				"connect_host":   targetHost,
+				"connect_port":   port,
+				"ingress_mode":   "transparent_interception",
+			},
+		}
+		metric.ObserveChannelCall(model.ChannelCHTTPS)
+		metric.ObserveChannelDenied(model.ChannelCHTTPS)
+		if auditLogger != nil {
+			auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, "C_HTTPS_UNKNOWN_EGRESS:"+verdict.Reason+":"+targetHost, 0))
+		}
+		_ = writeMITMJSONResponse(clientTLS, http.StatusForbidden, "C_HTTPS_UNKNOWN_EGRESS:"+verdict.Reason+":"+targetHost)
+		return nil
+	}
+	channelStatus.MarkEvent(model.ChannelCHTTPS, time.Now())
+	channelStatus.ClearLastError(model.ChannelCHTTPS)
+	return mitmTLSRequestLoop(
+		ctx,
+		clientTLS,
+		targetHost,
+		port,
+		"transparent_interception",
+		insecureSkipVerify,
+		maxBodyBytes,
+		obfuscationEngine,
+		state,
+		ss,
+		metric,
+		auditLogger,
+		approvals,
+		costEngine,
+		semanticEngine,
+		adapterRegistry,
+		approvalCache,
+		repoRoot,
+		terminateChild,
+		channelStatus,
+	)
 }
 
 func newHostGuardServer(
@@ -950,9 +1285,22 @@ func handleSingleEntryProxyRequest(
 		return nil
 	}
 
-	upstreamBase, routeKey, err := resolveSingleEntryUpstream(cfg, classification.Protocol)
-	if err != nil {
-		reason := "AUTO_PROTOCOL_ROUTE_NOT_CONFIGURED:" + routeKey
+	selection, selErr := resolveGovernedSingleEntryUpstream(cfg, call.APIKey, classification.Model)
+	var upstreamBase *url.URL
+	if selErr == nil {
+		upstreamBase = selection.BaseURL
+		if call.Identity == nil {
+			call.Identity = make(map[string]string, 8)
+		}
+		call.Identity["upstream_profile_id"] = strings.TrimSpace(selection.ProfileID)
+		call.Identity["route_source"] = strings.TrimSpace(selection.Source)
+		call.Identity["route_id"] = strings.TrimSpace(selection.RouteID)
+		if strings.TrimSpace(selection.Provider) != "" {
+			call.Provider = strings.TrimSpace(selection.Provider)
+			call.Identity["provider"] = call.Provider
+		}
+	} else if selErr != errUpstreamGovernanceDisabled {
+		reason := "UPSTREAM_GOVERNANCE_ROUTE_NOT_FOUND:" + strings.TrimSpace(selErr.Error())
 		metric.ObserveChannelCall(model.ChannelLHTTP)
 		metric.ObserveChannelDenied(model.ChannelLHTTP)
 		if auditLogger != nil {
@@ -966,10 +1314,33 @@ func handleSingleEntryProxyRequest(
 			"channel":    call.Channel,
 		})
 		return nil
+	} else {
+		var routeKey string
+		upstreamBase, routeKey, err = resolveSingleEntryUpstream(cfg, classification.Protocol)
+		if err != nil {
+			reason := "AUTO_PROTOCOL_ROUTE_NOT_CONFIGURED:" + routeKey
+			metric.ObserveChannelCall(model.ChannelLHTTP)
+			metric.ObserveChannelDenied(model.ChannelLHTTP)
+			if auditLogger != nil {
+				auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, reason, 0))
+			}
+			writeChannelJSON(w, http.StatusForbidden, map[string]any{
+				"decision":   model.Deny,
+				"reason":     reason,
+				"request_id": call.RequestID,
+				"session_id": call.SessionID,
+				"channel":    call.Channel,
+			})
+			return nil
+		}
+		if call.Identity == nil {
+			call.Identity = make(map[string]string, 8)
+		}
+		call.Identity["route_source"] = "protocol_route:" + strings.TrimSpace(routeKey)
 	}
 	upstreamURL := resolveSingleEntryRequestURL(upstreamBase, r.URL.Path, r.URL.RawQuery)
 	if call.Identity == nil {
-		call.Identity = make(map[string]string, 6)
+		call.Identity = make(map[string]string, 8)
 	}
 	call.Identity["target_host"] = strings.TrimSpace(upstreamURL.Hostname())
 	call.Identity["target_path"] = strings.TrimSpace(upstreamURL.Path)
@@ -1031,6 +1402,7 @@ func buildSingleEntryToolCall(
 		"protocol":              strings.TrimSpace(classification.Protocol),
 		"provider":              strings.TrimSpace(classification.Provider),
 		"model":                 strings.TrimSpace(classification.Model),
+		"ingress_mode":          "base_url",
 		"target_path":           path,
 		"target_query":          strings.TrimSpace(r.URL.RawQuery),
 		"request_preview":       previewPayload(body, 512),
@@ -1683,7 +2055,6 @@ func mitmConnect(
 	if port == "" {
 		port = "443"
 	}
-	targetAddr := net.JoinHostPort(host, port)
 
 	leaf, err := caManager.LeafForHost(host)
 	if err != nil {
@@ -1714,21 +2085,88 @@ func mitmConnect(
 		_ = clientConn.Close()
 		return err
 	}
-
-	upstreamTLS, err := tls.Dial("tcp", targetAddr, &tls.Config{
-		ServerName:         host,
-		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: insecureSkipVerify,
-	})
-	if err != nil {
-		_ = clientTLS.Close()
-		return err
-	}
-	defer upstreamTLS.Close()
 	defer clientTLS.Close()
 
+	return mitmTLSRequestLoop(
+		ctx,
+		clientTLS,
+		host,
+		port,
+		"explicit_proxy",
+		insecureSkipVerify,
+		maxBodyBytes,
+		obfuscationEngine,
+		state,
+		ss,
+		metric,
+		auditLogger,
+		approvals,
+		costEngine,
+		semanticEngine,
+		adapterRegistry,
+		approvalCache,
+		repoRoot,
+		terminateChild,
+		channelStatus,
+	)
+}
+
+func mitmTLSRequestMethod(ingressMode string) string {
+	if ingressMode == "transparent_interception" {
+		return "https/transparent_request"
+	}
+	return "https/mitm_request"
+}
+
+func mitmTLSResponseMethod(ingressMode string) string {
+	if ingressMode == "transparent_interception" {
+		return "https/transparent_response"
+	}
+	return "https/mitm_response"
+}
+
+func mitmTLSAllowReason(ingressMode string) string {
+	if ingressMode == "transparent_interception" {
+		return "C_HTTPS_TRANSPARENT_ALLOW"
+	}
+	return "C_HTTPS_MITM_ALLOW"
+}
+
+func mitmTLSRequestLoop(
+	ctx context.Context,
+	clientTLS *tls.Conn,
+	host, port string,
+	ingressMode string,
+	insecureSkipVerify bool,
+	maxBodyBytes int64,
+	obfuscationEngine *obfuscator.Engine,
+	state *runtimeState,
+	ss *session.Store,
+	metric *metrics.Engine,
+	auditLogger *audit.Logger,
+	approvals approval.RuntimeStore,
+	costEngine *cost.Engine,
+	semanticEngine *semantic.Engine,
+	adapterRegistry *channel.Registry,
+	approvalCache *approval.Cache,
+	repoRoot string,
+	terminateChild func(),
+	channelStatus *channelStatusTracker,
+) error {
+	if clientTLS == nil {
+		return errors.New("client tls connection is required")
+	}
+	if host == "" {
+		return errors.New("mitm loop requires non-empty host")
+	}
+	if maxBodyBytes <= 0 {
+		maxBodyBytes = defaultMITMMaxBodyBytes
+	}
+	if port == "" {
+		port = "443"
+	}
+	targetAddr := net.JoinHostPort(host, port)
 	clientReader := bufio.NewReader(clientTLS)
-	upstreamReader := bufio.NewReader(upstreamTLS)
 	for {
 		select {
 		case <-ctx.Done():
@@ -1779,7 +2217,7 @@ func mitmConnect(
 		call := &model.ToolCall{
 			RequestID: requestID,
 			SessionID: sessionID,
-			Method:    "https/mitm_request",
+			Method:    mitmTLSRequestMethod(ingressMode),
 			ToolName:  "https_request",
 			Resource:  host + req.URL.Path,
 			Params:    callPayload,
@@ -1792,12 +2230,50 @@ func mitmConnect(
 			"connect_target":  targetAddr,
 			"connect_host":    host,
 			"connect_port":    port,
+			"ingress_mode":    ingressMode,
 			"target_host":     host,
 			"target_path":     req.URL.Path,
 			"target_query":    req.URL.RawQuery,
 			"request_preview": previewPayload(reqBody, 512),
 		}
 		attachProviderAndAPIKey(call, req.Header, host)
+		modelName, _, _ := classifySingleEntryPayload(req.URL.Path, reqBody)
+		call.Identity["original_target_host"] = host
+		call.Identity["original_target_port"] = port
+		call.Identity["original_target_path"] = req.URL.Path
+		call.Identity["original_target_query"] = req.URL.RawQuery
+		if strings.TrimSpace(modelName) != "" {
+			call.Identity["model"] = strings.TrimSpace(modelName)
+		}
+		upstreamTarget, routeErr := resolveMITMUpstreamTarget(state.Config(), host, port, call.APIKey, modelName, req.URL.Path, req.URL.RawQuery)
+		if routeErr != nil {
+			reason := "UPSTREAM_GOVERNANCE_ROUTE_NOT_FOUND:" + strings.TrimSpace(routeErr.Error())
+			metric.ObserveChannelCall(model.ChannelCHTTPS)
+			metric.ObserveChannelDenied(model.ChannelCHTTPS)
+			if auditLogger != nil {
+				auditLogger.Log(auditEventFromCall(state.Config(), call, model.Deny, reason, 0))
+			}
+			_ = writeMITMJSONResponse(clientTLS, http.StatusForbidden, "indie blocked request: "+reason)
+			if req.Close {
+				return nil
+			}
+			continue
+		}
+		call.Identity["target_host"] = strings.TrimSpace(upstreamTarget.URL.Hostname())
+		call.Identity["target_path"] = strings.TrimSpace(upstreamTarget.URL.Path)
+		call.Identity["target_query"] = strings.TrimSpace(upstreamTarget.URL.RawQuery)
+		call.Identity["target_url"] = strings.TrimSpace(upstreamTarget.URL.String())
+		call.Identity["route_source"] = strings.TrimSpace(upstreamTarget.Source)
+		if strings.TrimSpace(upstreamTarget.ProfileID) != "" {
+			call.Identity["upstream_profile_id"] = strings.TrimSpace(upstreamTarget.ProfileID)
+		}
+		if strings.TrimSpace(upstreamTarget.RouteID) != "" {
+			call.Identity["route_id"] = strings.TrimSpace(upstreamTarget.RouteID)
+		}
+		if strings.TrimSpace(upstreamTarget.Provider) != "" {
+			call.Provider = strings.TrimSpace(upstreamTarget.Provider)
+			call.Identity["provider"] = call.Provider
+		}
 		decision, reason, evalErr := evaluateChannelCall(
 			ctx,
 			state,
@@ -1827,20 +2303,32 @@ func mitmConnect(
 			continue
 		}
 
-		outReq := req.Clone(ctx)
-		outReq.URL = &url.URL{
-			Scheme:   "https",
-			Host:     targetAddr,
-			Path:     req.URL.Path,
-			RawPath:  req.URL.RawPath,
-			RawQuery: req.URL.RawQuery,
+		dialer := &net.Dialer{Timeout: 30 * time.Second}
+		upstreamTLS, err := tls.DialWithDialer(dialer, "tcp", upstreamTarget.Addr, &tls.Config{
+			ServerName:         upstreamTarget.ServerName,
+			InsecureSkipVerify: insecureSkipVerify,
+			MinVersion:         tls.VersionTLS12,
+		})
+		if err != nil {
+			_ = writeMITMJSONResponse(clientTLS, http.StatusBadGateway, "UPSTREAM_CONNECT_ERROR")
+			if req.Close {
+				return nil
+			}
+			continue
 		}
+		upstreamReader := bufio.NewReader(upstreamTLS)
+
+		outReq := req.Clone(ctx)
+		outReq.URL = upstreamTarget.URL
 		outReq.RequestURI = ""
-		outReq.Host = host
+		outReq.Host = upstreamTarget.URL.Host
+		outReq.Close = true
 		outReq.Header = cloneHeader(req.Header)
 		outReq.Header.Del("Proxy-Connection")
+		outReq.Header.Del("Proxy-Authorization")
 		outReq.Header.Del("Connection")
 		outReq.Header.Del("Accept-Encoding")
+		outReq.Header.Set("Connection", "close")
 		outReq.Body = io.NopCloser(bytes.NewReader(maskedPayload))
 		outReq.ContentLength = int64(len(maskedPayload))
 		if len(maskedPayload) == 0 {
@@ -1849,14 +2337,17 @@ func mitmConnect(
 			outReq.Header.Set("Content-Length", strconv.Itoa(len(maskedPayload)))
 		}
 		if err := outReq.Write(upstreamTLS); err != nil {
+			_ = upstreamTLS.Close()
 			return err
 		}
 
 		resp, err := http.ReadResponse(upstreamReader, outReq)
 		if err != nil {
+			_ = upstreamTLS.Close()
 			return err
 		}
 		respBody, err := readHTTPBody(resp.Body, maxBodyBytes)
+		_ = upstreamTLS.Close()
 		if err != nil {
 			_ = writeMITMJSONResponse(clientTLS, http.StatusBadGateway, "UPSTREAM_MAX_BODY_EXCEEDED")
 			return nil
@@ -1874,11 +2365,16 @@ func mitmConnect(
 		resp.Header = cloneHeader(resp.Header)
 		resp.Header.Del("Transfer-Encoding")
 		resp.Header.Del("Content-Length")
+		resp.Header.Del("Connection")
 		resp.TransferEncoding = nil
+		resp.Close = req.Close
 		resp.Body = io.NopCloser(bytes.NewReader(unmaskedPayload))
 		resp.ContentLength = int64(len(unmaskedPayload))
 		if len(unmaskedPayload) > 0 {
 			resp.Header.Set("Content-Length", strconv.Itoa(len(unmaskedPayload)))
+		}
+		if req.Close {
+			resp.Header.Set("Connection", "close")
 		}
 		if err := resp.Write(clientTLS); err != nil {
 			return err
@@ -1889,7 +2385,7 @@ func mitmConnect(
 			respCall := &model.ToolCall{
 				RequestID: requestID,
 				SessionID: sessionID,
-				Method:    "https/mitm_response",
+				Method:    mitmTLSResponseMethod(ingressMode),
 				ToolName:  "https_response",
 				Resource:  host + req.URL.Path,
 				Received:  time.Now(),
@@ -1904,13 +2400,13 @@ func mitmConnect(
 				respCall.Identity = make(map[string]string, 1)
 			}
 			respCall.Identity["response_preview"] = previewPayload(unmaskedPayload, 512)
-			event := auditEventFromCall(cfg, respCall, model.Allow, "C_HTTPS_MITM_ALLOW", 0)
+			event := auditEventFromCall(cfg, respCall, model.Allow, mitmTLSAllowReason(ingressMode), 0)
 			event.MaskStatus = maskStatus
 			event.UnmaskStatus = unmaskStatus
 			event.MappingRefs = mappingRefs
 			auditLogger.Log(event)
 		}
-		if req.Close || resp.Close {
+		if req.Close {
 			return nil
 		}
 	}

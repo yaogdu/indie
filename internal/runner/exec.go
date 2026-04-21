@@ -70,6 +70,7 @@ type runtimeState struct {
 	interceptAutoDuration time.Duration
 	interceptHook         func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time)
 	preflight             *preflightCircuit
+	transparent           transparentInterceptionRuntimeSnapshot
 }
 
 type pricingWarning struct {
@@ -428,9 +429,10 @@ func (l *lifecycleTracker) Snapshot() map[string]any {
 
 func newRuntimeState(cfg config.Config, pe *policy.Engine) *runtimeState {
 	return &runtimeState{
-		cfg:      cfg,
-		policy:   pe,
-		identity: make(map[string]string, 8),
+		cfg:         cfg,
+		policy:      pe,
+		identity:    make(map[string]string, 8),
+		transparent: defaultTransparentInterceptionSnapshot(),
 	}
 }
 
@@ -444,6 +446,18 @@ func (s *runtimeState) Config() config.Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cfg
+}
+
+func (s *runtimeState) TransparentInterceptionSnapshot() transparentInterceptionRuntimeSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.transparent
+}
+
+func (s *runtimeState) SetTransparentInterceptionSnapshot(snapshot transparentInterceptionRuntimeSnapshot) {
+	s.mu.Lock()
+	s.transparent = normalizeTransparentInterceptionSnapshot(snapshot)
+	s.mu.Unlock()
 }
 
 func (s *runtimeState) ChannelEnabled(channel model.TrafficChannel) bool {
@@ -698,14 +712,6 @@ func maxInt(a, b int) int {
 	return b
 }
 
-func newPolicyEngine(cfg config.Config) (*policy.Engine, error) {
-	return policy.NewEngineWithOptions(cfg.PolicyFile, policy.Options{
-		AssociationWindow:      120 * time.Second,
-		UnknownEgressAllowlist: append([]string(nil), cfg.Channels.CHTTPS.Allowlist...),
-		LocalhostBypass:        true,
-	})
-}
-
 func runStartupPreflight(cfg config.Config) error {
 	if cfg.EnterpriseEnabled() {
 		cpURL := strings.TrimSpace(cfg.Enterprise.ControlPlane.URL)
@@ -826,11 +832,20 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		return fmt.Errorf("startup preflight failed: %w", err)
 	}
 
-	pe, err := newPolicyEngine(cfg)
+	pe, policySource, err := newPolicyEngineWithStore(cfg, runtimeConfigStore)
 	if err != nil {
 		return fmt.Errorf("init policy engine: %w", err)
 	}
 	state := newRuntimeState(cfg, pe)
+	transparentSnapshot := defaultTransparentInterceptionSnapshot()
+	if runtimeConfigStore != nil {
+		if snapshot, ok, err := loadTransparentInterceptionSnapshot(runtimeConfigStore); err != nil {
+			return fmt.Errorf("load transparent interception snapshot: %w", err)
+		} else if ok {
+			transparentSnapshot = snapshot
+		}
+	}
+	state.SetTransparentInterceptionSnapshot(transparentSnapshot)
 	hostSupported := hostguard.IsSupportedRuntime()
 	hostPrivileged := hostguard.IsPrivilegedRuntime()
 	hostCoverage := hostguard.CoverageMode(cfg.HostGuard.Tier, cfg.HostGuard.Mode, hostSupported, hostPrivileged)
@@ -921,8 +936,22 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 			return fmt.Errorf("record startup single-entry runtime version: %w", err)
 		}
 	}
-	if strings.TrimSpace(state.Config().PolicyFile) != "" {
-		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopePolicy, state.Config().PolicyFile, "startup", "startup policy snapshot", nil, nil, nil, 0); err != nil {
+	if _, ok, overlayErr := loadUpstreamGovernanceSnapshot(runtimeConfigStore); overlayErr != nil {
+		return fmt.Errorf("load startup runtime overlay: %w", overlayErr)
+	} else if ok {
+		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, upstreamGovernanceVersionPath, "startup", "startup upstream governance snapshot", upstreamGovernanceChangedFields, nil, nil, 0); err != nil {
+			return fmt.Errorf("record startup upstream governance version: %w", err)
+		}
+	}
+	if _, ok, overlayErr := loadTransparentInterceptionSnapshot(runtimeConfigStore); overlayErr != nil {
+		return fmt.Errorf("load startup runtime overlay: %w", overlayErr)
+	} else if ok {
+		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, transparentInterceptionVersionPath, "startup", "startup transparent interception snapshot", transparentInterceptionChangedFields, nil, nil, 0); err != nil {
+			return fmt.Errorf("record startup transparent interception version: %w", err)
+		}
+	}
+	if strings.TrimSpace(policySource) != "" {
+		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopePolicy, policySource, "startup", "startup policy snapshot", nil, nil, nil, 0); err != nil {
 			return fmt.Errorf("record startup policy version: %w", err)
 		}
 	}
@@ -1235,6 +1264,87 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 			}
 			return buildDashboardSettingsView(fileCfg, runtimeCfg)
 		})
+		dash.SetRuntimeBaselineProvider(func() (map[string]any, error) {
+			return buildDashboardRuntimeBaselinePayload(state.Config(), runtimeConfigStore)
+		})
+		dash.SetUpstreamGovernanceProvider(func() (map[string]any, error) {
+			return buildUpstreamGovernanceDashboardPayload(state.Config(), runtimeConfigStore)
+		})
+		dash.SetUpstreamGovernanceUpdater(func(payload map[string]any) (map[string]any, error) {
+			settingsWriteMu.Lock()
+			defer settingsWriteMu.Unlock()
+			snapshot, err := decodeUpstreamGovernanceDashboardPayload(payload)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
+			}
+			runtimeCfg := state.Config()
+			runtimeCfg.Routing.UpstreamGovernance = snapshot
+			if err := runtimeCfg.Validate(); err != nil {
+				return nil, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
+			}
+			if err := saveUpstreamGovernanceSnapshot(runtimeConfigStore, snapshot); err != nil {
+				return nil, err
+			}
+			version, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, upstreamGovernanceVersionPath, "dashboard_upstream_governance_api", fmt.Sprintf("dashboard upstream governance update (%d profiles, %d routes)", len(snapshot.Profiles), len(snapshot.Routes)), upstreamGovernanceChangedFields, upstreamGovernanceChangedFields, nil, 0)
+			if err != nil {
+				return nil, err
+			}
+			outcome, err := reloadRuntimeConfigFromPath("dashboard_upstream_governance_api", configPath, runtimeConfigStore, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+			if err != nil {
+				return nil, err
+			}
+			result, err := buildUpstreamGovernanceDashboardPayload(outcome.Effective, runtimeConfigStore)
+			if err != nil {
+				return nil, err
+			}
+			result["ok"] = true
+			result["changed_fields"] = append([]string(nil), upstreamGovernanceChangedFields...)
+			result["applied_runtime_fields"] = append([]string(nil), upstreamGovernanceChangedFields...)
+			result["restart_required_fields"] = []string{}
+			result["unchanged_fields"] = []string{}
+			if version.ID > 0 {
+				result["version_id"] = version.ID
+			}
+			return result, nil
+		})
+		dash.SetTransparentInterceptionProvider(func() (map[string]any, error) {
+			return buildTransparentInterceptionDashboardPayload(state.Config(), runtimeConfigStore)
+		})
+		dash.SetTransparentInterceptionUpdater(func(payload map[string]any) (map[string]any, error) {
+			settingsWriteMu.Lock()
+			defer settingsWriteMu.Unlock()
+			snapshot, err := decodeTransparentInterceptionDashboardPayload(payload)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
+			}
+			if err := saveTransparentInterceptionSnapshot(runtimeConfigStore, snapshot); err != nil {
+				return nil, err
+			}
+			if helperCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second); true {
+				_, helperErr := reconcileTransparentInterceptionHelper(helperCtx, state.Config(), snapshot)
+				cancel()
+				if helperErr != nil {
+					return nil, helperErr
+				}
+			}
+			version, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, transparentInterceptionVersionPath, "dashboard_transparent_interception_api", fmt.Sprintf("dashboard transparent interception update (%d target hosts)", len(snapshot.TargetHosts)), transparentInterceptionChangedFields, transparentInterceptionChangedFields, nil, 0)
+			if err != nil {
+				return nil, err
+			}
+			result, err := buildTransparentInterceptionDashboardPayload(state.Config(), runtimeConfigStore)
+			if err != nil {
+				return nil, err
+			}
+			result["ok"] = true
+			result["changed_fields"] = append([]string(nil), transparentInterceptionChangedFields...)
+			result["applied_runtime_fields"] = append([]string(nil), transparentInterceptionChangedFields...)
+			result["restart_required_fields"] = []string{}
+			result["unchanged_fields"] = []string{}
+			if version.ID > 0 {
+				result["version_id"] = version.ID
+			}
+			return result, nil
+		})
 		dash.SetSystemProvider(func() map[string]any {
 			runtimeCfg := state.Config()
 			channelSnapshot := channelStatus.Snapshot()
@@ -1356,6 +1466,16 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 				return nil, err
 			}
 			lifecycle.RecordReload("dashboard_settings_api", &outcome, nil, time.Now())
+			if snapshot, ok, loadErr := loadTransparentInterceptionSnapshot(runtimeConfigStore); loadErr != nil {
+				return nil, loadErr
+			} else if ok {
+				helperCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_, helperErr := reconcileTransparentInterceptionHelper(helperCtx, outcome.Effective, snapshot)
+				cancel()
+				if helperErr != nil {
+					return nil, helperErr
+				}
+			}
 			if version, ok, verErr := storeClusterConfigVersion(sharedStores, outcome.Effective, result.ConfigPath, "dashboard_settings_api", time.Now()); verErr != nil {
 				ulog.Warn("cluster_config_version_store_failed", "node_id", deploymentNodeID(outcome.Effective), "source", "dashboard_settings_api", "error", verErr.Error())
 			} else if ok {
@@ -1404,7 +1524,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 				"settings":                        settingsSnapshot,
 			}, nil
 		})
-		bindPolicySuggestionDashboard(dash, runtimeConfigStore, auditLogger, configPath, state, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+		bindPolicySuggestionDashboard(ctx, dash, runtimeConfigStore, auditLogger, configPath, state, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus, sharedStores, coordination)
 		dashLn, err := netutil.ListenTCP(cfg.Console.Listen)
 		if err != nil {
 			return fmt.Errorf("init dashboard listener: %w", err)
@@ -1430,6 +1550,30 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 
 	defer dashCleanup()
 
+	handleRuntimeReload := func(source string, outcome *runtimeReloadOutcome, reloadErr error) {
+		lifecycle.RecordReload(source, outcome, reloadErr, time.Now())
+		if reloadErr != nil || outcome == nil || strings.HasPrefix(source, "cluster_") {
+			return
+		}
+		if runtimeConfigStore != nil {
+			if strings.TrimSpace(configPath) != "" {
+				if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, source, "runtime config reload", nil, nil, nil, 0); err != nil {
+					ulog.Warn("runtime_config_version_store_failed", "scope", runtimeconfig.ScopeConfig, "source", source, "error", err.Error())
+				}
+			}
+			if strings.TrimSpace(outcome.PolicyVersionPath) != "" {
+				if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopePolicy, outcome.PolicyVersionPath, source, "runtime policy reload", nil, policyVersionChangedFields(outcome.PolicyVersionPath), nil, 0); err != nil {
+					ulog.Warn("runtime_config_version_store_failed", "scope", runtimeconfig.ScopePolicy, "source", source, "error", err.Error())
+				}
+			}
+		}
+		if version, ok, verErr := storeClusterConfigVersion(sharedStores, outcome.Effective, configPath, source, time.Now()); verErr != nil {
+			ulog.Warn("cluster_config_version_store_failed", "node_id", deploymentNodeID(outcome.Effective), "source", source, "error", verErr.Error())
+		} else if ok {
+			publishClusterConfigInvalidation(ctx, coordination, outcome.Effective, version)
+		}
+	}
+
 	cleanupReloader, err := startConfigReloader(
 		ctx,
 		configPath,
@@ -1441,34 +1585,33 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		sseEngine,
 		hostStatus,
 		channelStatus,
-		func(source string, outcome *runtimeReloadOutcome, reloadErr error) {
-			lifecycle.RecordReload(source, outcome, reloadErr, time.Now())
-			if reloadErr != nil || outcome == nil || strings.HasPrefix(source, "cluster_") {
-				return
-			}
-			if runtimeConfigStore != nil {
-				if strings.TrimSpace(configPath) != "" {
-					if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, source, "runtime config reload", nil, nil, nil, 0); err != nil {
-						ulog.Warn("runtime_config_version_store_failed", "scope", runtimeconfig.ScopeConfig, "source", source, "error", err.Error())
-					}
-				}
-				if strings.TrimSpace(outcome.Effective.PolicyFile) != "" {
-					if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopePolicy, outcome.Effective.PolicyFile, source, "runtime policy reload", nil, []string{"policy_file"}, nil, 0); err != nil {
-						ulog.Warn("runtime_config_version_store_failed", "scope", runtimeconfig.ScopePolicy, "source", source, "error", err.Error())
-					}
-				}
-			}
-			if version, ok, verErr := storeClusterConfigVersion(sharedStores, outcome.Effective, configPath, source, time.Now()); verErr != nil {
-				ulog.Warn("cluster_config_version_store_failed", "node_id", deploymentNodeID(outcome.Effective), "source", source, "error", verErr.Error())
-			} else if ok {
-				publishClusterConfigInvalidation(ctx, coordination, outcome.Effective, version)
-			}
-		},
+		handleRuntimeReload,
 	)
 	if err != nil {
 		ulog.Warn("config_hot_reload_disabled", "error", err.Error())
 	} else {
 		defer cleanupReloader()
+	}
+
+	cleanupClusterInvalidation, err := startClusterConfigInvalidationSubscriber(
+		ctx,
+		coordination,
+		cfg,
+		configPath,
+		runtimeConfigStore,
+		state,
+		dash,
+		costEngine,
+		semanticEngine,
+		sseEngine,
+		hostStatus,
+		channelStatus,
+		handleRuntimeReload,
+	)
+	if err != nil {
+		ulog.Warn("cluster_config_invalidation_subscriber_disabled", "error", err.Error())
+	} else {
+		defer cleanupClusterInvalidation()
 	}
 
 	child, err := process.Start(childCmd[0], childCmd[1:])
@@ -1537,6 +1680,12 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		return err
 	}
 	defer channelCleanup()
+
+	helperCtx, cancelTransparentHelper := context.WithTimeout(context.Background(), 5*time.Second)
+	if _, helperErr := reconcileTransparentInterceptionHelper(helperCtx, state.Config(), transparentSnapshot); helperErr != nil {
+		ulog.Warn("transparent_helper_reconcile_failed", "error", helperErr.Error())
+	}
+	cancelTransparentHelper()
 
 	if err := writeManagedPIDFile(configPath, os.Getpid()); err != nil {
 		ulog.Warn("managed_pid_file_write_failed", "error", err.Error())
@@ -1790,6 +1939,90 @@ func startConfigReloader(
 	return cleanup, nil
 }
 
+func startClusterConfigInvalidationSubscriber(
+	ctx context.Context,
+	coordinator clusterstate.Coordinator,
+	cfg config.Config,
+	configPath string,
+	runtimeStore *runtimeconfig.Store,
+	state *runtimeState,
+	dash *dashboard.Server,
+	costEngine *cost.Engine,
+	semanticEngine *semantic.Engine,
+	sseEngine *sse.Engine,
+	hostStatus *hostGuardStatusTracker,
+	channelStatus *channelStatusTracker,
+	onReload func(source string, outcome *runtimeReloadOutcome, reloadErr error),
+) (func(), error) {
+	if coordinator == nil || !cfg.IsClusteredDeployment() || strings.TrimSpace(configPath) == "" {
+		return func() {}, nil
+	}
+	absConfigPath, err := filepath.Abs(configPath)
+	if err != nil {
+		return nil, err
+	}
+	absConfigPath = normalizePath(absConfigPath)
+	subCtx, cancel := context.WithCancel(ctx)
+	messages, closeSub, err := coordinator.Subscribe(subCtx, clusterstate.TopicConfigInvalidation)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	selfNodeID := deploymentNodeID(cfg)
+	clusterID := strings.TrimSpace(cfg.Deployment.ClusterID)
+	go func() {
+		for {
+			select {
+			case <-subCtx.Done():
+				return
+			case msg, ok := <-messages:
+				if !ok {
+					return
+				}
+				if msg.Topic != clusterstate.TopicConfigInvalidation {
+					continue
+				}
+				if clusterID != "" && strings.TrimSpace(msg.ClusterID) != "" && strings.TrimSpace(msg.ClusterID) != clusterID {
+					continue
+				}
+				if strings.TrimSpace(msg.NodeID) == selfNodeID {
+					continue
+				}
+				outcome, reloadErr := reloadRuntimeConfigFromPath("cluster_invalidation", absConfigPath, runtimeStore, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
+				if reloadErr != nil {
+					if onReload != nil {
+						onReload("cluster_invalidation", nil, reloadErr)
+					}
+					ulog.Warn("cluster_config_invalidation_reload_failed", "from_node", strings.TrimSpace(msg.NodeID), "error", reloadErr.Error())
+					continue
+				}
+				if onReload != nil {
+					onReload("cluster_invalidation", &outcome, nil)
+				}
+				for _, item := range outcome.Ignored {
+					ulog.Info("hot_reload_ignored", "field", item)
+				}
+				if outcome.Generated {
+					tokenPath, writeErr := writeGeneratedTokenFile(absConfigPath, outcome.Effective.Console.AccessToken)
+					if writeErr != nil {
+						ulog.Warn("dashboard_token_write_failed", "error", writeErr.Error())
+					}
+					ulog.Info("hot_reload_dashboard_token_generated",
+						"access_token_fingerprint", tokenFingerprint(outcome.Effective.Console.AccessToken),
+						"token_file", tokenPath,
+					)
+				}
+				ulog.Info("cluster_config_invalidation_applied", "from_node", strings.TrimSpace(msg.NodeID), "version", strings.TrimSpace(msg.Key), "config_path", absConfigPath)
+			}
+		}
+	}()
+	cleanup := func() {
+		cancel()
+		_ = closeSub()
+	}
+	return cleanup, nil
+}
+
 func normalizePath(path string) string {
 	if path == "" {
 		return ""
@@ -1866,18 +2099,18 @@ type dashboardConfigWriteResult struct {
 }
 
 type runtimeReloadOutcome struct {
-	Old       config.Config
-	New       config.Config
-	Effective config.Config
-	Ignored   []string
-	Generated bool
+	Old               config.Config
+	New               config.Config
+	Effective         config.Config
+	PolicyVersionPath string
+	Ignored           []string
+	Generated         bool
 }
 
 var (
 	runtimeMutableSettings = []string{
 		"mode",
 		"fail_strategy",
-		"policy_file",
 		"approval.timeout_seconds",
 		"approval.webhook_url",
 		"approval.webhook_timeout_seconds",
@@ -1911,6 +2144,7 @@ var (
 		"storage.coordination.prefix",
 		"storage.coordination.lock_ttl_seconds",
 		"protocol",
+		"policy_file",
 		"channels.l_http.listen",
 		"channels.l_http.max_body_bytes",
 		"channels.c_https.listen",
@@ -1941,7 +2175,7 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "approval.timeout_seconds", Group: "Runtime Guard", Label: "Approval Timeout (s)", Type: "int", Help: "How long HITL requests can wait before timeout.", Reload: "hot"},
 		{Key: "approval.webhook_url", Group: "Runtime Guard", Label: "Approval Feishu Webhook URL", Type: "string", Help: "When set, pending HITL approvals trigger Feishu webhook notifications.", Reload: "hot", Placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/..."},
 		{Key: "approval.webhook_timeout_seconds", Group: "Runtime Guard", Label: "Webhook Timeout (s)", Type: "int", Help: "Timeout for approval webhook delivery requests.", Reload: "hot"},
-		{Key: "policy_file", Group: "Runtime Guard", Label: "Policy File", Type: "string", Help: "Policy YAML path loaded by the policy engine.", Reload: "hot", Placeholder: "./policy.default.yaml"},
+		{Key: "policy_file", Group: "Runtime Guard", Label: "Policy File", Type: "string", Help: "Bootstrap fallback/import source used when no runtime policy document exists.", Reload: "restart", Placeholder: "./policy.default.yaml"},
 		{Key: "cost.enabled", Group: "Cost Guard", Label: "Enable Cost Breaker", Type: "bool", Help: "Enable per-task cost breaker.", Reload: "hot"},
 		{Key: "cost.task_budget_usd", Group: "Cost Guard", Label: "Task Budget (USD)", Type: "float", Help: "Budget limit per task/session chain.", Reload: "hot"},
 		{Key: "cost.terminate_on_exceed", Group: "Cost Guard", Label: "Terminate Child On Exceed", Type: "bool", Help: "Terminate downstream process when over budget.", Reload: "hot"},
@@ -3210,11 +3444,20 @@ func reloadRuntimeConfigFromPath(
 	}
 	effectiveCfg, ignored := applyHotReloadWhitelist(oldCfg, newCfg)
 
-	newPolicy, err := newPolicyEngine(effectiveCfg)
+	newPolicy, policySource, err := newPolicyEngineWithStore(effectiveCfg, runtimeStore)
 	if err != nil {
 		return runtimeReloadOutcome{}, err
 	}
+	transparentSnapshot := defaultTransparentInterceptionSnapshot()
+	if runtimeStore != nil {
+		if snapshot, ok, loadErr := loadTransparentInterceptionSnapshot(runtimeStore); loadErr != nil {
+			return runtimeReloadOutcome{}, loadErr
+		} else if ok {
+			transparentSnapshot = snapshot
+		}
+	}
 	state.Update(effectiveCfg, newPolicy)
+	state.SetTransparentInterceptionSnapshot(transparentSnapshot)
 	if costEngine != nil {
 		costEngine.UpdateConfig(toCostConfig(effectiveCfg.Cost))
 		rates, _, rateErr := pricing.LoadRates(effectiveCfg.Pricing.File, effectiveCfg.PricingMaxStale(), pricing.ModelRate{
@@ -3246,21 +3489,22 @@ func reloadRuntimeConfigFromPath(
 	ulog.Info("config_reloaded_runtime",
 		"source", source,
 		"policy_file", effectiveCfg.PolicyFile,
+		"policy_source", policySource,
 		"ignored_count", len(ignored),
 	)
 	return runtimeReloadOutcome{
-		Old:       oldCfg,
-		New:       newCfg,
-		Effective: effectiveCfg,
-		Ignored:   ignored,
-		Generated: generated,
+		Old:               oldCfg,
+		New:               newCfg,
+		Effective:         effectiveCfg,
+		PolicyVersionPath: policySource,
+		Ignored:           ignored,
+		Generated:         generated,
 	}, nil
 }
 
 // applyHotReloadWhitelist restricts runtime changes to a known-safe subset.
 // Dynamic fields:
 // - mode / fail_strategy
-// - policy_file and its content
 // - approval.timeout_seconds
 // - console.access_token / console.auto_generate_token
 // - cost.enabled / task_budget_usd / terminate_on_exceed / default rates
@@ -3268,14 +3512,13 @@ func reloadRuntimeConfigFromPath(
 // - sse.* analyzer config
 // - channel runtime toggles (enabled/fail_strategy, c_https.mitm_enabled)
 // - host_guard runtime toggles (enabled/mode/tier/fail_strategy)
-// Static-only (restart required): protocol, pricing remote sync parameters, listen/body/cert paths.
+// Static-only (restart required): policy_file, protocol, pricing remote sync parameters, listen/body/cert paths.
 func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []string) {
 	merged := oldCfg
 	ignored := make([]string, 0, 8)
 
 	merged.Mode = newCfg.Mode
 	merged.FailStrategy = newCfg.FailStrategy
-	merged.PolicyFile = newCfg.PolicyFile
 	merged.Approval = newCfg.Approval
 	merged.Console.AccessToken = newCfg.Console.AccessToken
 	merged.Console.AutoGenerateToken = newCfg.Console.AutoGenerateToken
@@ -3366,6 +3609,9 @@ func applyHotReloadWhitelist(oldCfg, newCfg config.Config) (config.Config, []str
 	}
 	if oldCfg.Protocol != newCfg.Protocol {
 		ignored = append(ignored, "protocol")
+	}
+	if oldCfg.PolicyFile != newCfg.PolicyFile {
+		ignored = append(ignored, "policy_file")
 	}
 	if oldCfg.Channels.LHTTP.Listen != newCfg.Channels.LHTTP.Listen {
 		ignored = append(ignored, "channels.l_http.listen")

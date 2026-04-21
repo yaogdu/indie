@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
 
@@ -25,7 +26,8 @@ const (
 )
 
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	postgres bool
 }
 
 type Document struct {
@@ -95,22 +97,46 @@ type SuggestionFilter struct {
 }
 
 func NewStore(sqlitePath string) (*Store, error) {
-	if strings.TrimSpace(sqlitePath) == "" {
-		return nil, errors.New("sqlite path is required")
+	return OpenStore("sqlite", sqlitePath, "")
+}
+
+func OpenStore(driver, sqlitePath, postgresDSN string) (*Store, error) {
+	driver = strings.ToLower(strings.TrimSpace(driver))
+	switch driver {
+	case "", "sqlite":
+		if strings.TrimSpace(sqlitePath) == "" {
+			return nil, errors.New("sqlite path is required")
+		}
+		if err := os.MkdirAll(filepath.Dir(sqlitePath), 0o755); err != nil {
+			return nil, fmt.Errorf("create sqlite directory: %w", err)
+		}
+		db, err := sql.Open("sqlite", sqlitePath)
+		if err != nil {
+			return nil, fmt.Errorf("open sqlite: %w", err)
+		}
+		db.SetMaxOpenConns(1)
+		if err := initSchema(db, false); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		return &Store{db: db}, nil
+	case "postgres":
+		dsn := strings.TrimSpace(postgresDSN)
+		if dsn == "" {
+			return nil, errors.New("postgres dsn is required")
+		}
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			return nil, fmt.Errorf("open postgres: %w", err)
+		}
+		if err := initSchema(db, true); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		return &Store{db: db, postgres: true}, nil
+	default:
+		return nil, fmt.Errorf("unsupported runtime config store driver %q", driver)
 	}
-	if err := os.MkdirAll(filepath.Dir(sqlitePath), 0o755); err != nil {
-		return nil, fmt.Errorf("create sqlite directory: %w", err)
-	}
-	db, err := sql.Open("sqlite", sqlitePath)
-	if err != nil {
-		return nil, fmt.Errorf("open sqlite: %w", err)
-	}
-	db.SetMaxOpenConns(1)
-	if err := initSchema(db); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	return &Store{db: db}, nil
 }
 
 func (s *Store) Close() error {
@@ -118,6 +144,28 @@ func (s *Store) Close() error {
 		return nil
 	}
 	return s.db.Close()
+}
+
+func (s *Store) bind(query string) string {
+	return rebindSQL(query, s != nil && s.postgres)
+}
+
+func (s *Store) exec(query string, args ...any) (sql.Result, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("store is not initialized")
+	}
+	return s.db.Exec(s.bind(query), args...)
+}
+
+func (s *Store) query(query string, args ...any) (*sql.Rows, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("store is not initialized")
+	}
+	return s.db.Query(s.bind(query), args...)
+}
+
+func (s *Store) queryRow(query string, args ...any) *sql.Row {
+	return s.db.QueryRow(s.bind(query), args...)
 }
 
 func (s *Store) GetDocument(key string) (Document, bool, error) {
@@ -128,7 +176,7 @@ func (s *Store) GetDocument(key string) (Document, bool, error) {
 	if key == "" {
 		return Document{}, false, errors.New("document key is required")
 	}
-	row := s.db.QueryRow(`SELECT key_name, updated_unix, payload_json FROM runtime_documents WHERE key_name = ?`, key)
+	row := s.queryRow(`SELECT key_name, updated_unix, payload_json FROM runtime_documents WHERE key_name = ?`, key)
 	var item Document
 	var updatedUnix int64
 	if err := row.Scan(&item.Key, &updatedUnix, &item.Payload); err != nil {
@@ -154,7 +202,7 @@ func (s *Store) PutDocument(key, payload string) (Document, error) {
 	if payload == "" {
 		payload = "{}"
 	}
-	if _, err := s.db.Exec(`INSERT INTO runtime_documents (key_name, updated_unix, payload_json) VALUES (?, ?, ?) ON CONFLICT(key_name) DO UPDATE SET updated_unix = excluded.updated_unix, payload_json = excluded.payload_json`, key, now, payload); err != nil {
+	if _, err := s.exec(`INSERT INTO runtime_documents (key_name, updated_unix, payload_json) VALUES (?, ?, ?) ON CONFLICT(key_name) DO UPDATE SET updated_unix = excluded.updated_unix, payload_json = excluded.payload_json`, key, now, payload); err != nil {
 		return Document{}, err
 	}
 	return Document{
@@ -186,7 +234,29 @@ func (s *Store) RecordVersion(v Version) (Version, error) {
 	changed := encodeStringSlice(v.ChangedFields)
 	applied := encodeStringSlice(v.AppliedFields)
 	restart := encodeStringSlice(v.RestartFields)
-	res, err := s.db.Exec(`
+	if s.postgres {
+		if err := s.queryRow(`
+INSERT INTO config_versions (
+	created_unix, scope, path, source, summary, changed_fields_json, applied_fields_json, restart_fields_json, snapshot_text, parent_version_id, rollback_of_version_id
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id`,
+			v.CreatedAt.Unix(),
+			v.Scope,
+			v.Path,
+			v.Source,
+			strings.TrimSpace(v.Summary),
+			changed,
+			applied,
+			restart,
+			v.Snapshot,
+			v.ParentVersionID,
+			v.RollbackOfVersionID,
+		).Scan(&v.ID); err != nil {
+			return Version{}, err
+		}
+		return v, nil
+	}
+	res, err := s.exec(`
 INSERT INTO config_versions (
 	created_unix, scope, path, source, summary, changed_fields_json, applied_fields_json, restart_fields_json, snapshot_text, parent_version_id, rollback_of_version_id
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -235,7 +305,7 @@ func (s *Store) ListVersions(filter VersionFilter) ([]Version, error) {
 	}
 	query += " ORDER BY id DESC LIMIT ?"
 	args = append(args, limit)
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +325,7 @@ func (s *Store) GetVersion(id int64) (Version, error) {
 	if s == nil || s.db == nil {
 		return Version{}, errors.New("store is not initialized")
 	}
-	row := s.db.QueryRow(`SELECT id, created_unix, scope, path, source, summary, changed_fields_json, applied_fields_json, restart_fields_json, snapshot_text, parent_version_id, rollback_of_version_id FROM config_versions WHERE id = ?`, id)
+	row := s.queryRow(`SELECT id, created_unix, scope, path, source, summary, changed_fields_json, applied_fields_json, restart_fields_json, snapshot_text, parent_version_id, rollback_of_version_id FROM config_versions WHERE id = ?`, id)
 	return scanVersion(row)
 }
 
@@ -266,7 +336,7 @@ func (s *Store) UpdateVersionMetadata(id int64, applied, restart []string) (Vers
 	if id <= 0 {
 		return Version{}, errors.New("version id is required")
 	}
-	_, err := s.db.Exec(`
+	_, err := s.exec(`
 UPDATE config_versions
 SET applied_fields_json = ?, restart_fields_json = ?
 WHERE id = ?`, encodeStringSlice(applied), encodeStringSlice(restart), id)
@@ -295,10 +365,7 @@ func (s *Store) CreateSuggestion(item Suggestion) (Suggestion, error) {
 	if strings.TrimSpace(item.Title) == "" {
 		item.Title = "Untitled policy suggestion"
 	}
-	res, err := s.db.Exec(`
-INSERT INTO policy_suggestions (
-	created_unix, updated_unix, status, kind, title, summary, evidence_type, evidence_ref, request_id, record_id, session_id, repo, protocol, provider, api_key, channel, action, tool_name, decision, reason, insert_before_rule_id, base_policy_path, draft_rule_yaml, validation_ok, validation_report, test_ok, test_report, applied_version_id, dismissed_reason, review_note
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	args := []any{
 		item.CreatedAt.Unix(),
 		item.UpdatedAt.Unix(),
 		strings.TrimSpace(item.Status),
@@ -329,7 +396,21 @@ INSERT INTO policy_suggestions (
 		item.AppliedVersionID,
 		strings.TrimSpace(item.DismissedReason),
 		strings.TrimSpace(item.ReviewNote),
-	)
+	}
+	if s.postgres {
+		if err := s.queryRow(`
+INSERT INTO policy_suggestions (
+	created_unix, updated_unix, status, kind, title, summary, evidence_type, evidence_ref, request_id, record_id, session_id, repo, protocol, provider, api_key, channel, action, tool_name, decision, reason, insert_before_rule_id, base_policy_path, draft_rule_yaml, validation_ok, validation_report, test_ok, test_report, applied_version_id, dismissed_reason, review_note
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id`, args...).Scan(&item.ID); err != nil {
+			return Suggestion{}, err
+		}
+		return item, nil
+	}
+	res, err := s.exec(`
+INSERT INTO policy_suggestions (
+	created_unix, updated_unix, status, kind, title, summary, evidence_type, evidence_ref, request_id, record_id, session_id, repo, protocol, provider, api_key, channel, action, tool_name, decision, reason, insert_before_rule_id, base_policy_path, draft_rule_yaml, validation_ok, validation_report, test_ok, test_report, applied_version_id, dismissed_reason, review_note
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, args...)
 	if err != nil {
 		return Suggestion{}, err
 	}
@@ -355,7 +436,7 @@ func (s *Store) ListSuggestions(filter SuggestionFilter) ([]Suggestion, error) {
 	}
 	query += ` ORDER BY updated_unix DESC, id DESC LIMIT ?`
 	args = append(args, limit)
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +456,7 @@ func (s *Store) GetSuggestion(id int64) (Suggestion, error) {
 	if s == nil || s.db == nil {
 		return Suggestion{}, errors.New("store is not initialized")
 	}
-	row := s.db.QueryRow(`SELECT id, created_unix, updated_unix, status, kind, title, summary, evidence_type, evidence_ref, request_id, record_id, session_id, repo, protocol, provider, api_key, channel, action, tool_name, decision, reason, insert_before_rule_id, base_policy_path, draft_rule_yaml, validation_ok, validation_report, test_ok, test_report, applied_version_id, dismissed_reason, review_note FROM policy_suggestions WHERE id = ?`, id)
+	row := s.queryRow(`SELECT id, created_unix, updated_unix, status, kind, title, summary, evidence_type, evidence_ref, request_id, record_id, session_id, repo, protocol, provider, api_key, channel, action, tool_name, decision, reason, insert_before_rule_id, base_policy_path, draft_rule_yaml, validation_ok, validation_report, test_ok, test_report, applied_version_id, dismissed_reason, review_note FROM policy_suggestions WHERE id = ?`, id)
 	return scanSuggestion(row)
 }
 
@@ -387,7 +468,7 @@ func (s *Store) UpdateSuggestion(item Suggestion) (Suggestion, error) {
 		return Suggestion{}, errors.New("suggestion id is required")
 	}
 	item.UpdatedAt = time.Now().UTC()
-	_, err := s.db.Exec(`
+	_, err := s.exec(`
 UPDATE policy_suggestions
 SET updated_unix = ?, status = ?, kind = ?, title = ?, summary = ?, evidence_type = ?, evidence_ref = ?, request_id = ?, record_id = ?, session_id = ?, repo = ?, protocol = ?, provider = ?, api_key = ?, channel = ?, action = ?, tool_name = ?, decision = ?, reason = ?, insert_before_rule_id = ?, base_policy_path = ?, draft_rule_yaml = ?, validation_ok = ?, validation_report = ?, test_ok = ?, test_report = ?, applied_version_id = ?, dismissed_reason = ?, review_note = ?
 WHERE id = ?`,
@@ -429,7 +510,7 @@ WHERE id = ?`,
 }
 
 func (s *Store) latestVersion(scope, path string) (Version, error) {
-	row := s.db.QueryRow(`SELECT id, created_unix, scope, path, source, summary, changed_fields_json, applied_fields_json, restart_fields_json, snapshot_text, parent_version_id, rollback_of_version_id FROM config_versions WHERE scope = ? AND path = ? ORDER BY id DESC LIMIT 1`, scope, path)
+	row := s.queryRow(`SELECT id, created_unix, scope, path, source, summary, changed_fields_json, applied_fields_json, restart_fields_json, snapshot_text, parent_version_id, rollback_of_version_id FROM config_versions WHERE scope = ? AND path = ? ORDER BY id DESC LIMIT 1`, scope, path)
 	item, err := scanVersion(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -440,71 +521,38 @@ func (s *Store) latestVersion(scope, path string) (Version, error) {
 	return item, nil
 }
 
-func initSchema(db *sql.DB) error {
-	stmts := []string{
-		`PRAGMA journal_mode=WAL;`,
-		`PRAGMA synchronous=NORMAL;`,
-		`CREATE TABLE IF NOT EXISTS config_versions (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			created_unix INTEGER NOT NULL,
-			scope TEXT NOT NULL,
-			path TEXT NOT NULL,
-			source TEXT NOT NULL,
-			summary TEXT NOT NULL DEFAULT '',
-			changed_fields_json TEXT NOT NULL DEFAULT '[]',
-			applied_fields_json TEXT NOT NULL DEFAULT '[]',
-			restart_fields_json TEXT NOT NULL DEFAULT '[]',
-			snapshot_text TEXT NOT NULL,
-			parent_version_id INTEGER NOT NULL DEFAULT 0,
-			rollback_of_version_id INTEGER NOT NULL DEFAULT 0
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_config_versions_scope_path_created ON config_versions(scope, path, created_unix DESC);`,
-		`CREATE TABLE IF NOT EXISTS runtime_documents (
-			key_name TEXT PRIMARY KEY,
-			updated_unix INTEGER NOT NULL,
-			payload_json TEXT NOT NULL DEFAULT '{}'
-		);`,
-		`CREATE TABLE IF NOT EXISTS policy_suggestions (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			created_unix INTEGER NOT NULL,
-			updated_unix INTEGER NOT NULL,
-			status TEXT NOT NULL,
-			kind TEXT NOT NULL,
-			title TEXT NOT NULL,
-			summary TEXT NOT NULL DEFAULT '',
-			evidence_type TEXT NOT NULL DEFAULT '',
-			evidence_ref TEXT NOT NULL DEFAULT '',
-			request_id TEXT NOT NULL DEFAULT '',
-			record_id INTEGER NOT NULL DEFAULT 0,
-			session_id TEXT NOT NULL DEFAULT '',
-			repo TEXT NOT NULL DEFAULT '',
-			protocol TEXT NOT NULL DEFAULT '',
-			provider TEXT NOT NULL DEFAULT '',
-			api_key TEXT NOT NULL DEFAULT '',
-			channel TEXT NOT NULL DEFAULT '',
-			action TEXT NOT NULL DEFAULT '',
-			tool_name TEXT NOT NULL DEFAULT '',
-			decision TEXT NOT NULL DEFAULT '',
-			reason TEXT NOT NULL DEFAULT '',
-			insert_before_rule_id TEXT NOT NULL DEFAULT '',
-			base_policy_path TEXT NOT NULL DEFAULT '',
-			draft_rule_yaml TEXT NOT NULL DEFAULT '',
-			validation_ok INTEGER NOT NULL DEFAULT 0,
-			validation_report TEXT NOT NULL DEFAULT '',
-			test_ok INTEGER NOT NULL DEFAULT 0,
-			test_report TEXT NOT NULL DEFAULT '',
-			applied_version_id INTEGER NOT NULL DEFAULT 0,
-			dismissed_reason TEXT NOT NULL DEFAULT '',
-			review_note TEXT NOT NULL DEFAULT ''
-		);`,
-		`CREATE INDEX IF NOT EXISTS idx_policy_suggestions_status_updated ON policy_suggestions(status, updated_unix DESC, id DESC);`,
-	}
-	for _, stmt := range stmts {
-		if _, err := db.Exec(stmt); err != nil {
+func initSchema(db *sql.DB, postgres bool) error {
+	for _, stmt := range schemaStatements(postgres) {
+		if _, err := db.Exec(rebindSQL(stmt, postgres)); err != nil {
 			return fmt.Errorf("init runtime config schema: %w", err)
 		}
 	}
 	return nil
+}
+
+func serialPrimaryKey(postgres bool) string {
+	if postgres {
+		return "BIGSERIAL PRIMARY KEY"
+	}
+	return "INTEGER PRIMARY KEY AUTOINCREMENT"
+}
+
+func rebindSQL(query string, postgres bool) string {
+	if !postgres {
+		return query
+	}
+	var b strings.Builder
+	b.Grow(len(query) + 16)
+	index := 1
+	for i := 0; i < len(query); i++ {
+		if query[i] != '?' {
+			b.WriteByte(query[i])
+			continue
+		}
+		b.WriteString(fmt.Sprintf("$%d", index))
+		index++
+	}
+	return b.String()
 }
 
 type versionScanner interface {
