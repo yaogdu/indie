@@ -128,6 +128,14 @@ Verified in this release snapshot:
 - README and architecture-document relative links resolve correctly
 - OpenSpec active changes were archived after implementation completion
 
+## Completion Status
+
+The planned scope for this public release snapshot is complete, including:
+
+- feature development
+- documentation and release packaging
+- automated regression coverage and final release-gate verification
+
 ## Recommended first commands
 
 For local evaluation:
