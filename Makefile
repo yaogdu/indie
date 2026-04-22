@@ -1,4 +1,4 @@
-.PHONY: build test integration-test smoke-m2 smoke-m3 smoke-claude smoke-slm smoke-all fault-inject load-baseline perf-baseline perf-baseline-test transparent-helper-test check check-full check-scenarios check-scenarios-quick check-release docker-build docker-up docker-down walkthrough-p0 walkthrough-host-guard walkthrough-dashboard-full walkthrough-access-control walkthrough-control-plane-ha walkthrough-cluster-compose walkthrough-cluster-local cluster-docker-up cluster-docker-deps-up cluster-docker-stop cluster-docker-deps-stop cluster-docker-down cluster-docker-status cluster-docker-logs cluster-local-up cluster-local-ready cluster-local-stop cluster-local-ready-stop cluster-local-status cluster-local-logs seed-dashboard-data seed-dashboard-demo start stop restart status logs codex-via-indie macos-proxy-on macos-proxy-off postgres-bootstrap-runtime
+.PHONY: build test integration-test smoke-m2 smoke-m3 smoke-claude smoke-slm smoke-all fault-inject load-baseline perf-baseline perf-baseline-test transparent-helper-test check-docs check check-full check-scenarios check-scenarios-quick check-release docker-build docker-up docker-down walkthrough-p0 walkthrough-host-guard walkthrough-dashboard-full walkthrough-access-control walkthrough-control-plane-ha walkthrough-cluster-compose walkthrough-cluster-local cluster-docker-up cluster-docker-deps-up cluster-docker-stop cluster-docker-deps-stop cluster-docker-down cluster-docker-status cluster-docker-logs cluster-local-up cluster-local-ready cluster-local-stop cluster-local-ready-stop cluster-local-status cluster-local-logs seed-dashboard-data seed-dashboard-demo start stop restart status logs codex-via-indie macos-proxy-on macos-proxy-off postgres-bootstrap-runtime
 
 build:
 	go build ./...
@@ -35,6 +35,9 @@ perf-baseline-test:
 
 transparent-helper-test:
 	bash ./scripts/test_transparent_interception_helper.sh
+
+check-docs:
+	bash ./scripts/check_markdown_links.sh
 
 load-baseline:
 	bash ./scripts/load_baseline.sh

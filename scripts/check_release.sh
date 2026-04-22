@@ -166,13 +166,15 @@ if [[ "${SKIP_CLUSTER}" != "1" ]]; then
   echo "selected cluster mode: ${SELECTED_CLUSTER_MODE}"
 fi
 
-TOTAL=3
+TOTAL=4
 i=1
 scenario_cmd=(bash "${ROOT_DIR}/scripts/check_all_scenarios.sh")
 if ((${#SCENARIO_ARGS[@]} > 0)); then
   scenario_cmd+=("${SCENARIO_ARGS[@]}")
 fi
 run_step "$i" "$TOTAL" "scenario_matrix" "${scenario_cmd[@]}"
+i=$((i + 1))
+run_step "$i" "$TOTAL" "docs_markdown_links" bash "${ROOT_DIR}/scripts/check_markdown_links.sh"
 i=$((i + 1))
 if [[ "${SKIP_PERF}" == "1" ]]; then
   echo "[$(printf '%02d' "$i")/${TOTAL}] perf_baseline_test"
