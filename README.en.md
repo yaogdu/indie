@@ -243,6 +243,7 @@ make walkthrough-cluster-local
 The README covers the main product path. Use the documents below for deeper reference.
 
 - day-to-day usage and validation: [USAGE.md](USAGE.md)
+- release notes: [CHANGELOG.md](CHANGELOG.md)
 - architecture guide: [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
 - cluster deployment: [docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md](docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md)
 - operations manual: [docs/OPERATIONS.md](docs/OPERATIONS.md)

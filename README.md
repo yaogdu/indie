@@ -242,6 +242,7 @@ make walkthrough-cluster-local
 README 已覆盖主功能和主使用路径，以下文档提供更深入的参考：
 
 - 日常使用与验证：[USAGE.md](USAGE.md)
+- 发布说明：[CHANGELOG.md](CHANGELOG.md)
 - 架构图与结构说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 集群部署：[docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md](docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md)
 - 运维手册：[docs/OPERATIONS.md](docs/OPERATIONS.md)
