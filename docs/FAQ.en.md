@@ -127,4 +127,4 @@ The code does not need to hard-fail every non-Redis case, but public deployment 
 - everyday usage: `USAGE.md`
 - clustered deployment: `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`
 - observability matrix: `docs/INTERCEPTION_OBSERVABILITY_MATRIX.md`
-- control plane details: `docs/CONTROL_PLANE_MVP.md`
+- control plane details: `docs/CONTROL_PLANE.md`

@@ -1,6 +1,6 @@
 # Control Plane Operations Runbook
 
-当前仓库的控制面阶段已进入 `v0.9.0` 运营面：
+本文档描述 indie control-plane 的公开部署与运维方式。当前能力包括：
 
 - Sidecar inventory / detail 过滤与 drill-down
 - Policy 模板 catalog + draft workbench + validate / test / publish
@@ -12,7 +12,7 @@
 
 - 当前同时支持单实例与多实例 control-plane 部署；多租户 / RBAC 仍不在范围内。
 - 继续使用 Go 服务端渲染 HTML + inline JS，不引入额外前端构建链路。
-- Sidecar 端 enterprise client、policy 签名、公用 shared-state、审计 ACK 语义继续沿用 `v0.6.0` 基线。
+- Sidecar 端 enterprise client、policy 签名、公用 shared-state 与审计 ACK 语义已经纳入当前实现。
 - 单机模式下 `Redis` 仍可选；cluster / control-plane HA 支持口径中应视为必备前提。
 
 ## 1. 启动控制面
@@ -35,7 +35,7 @@ make build
 ./bin/control-plane \
   --config ./indie.yaml \
   --listen 127.0.0.1:17820 \
-  --access-token cp-local-demo-token \
+  --access-token <CONTROL_PLANE_TOKEN> \
   --cluster-id local-dev
 ```
 
@@ -134,10 +134,10 @@ API 鉴权：
 快速检查：
 
 ```bash
-curl -s -H "Authorization: Bearer cp-local-demo-token" \
+curl -s -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   'http://127.0.0.1:17820/api/v1/sidecars?health=healthy&hours=24'
 
-curl -s -H "Authorization: Bearer cp-local-demo-token" \
+curl -s -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   'http://127.0.0.1:17820/api/v1/sidecars/worker-a?hours=24'
 ```
 
@@ -170,7 +170,7 @@ curl -s -H "Authorization: Bearer cp-local-demo-token" \
 
 ```bash
 curl -s \
-  -H "Authorization: Bearer cp-local-demo-token" \
+  -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   -H "Content-Type: application/json" \
   -d "$(jq -n --rawfile yaml ./policy.default.yaml '{yaml_content:$yaml,source:"manual"}')" \
   http://127.0.0.1:17820/api/v1/policies/publish
@@ -180,7 +180,7 @@ curl -s \
 
 ```bash
 curl -s \
-  -H "Authorization: Bearer cp-local-demo-token" \
+  -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"draft_id":"ops-template-draft"}' \
   http://127.0.0.1:17820/api/v1/policies/templates/internet-standard/drafts
@@ -220,10 +220,10 @@ curl -s \
 示例：
 
 ```bash
-curl -s -H "Authorization: Bearer cp-local-demo-token" \
+curl -s -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   'http://127.0.0.1:17820/api/v1/audits/query?decision=DENY&repo=/srv/app-a&hours=24'
 
-curl -s -H "Authorization: Bearer cp-local-demo-token" \
+curl -s -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   'http://127.0.0.1:17820/api/v1/audits/export?repo=/srv/app-a&format=csv&hours=24'
 ```
 
@@ -287,16 +287,16 @@ curl -s -H "Authorization: Bearer cp-local-demo-token" \
 示例：
 
 ```bash
-curl -s -H "Authorization: Bearer cp-local-demo-token" \
+curl -s -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   http://127.0.0.1:17820/api/v1/settings
 
 curl -s \
-  -H "Authorization: Bearer cp-local-demo-token" \
+  -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"deployment.cluster_id":"cluster-prod-a","control_plane.websocket_path":"/ws/control-next"}' \
   http://127.0.0.1:17820/api/v1/settings
 
-curl -s -H "Authorization: Bearer cp-local-demo-token" \
+curl -s -H "Authorization: Bearer <CONTROL_PLANE_TOKEN>" \
   http://127.0.0.1:17820/api/v1/config/versions
 ```
 

@@ -127,4 +127,4 @@ bash ./scripts/transparent_interception.sh render --mode auto --listener <c-http
 - 日常使用：`USAGE.md`
 - 集群部署：`docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`
 - 观测矩阵：`docs/INTERCEPTION_OBSERVABILITY_MATRIX.md`
-- control plane：`docs/CONTROL_PLANE_MVP.md`
+- control plane：`docs/CONTROL_PLANE.md`

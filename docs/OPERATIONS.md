@@ -303,9 +303,28 @@ make perf-baseline
 
 ## 8. 分阶段发布
 
-M1 -> M2 -> M3 的灰度与回滚开关清单见：
+推荐按以下顺序逐步启用，并保证每一阶段都能独立回滚：
 
-- `docs/ROLLOUT_M1_M2_M3.md`
+1. 基础网关阶段
+   - 启用：`channels.l_ipc.enabled=true`
+   - 保持关闭：`channels.l_http.enabled=false`、`channels.c_https.enabled=false`、`sse.enabled=false`、`semantic.enabled=false`
+2. C-HTTPS 阶段
+   - 在基础网关阶段上启用：`channels.c_https.enabled=true`
+   - 补齐 `ca_cert_path`、`ca_key_path`、`allowlist`、`max_body_bytes`
+3. SSE / semantic 阶段
+   - 在前一阶段上启用：`sse.enabled=true`、`semantic.enabled=true`
+
+回滚开关：
+
+- 从 SSE / semantic 回滚到 C-HTTPS：`sse.enabled=false`、`semantic.enabled=false`
+- 从 C-HTTPS 回滚到基础网关：`channels.c_https.enabled=false`
+- 全局紧急降级：`mode=observation`
+
+建议同时用以下自动化检查回归：
+
+```bash
+go test ./internal/runner ./internal/integration -count=1
+```
 
 ## 9. Enterprise Runbook（V4）
 
@@ -351,11 +370,11 @@ M1 -> M2 -> M3 的灰度与回滚开关清单见：
 - Outbox 溢出淘汰：`bash ./scripts/fault_outbox_overflow.sh`
 - 控制面断连：`bash ./scripts/fault_control_disconnect.sh`
 
-### 9.5 Control Plane MVP
+### 9.5 Control Plane Runbook
 
-控制面单机版 MVP 已可运行，运维说明见：
+控制面运行与运维说明见：
 
-- `docs/CONTROL_PLANE_MVP.md`
+- `docs/CONTROL_PLANE.md`
 
 最小操作顺序：
 
@@ -470,7 +489,7 @@ bash ./scripts/host_guard_exec.sh --session-id s-demo -- rm -rf ./tmp
 ```bash
 bash ./scripts/check_cluster_support.sh \
   --url http://127.0.0.1:27801 \
-  --token cluster-demo-token \
+  --token <COMPAT_ACCESS_TOKEN> \
   --expect-supported true \
   --require-node-count 2
 ```

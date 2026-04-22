@@ -1,6 +1,6 @@
 # Performance Baseline
 
-`make perf-baseline` is the canonical local baseline command for `indie` v0.5 sidecar hardening.
+`make perf-baseline` is the canonical local baseline command for `indie` performance validation.
 
 ## Targets
 
@@ -53,7 +53,7 @@ The script writes a timestamped directory, by default under `/tmp`:
 `report.md` contains:
 
 - environment inputs (`BENCH_TIME`, `GOCACHE`, output directory)
-- a summary table aligned to the PRDv6 targets
+- a summary table aligned to the target matrix above
 - the session benchmark line annotated with `working_set=256 sessions`
 - fenced raw outputs for policy, audit, session, sidecar, and memory samples
 
@@ -67,7 +67,7 @@ The script writes a timestamped directory, by default under `/tmp`:
 
 ## Acceptance Use
 
-Use the report for milestone validation as follows:
+Use the report for release validation as follows:
 
 1. Confirm every target row has a populated result.
 2. Compare the measured values against the target table above.
