@@ -4,6 +4,8 @@ This file tracks public-release level changes that are useful for GitHub release
 
 ## 2026-04-22 Public Release Snapshot
 
+GitHub Release draft: `docs/releases/2026-04-22-public-release.md`
+
 ### Highlights
 
 - Added three production-facing ingress modes in one product: `base_url`, `explicit_proxy`, and `transparent_interception`.
