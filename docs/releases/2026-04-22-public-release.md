@@ -1,5 +1,25 @@
 # indie Public Release Draft (2026-04-22)
 
+## Recommended Final Release Metadata
+
+Recommended tag:
+
+`v0.9.0`
+
+Recommended GitHub release title:
+
+`v0.9.0: Public Release of indie`
+
+Recommended short description:
+
+`Unified Agent and LLM traffic governance with base_url, explicit proxy, transparent interception, Dashboard-first runtime management, and active-active cluster support.`
+
+Recommended one-line summary for the GitHub release form:
+
+`indie public release with unified ingress governance, access control, DB-backed runtime management, and verified single-node plus clustered deployment paths.`
+
+---
+
 Suggested release title:
 
 `indie: public release snapshot (2026-04-22)`
