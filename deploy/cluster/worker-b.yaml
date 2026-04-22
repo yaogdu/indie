@@ -28,8 +28,8 @@ channels:
       - api.openai.com
       - auth.openai.com
       - api.anthropic.com
-    ca_cert_path: /etc/indie/certs/indie_ca.crt
-    ca_key_path: /etc/indie/certs/indie_ca.key
+    ca_cert_path: /var/lib/indie/certs/indie_ca.crt
+    ca_key_path: /var/lib/indie/certs/indie_ca.key
     leaf_ttl_seconds: 600
   single_entry:
     enabled: true
@@ -64,7 +64,7 @@ storage:
 
 console:
   listen: 0.0.0.0:17800
-  access_token: cluster-demo-token
+  access_token: ""
   auto_generate_token: false
 
 sessions:

@@ -98,6 +98,7 @@ if [[ "${QUICK}" != "1" ]]; then
   add_step "walkthrough_p0" "bash ./scripts/walkthrough_p0.sh"
   add_step "walkthrough_host_guard" "bash ./scripts/walkthrough_host_guard.sh"
   add_step "walkthrough_dashboard_full" "bash ./scripts/walkthrough_dashboard_full.sh"
+  add_step "walkthrough_access_control" "bash ./scripts/walkthrough_access_control.sh"
   add_step "walkthrough_control_plane_ha" "bash ./scripts/walkthrough_control_plane_ha.sh"
 fi
 

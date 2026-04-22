@@ -2,34 +2,37 @@
 
 [English](ARCHITECTURE.en.md) | [中文](ARCHITECTURE.md)
 
-Some documentation viewers scale the full diagram too aggressively or fail to display the entire image cleanly.
-This page provides three formats:
+This page provides three viewing modes that work well in repository viewers:
 
-- HD PNG: `docs/rendered/indie-architecture-overview.en.hd.png`
-- Editable SVG source: `docs/indie-architecture-overview.en.svg`
-- Sectioned reading view: see the three sections below
+- overview preview: [docs/rendered/indie-architecture-overview.en.preview.svg](rendered/indie-architecture-overview.en.preview.svg)
+- zoomable SVG source: [docs/indie-architecture-overview.en.svg](indie-architecture-overview.en.svg)
+- sectioned reading view: see the three sections below
 
-## Full Diagram
+## Overview Preview
 
-- [Open the English HD PNG](rendered/indie-architecture-overview.en.hd.png)
-- [Open the English SVG source](indie-architecture-overview.en.svg)
+![indie English architecture overview](rendered/indie-architecture-overview.en.preview.svg)
+
+Notes:
+- the content reflects the current implementation rather than copying sample business content
+- the diagram emphasizes the three ingress modes, unified governance, DB-backed runtime, active-active clustering, and the Dashboard-first operating model
+- if text appears small in the repository viewer, open the SVG source and zoom in directly
 
 ## Sectioned View
 
-### 1. Ingress And Governance Core
+### 1. Ingress and Governance Core
 
 ![indie architecture section 1](rendered/indie-architecture-overview.en.section-1.svg)
 
-### 2. Runtime, State, And Upstream Dispatch
+### 2. Runtime, State, and Routing
 
 ![indie architecture section 2](rendered/indie-architecture-overview.en.section-2.svg)
 
-### 3. Boundaries And Team Rollout
+### 3. Deployment Shapes and Boundaries
 
 ![indie architecture section 3](rendered/indie-architecture-overview.en.section-3.svg)
 
 ## Reading Tips
 
-- For a quick read: use the sectioned view
-- For zoomed inspection: open the HD PNG
-- For editing: modify the SVG source
+- for a quick read: start with the preview
+- for details: open the SVG source and zoom in
+- for the product path and usage model: see [README.en.md](../README.en.md)

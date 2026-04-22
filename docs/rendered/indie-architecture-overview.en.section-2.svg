@@ -1,226 +1,194 @@
-<svg width="1800" height="450" viewBox="0 650 1800 450" fill="none" xmlns="http://www.w3.org/2000/svg">
+<svg width="2400" height="620" viewBox="0 700 2000 360" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
     <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#8FA3BF" flood-opacity="0.18"/>
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#90A3BD" flood-opacity="0.16"/>
     </filter>
     <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
-      <path d="M0 0L12 6L0 12V0Z" fill="#74849C"/>
+      <path d="M0 0L12 6L0 12V0Z" fill="#76849B"/>
     </marker>
     <style>
-      .title { font: 700 56px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #263445; }
-      .subtitle { font: 500 22px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #66758B; }
-      .layer-cn { font: 700 28px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #253547; }
-      .layer-en { font: 500 18px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #6D7A8E; }
-      .band-title { font: 700 30px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #233044; }
-      .band-sub { font: 500 18px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #55657C; }
-      .card-title { font: 700 24px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #344054; }
-      .card-sub { font: 500 16px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #667085; }
-      .mini-title { font: 700 21px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #344054; }
-      .mini-sub { font: 500 15px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #667085; }
+      .title { font: 700 54px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #243246; }
+      .subtitle { font: 500 22px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #64748B; }
+      .lane { font: 700 28px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #203040; }
+      .band-title { font: 700 30px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #203040; }
+      .band-sub { font: 500 18px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #5D6B80; }
+      .card-title { font: 700 24px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #334155; }
+      .card-sub { font: 500 17px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #64748B; }
       .note-title { font: 700 22px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #8A4B13; }
-      .note-sub { font: 500 15px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #9A6A38; }
-      .line { stroke: #74849C; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow); }
-      .soft { stroke: #95A2B5; stroke-width: 3.5; stroke-linecap: round; stroke-dasharray: 10 8; }
+      .note-sub { font: 500 16px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; fill: #95663C; }
+      .line { stroke: #76849B; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; marker-end: url(#arrow); }
+      .soft { stroke: #93A1B3; stroke-width: 3.5; stroke-dasharray: 10 8; stroke-linecap: round; }
     </style>
   </defs>
 
-  <rect width="1800" height="1360" rx="30" fill="#F7F8FC"/>
-  <text x="900" y="72" text-anchor="middle" class="title">indie Agent Architecture</text>
-  <text x="900" y="108" text-anchor="middle" class="subtitle">Reality-aligned view: three ingress modes, DB-backed runtime, unified upstream governance, team baselines, and cluster shared state</text>
+  <rect width="2000" height="1400" rx="28" fill="#F6F8FC"/>
+  <text x="1000" y="72" text-anchor="middle" class="title">indie Architecture Overview</text>
+  <text x="1000" y="108" text-anchor="middle" class="subtitle">Current implementation: three ingress modes, unified governance, DB-backed runtime, Dashboard-first operations, single-node to active-active cluster</text>
 
   <g filter="url(#shadow)">
-    <rect x="26" y="150" width="138" height="120" rx="18" fill="#E8F0D8" stroke="#B7C89A"/>
-    <text x="95" y="214" text-anchor="middle" class="layer-en">Ingress</text>
+    <rect x="28" y="150" width="150" height="220" rx="18" fill="#E8F0D8" stroke="#BDD0A2"/>
+    <text x="103" y="266" text-anchor="middle" class="lane">Ingress</text>
 
-    <rect x="26" y="420" width="138" height="176" rx="18" fill="#D8E7FB" stroke="#9CBCE8"/>
-    <text x="95" y="496" text-anchor="middle" class="layer-en">Governance</text>
-    <text x="95" y="522" text-anchor="middle" class="layer-en">Core</text>
+    <rect x="28" y="400" width="150" height="280" rx="18" fill="#DDEBFB" stroke="#ACC7EF"/>
+    <text x="103" y="548" text-anchor="middle" class="lane">Control</text>
 
-    <rect x="26" y="700" width="138" height="156" rx="18" fill="#E4F3E1" stroke="#B2D3AF"/>
-    <text x="95" y="776" text-anchor="middle" class="layer-en">Runtime</text>
-    <text x="95" y="802" text-anchor="middle" class="layer-en">State</text>
+    <rect x="28" y="720" width="150" height="220" rx="18" fill="#E3F3E1" stroke="#B5D5B2"/>
+    <text x="103" y="836" text-anchor="middle" class="lane">Runtime</text>
 
-    <rect x="26" y="920" width="138" height="120" rx="18" fill="#ECE6FA" stroke="#C7B9E8"/>
-    <text x="95" y="1004" text-anchor="middle" class="layer-en">Upstream</text>
+    <rect x="28" y="970" width="150" height="200" rx="18" fill="#EEE8FB" stroke="#CDC0EB"/>
+    <text x="103" y="1074" text-anchor="middle" class="lane">Routing</text>
 
-    <rect x="26" y="1100" width="138" height="154" rx="18" fill="#F7E9D9" stroke="#E0BE97"/>
-    <text x="95" y="1174" text-anchor="middle" class="layer-en">Rollout</text>
-    <text x="95" y="1202" text-anchor="middle" class="layer-en">Boundaries</text>
+    <rect x="28" y="1200" width="150" height="150" rx="18" fill="#FAEDDE" stroke="#E6C59F"/>
+    <text x="103" y="1284" text-anchor="middle" class="lane">Deploy</text>
   </g>
 
-  <rect x="188" y="150" width="1388" height="190" rx="24" fill="#F0ECFA" stroke="#D4C9EF"/>
-  <text x="220" y="194" class="band-title">Ingress Modes And Entry Channels</text>
-  <text x="220" y="224" class="band-sub">`base_url`, `explicit_proxy`, `transparent_interception`, and node-local channels all enter indie</text>
+  <rect x="206" y="150" width="1766" height="220" rx="24" fill="#F2EDFC" stroke="#D7CCF0"/>
+  <text x="238" y="194" class="band-title">Ingress Channels and Connection Modes</text>
+  <text x="238" y="224" class="band-sub">All traffic eventually lands on indie through L-HTTP, C-HTTPS, L-IPC, or HOST-GUARD</text>
 
   <g filter="url(#shadow)">
-    <rect x="212" y="232" width="210" height="92" rx="18" fill="#FFFFFF" stroke="#D5CBF1"/>
-    <text x="317" y="266" text-anchor="middle" class="card-title">Agent Clients</text>
-    <text x="317" y="290" text-anchor="middle" class="card-sub">Codex / Claude Code</text>
-    <text x="317" y="308" text-anchor="middle" class="card-sub">MCP Host / Tools</text>
+    <rect x="232" y="242" width="250" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
+    <text x="357" y="278" text-anchor="middle" class="card-title">Agent Clients</text>
+    <text x="357" y="304" text-anchor="middle" class="card-sub">Codex, Claude Code, MCP hosts</text>
 
-    <rect x="444" y="232" width="206" height="92" rx="18" fill="#FFFFFF" stroke="#D5CBF1"/>
-    <text x="547" y="266" text-anchor="middle" class="card-title">L-HTTP</text>
-    <text x="547" y="290" text-anchor="middle" class="card-sub">single-entry</text>
-    <text x="547" y="308" text-anchor="middle" class="card-sub">base_url onboarding</text>
+    <rect x="512" y="242" width="250" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
+    <text x="637" y="278" text-anchor="middle" class="card-title">L-HTTP</text>
+    <text x="637" y="304" text-anchor="middle" class="card-sub">single-entry base_url mode</text>
 
-    <rect x="672" y="232" width="206" height="92" rx="18" fill="#FFFFFF" stroke="#D5CBF1"/>
-    <text x="775" y="266" text-anchor="middle" class="card-title">C-HTTPS</text>
-    <text x="775" y="290" text-anchor="middle" class="card-sub">CONNECT / MITM</text>
-    <text x="775" y="308" text-anchor="middle" class="card-sub">explicit_proxy</text>
+    <rect x="792" y="242" width="250" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
+    <text x="917" y="278" text-anchor="middle" class="card-title">C-HTTPS</text>
+    <text x="917" y="304" text-anchor="middle" class="card-sub">explicit proxy, CONNECT, MITM</text>
 
-    <rect x="900" y="232" width="246" height="92" rx="18" fill="#FFFFFF" stroke="#D5CBF1"/>
-    <text x="1023" y="266" text-anchor="middle" class="card-title">Transparent Interception</text>
-    <text x="1023" y="290" text-anchor="middle" class="card-sub">host redirect rules</text>
-    <text x="1023" y="308" text-anchor="middle" class="card-sub">to node-local C-HTTPS</text>
+    <rect x="1072" y="242" width="300" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
+    <text x="1222" y="278" text-anchor="middle" class="card-title">Transparent Interception</text>
+    <text x="1222" y="304" text-anchor="middle" class="card-sub">node-local redirect into C-HTTPS</text>
 
-    <rect x="1168" y="232" width="206" height="92" rx="18" fill="#FFFFFF" stroke="#D5CBF1"/>
-    <text x="1271" y="266" text-anchor="middle" class="card-title">L-IPC / HOST-GUARD</text>
-    <text x="1271" y="290" text-anchor="middle" class="card-sub">stdio subprocess</text>
-    <text x="1271" y="308" text-anchor="middle" class="card-sub">local host events</text>
+    <rect x="1402" y="242" width="250" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
+    <text x="1527" y="278" text-anchor="middle" class="card-title">L-IPC / HOST-GUARD</text>
+    <text x="1527" y="304" text-anchor="middle" class="card-sub">stdio subprocesses and host events</text>
 
-    <rect x="1396" y="232" width="156" height="92" rx="18" fill="#FFFFFF" stroke="#D5CBF1"/>
-    <text x="1474" y="266" text-anchor="middle" class="card-title">CLI / UI</text>
-    <text x="1474" y="290" text-anchor="middle" class="card-sub">indie exec</text>
-    <text x="1474" y="308" text-anchor="middle" class="card-sub">Dashboard</text>
+    <rect x="1682" y="242" width="262" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
+    <text x="1813" y="278" text-anchor="middle" class="card-title">CLI / Console</text>
+    <text x="1813" y="304" text-anchor="middle" class="card-sub">indie exec, dashboard, helper scripts</text>
   </g>
 
-  <rect x="188" y="390" width="1388" height="240" rx="26" fill="#EAF3FE" stroke="#B4CCF1"/>
-  <text x="220" y="434" class="band-title">Governance Core</text>
-  <text x="220" y="464" class="band-sub">Unified attribution, upstream governance, policy approval, audit, cost, and Dashboard settings</text>
+  <rect x="206" y="400" width="1766" height="280" rx="24" fill="#EAF3FE" stroke="#B8CEF2"/>
+  <text x="238" y="444" class="band-title">Governance Core and Management Plane</text>
+  <text x="238" y="474" class="band-sub">Policy, approvals, identity, audit, cost, and Dashboard views converge in one control surface</text>
 
   <g filter="url(#shadow)">
-    <rect x="212" y="476" width="240" height="126" rx="18" fill="#FFFFFF" stroke="#A9C6EA"/>
-    <text x="332" y="512" text-anchor="middle" class="card-title">Attribution</text>
-    <text x="332" y="536" text-anchor="middle" class="card-sub">repo / session / api_key</text>
-    <text x="332" y="556" text-anchor="middle" class="card-sub">model / ingress_mode</text>
-    <text x="332" y="576" text-anchor="middle" class="card-sub">request lineage</text>
+    <rect x="232" y="508" width="400" height="136" rx="18" fill="#FFFFFF" stroke="#B8CEF2"/>
+    <text x="432" y="546" text-anchor="middle" class="card-title">Policy and Approval</text>
+    <text x="432" y="572" text-anchor="middle" class="card-sub">Triad, P0 rules, fail strategies</text>
+    <text x="432" y="596" text-anchor="middle" class="card-sub">HITL approvals, timeout control, webhooks</text>
 
-    <rect x="472" y="476" width="262" height="126" rx="18" fill="#FFFFFF" stroke="#A9C6EA"/>
-    <text x="603" y="512" text-anchor="middle" class="card-title">Upstream Governance</text>
-    <text x="603" y="536" text-anchor="middle" class="card-sub">profiles / route rules</text>
-    <text x="603" y="556" text-anchor="middle" class="card-sub">default profile / bindings</text>
-    <text x="603" y="576" text-anchor="middle" class="card-sub">runtime doc in shared DB</text>
+    <rect x="654" y="508" width="400" height="136" rx="18" fill="#FFFFFF" stroke="#B8CEF2"/>
+    <text x="854" y="546" text-anchor="middle" class="card-title">Access Control and Admission</text>
+    <text x="854" y="572" text-anchor="middle" class="card-sub">local users, roles, credential assets</text>
+    <text x="854" y="596" text-anchor="middle" class="card-sub">ingress admission and ownership scope</text>
 
-    <rect x="754" y="476" width="246" height="126" rx="18" fill="#FFFFFF" stroke="#A9C6EA"/>
-    <text x="877" y="512" text-anchor="middle" class="card-title">Policy &amp; Approval</text>
-    <text x="877" y="536" text-anchor="middle" class="card-sub">triad / fail strategy</text>
-    <text x="877" y="556" text-anchor="middle" class="card-sub">HITL / timeout / webhook</text>
-    <text x="877" y="576" text-anchor="middle" class="card-sub">releaseable policy seed</text>
+    <rect x="1076" y="508" width="400" height="136" rx="18" fill="#FFFFFF" stroke="#B8CEF2"/>
+    <text x="1276" y="546" text-anchor="middle" class="card-title">Audit and Analysis</text>
+    <text x="1276" y="572" text-anchor="middle" class="card-sub">audit chain, cost attribution, semantic drift</text>
+    <text x="1276" y="596" text-anchor="middle" class="card-sub">SSE analyzer and request lineage</text>
 
-    <rect x="1020" y="476" width="246" height="126" rx="18" fill="#FFFFFF" stroke="#A9C6EA"/>
-    <text x="1143" y="512" text-anchor="middle" class="card-title">Audit / Cost / Semantic</text>
-    <text x="1143" y="536" text-anchor="middle" class="card-sub">audit chain / approvals</text>
-    <text x="1143" y="556" text-anchor="middle" class="card-sub">repo cost analytics</text>
-    <text x="1143" y="576" text-anchor="middle" class="card-sub">semantic drift / SSE</text>
-
-    <rect x="1286" y="476" width="266" height="126" rx="18" fill="#FFFFFF" stroke="#A9C6EA"/>
-    <text x="1419" y="512" text-anchor="middle" class="card-title">Dashboard &amp; Baseline</text>
-    <text x="1419" y="536" text-anchor="middle" class="card-sub">Traffic / Audit / Cost</text>
-    <text x="1419" y="556" text-anchor="middle" class="card-sub">Settings / bilingual UI</text>
-    <text x="1419" y="576" text-anchor="middle" class="card-sub">Runtime Baseline export</text>
+    <rect x="1498" y="508" width="446" height="136" rx="18" fill="#FFFFFF" stroke="#B8CEF2"/>
+    <text x="1721" y="546" text-anchor="middle" class="card-title">Dashboard and APIs</text>
+    <text x="1721" y="572" text-anchor="middle" class="card-sub">Traffic Logs, Audit Timeline, Cost Analytics</text>
+    <text x="1721" y="596" text-anchor="middle" class="card-sub">Approvals, Access Control, Settings, Operations</text>
   </g>
 
-  <rect x="188" y="670" width="1388" height="200" rx="26" fill="#EBF7E8" stroke="#BCDDBA"/>
-  <text x="220" y="714" class="band-title">Runtime And State Ownership</text>
-  <text x="220" y="744" class="band-sub">Bootstrap stays in YAML; live shared runtime documents belong in DB</text>
+  <rect x="206" y="720" width="1766" height="220" rx="24" fill="#ECF7EA" stroke="#BEDCB9"/>
+  <text x="238" y="764" class="band-title">Runtime Configuration, Shared State, and Local Node State</text>
+  <text x="238" y="794" class="band-sub">Bootstrap stays in YAML; shared runtime docs move into DB; clustered setups can add Redis coordination</text>
 
   <g filter="url(#shadow)">
-    <rect x="212" y="760" width="262" height="104" rx="18" fill="#FFFFFF" stroke="#B7D9BC"/>
-    <text x="343" y="796" text-anchor="middle" class="card-title">Bootstrap Inputs</text>
-    <text x="343" y="820" text-anchor="middle" class="card-sub">indie.yaml / certs</text>
-    <text x="343" y="840" text-anchor="middle" class="card-sub">policy file / pricing source</text>
+    <rect x="232" y="822" width="280" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
+    <text x="372" y="856" text-anchor="middle" class="card-title">Bootstrap Config</text>
+    <text x="372" y="880" text-anchor="middle" class="card-sub">indie.yaml, listeners, certificate paths</text>
 
-    <rect x="494" y="760" width="306" height="104" rx="18" fill="#FFFFFF" stroke="#B7D9BC"/>
-    <text x="647" y="796" text-anchor="middle" class="card-title">DB-backed Runtime Docs</text>
-    <text x="647" y="820" text-anchor="middle" class="card-sub">dashboard.runtime_settings</text>
-    <text x="647" y="840" text-anchor="middle" class="card-sub">routing / onboarding / policy.active</text>
+    <rect x="542" y="822" width="320" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
+    <text x="702" y="856" text-anchor="middle" class="card-title">DB-backed Runtime Docs</text>
+    <text x="702" y="880" text-anchor="middle" class="card-sub">runtime_settings, routing, transparent, policy.active</text>
 
-    <rect x="820" y="760" width="286" height="104" rx="18" fill="#FFFFFF" stroke="#B7D9BC"/>
-    <text x="963" y="796" text-anchor="middle" class="card-title">Local Node State</text>
-    <text x="963" y="820" text-anchor="middle" class="card-sub">sqlite fallback / audit</text>
-    <text x="963" y="840" text-anchor="middle" class="card-sub">jsonl export / local logs</text>
+    <rect x="892" y="822" width="290" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
+    <text x="1037" y="856" text-anchor="middle" class="card-title">Shared State</text>
+    <text x="1037" y="880" text-anchor="middle" class="card-sub">SQLite for single-node, Postgres for cluster</text>
 
-    <rect x="1126" y="760" width="426" height="104" rx="18" fill="#FFFFFF" stroke="#B7D9BC"/>
-    <text x="1339" y="796" text-anchor="middle" class="card-title">Cluster Shared State</text>
-    <text x="1339" y="820" text-anchor="middle" class="card-sub">Postgres: runtime docs / versions / baseline</text>
-    <text x="1339" y="840" text-anchor="middle" class="card-sub">Redis: coordination / visibility convergence</text>
+    <rect x="1212" y="822" width="290" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
+    <text x="1357" y="856" text-anchor="middle" class="card-title">Coordination</text>
+    <text x="1357" y="880" text-anchor="middle" class="card-sub">Redis lease, visibility convergence, HA state</text>
+
+    <rect x="1532" y="822" width="412" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
+    <text x="1738" y="856" text-anchor="middle" class="card-title">Local Node Outputs</text>
+    <text x="1738" y="880" text-anchor="middle" class="card-sub">audit sqlite, logs, token files, MITM CA, local exports</text>
   </g>
 
-  <rect x="188" y="900" width="1388" height="166" rx="26" fill="#F2EDFC" stroke="#D6CAEF"/>
-  <text x="220" y="944" class="band-title">Protocol Detection And Upstream Dispatch</text>
-  <text x="220" y="974" class="band-sub">Protocols are auto-detected; actual upstreams are chosen by profiles and route rules</text>
+  <rect x="206" y="970" width="1766" height="200" rx="24" fill="#F3EEFC" stroke="#D4C8EE"/>
+  <text x="238" y="1014" class="band-title">Protocol Detection, Route Matching, and Upstream Dispatch</text>
+  <text x="238" y="1044" class="band-sub">Protocol detection plus upstream profiles and route rules decide the real upstream target</text>
 
   <g filter="url(#shadow)">
-    <rect x="212" y="992" width="210" height="96" rx="18" fill="#FFFFFF" stroke="#D6CAEF"/>
-    <text x="317" y="1026" text-anchor="middle" class="mini-title">Protocol Detect</text>
-    <text x="317" y="1050" text-anchor="middle" class="mini-sub">auto / OpenAI-compatible</text>
-    <text x="317" y="1070" text-anchor="middle" class="mini-sub">Anthropic-compatible</text>
+    <rect x="232" y="1060" width="270" height="88" rx="18" fill="#FFFFFF" stroke="#D4C8EE"/>
+    <text x="367" y="1094" text-anchor="middle" class="card-title">Protocol Detection</text>
+    <text x="367" y="1118" text-anchor="middle" class="card-sub">auto, OpenAI-compatible, Claude-compatible</text>
 
-    <rect x="444" y="992" width="238" height="96" rx="18" fill="#FFFFFF" stroke="#D6CAEF"/>
-    <text x="563" y="1026" text-anchor="middle" class="mini-title">Upstream Profiles</text>
-    <text x="563" y="1050" text-anchor="middle" class="mini-sub">named routes / provider ids</text>
-    <text x="563" y="1070" text-anchor="middle" class="mini-sub">team-managed in Dashboard</text>
+    <rect x="532" y="1060" width="270" height="88" rx="18" fill="#FFFFFF" stroke="#D4C8EE"/>
+    <text x="667" y="1094" text-anchor="middle" class="card-title">Upstream Profiles</text>
+    <text x="667" y="1118" text-anchor="middle" class="card-sub">provider, base_url, enabled</text>
 
-    <rect x="704" y="992" width="238" height="96" rx="18" fill="#FFFFFF" stroke="#D6CAEF"/>
-    <text x="823" y="1026" text-anchor="middle" class="mini-title">OpenAI-compatible</text>
-    <text x="823" y="1050" text-anchor="middle" class="mini-sub">Responses / Chat / embeddings</text>
-    <text x="823" y="1070" text-anchor="middle" class="mini-sub">self-hosted or managed</text>
+    <rect x="832" y="1060" width="300" height="88" rx="18" fill="#FFFFFF" stroke="#D4C8EE"/>
+    <text x="982" y="1094" text-anchor="middle" class="card-title">Route Rules</text>
+    <text x="982" y="1118" text-anchor="middle" class="card-sub">map api_key, model, repo, session into profiles</text>
 
-    <rect x="964" y="992" width="238" height="96" rx="18" fill="#FFFFFF" stroke="#D6CAEF"/>
-    <text x="1083" y="1026" text-anchor="middle" class="mini-title">Anthropic / HTTPS</text>
-    <text x="1083" y="1050" text-anchor="middle" class="mini-sub">Claude-compatible</text>
-    <text x="1083" y="1070" text-anchor="middle" class="mini-sub">general HTTPS upstreams</text>
+    <rect x="1162" y="1060" width="300" height="88" rx="18" fill="#FFFFFF" stroke="#D4C8EE"/>
+    <text x="1312" y="1094" text-anchor="middle" class="card-title">Upstream Targets</text>
+    <text x="1312" y="1118" text-anchor="middle" class="card-sub">public APIs, self-hosted services, private gateways</text>
 
-    <rect x="1224" y="992" width="328" height="96" rx="18" fill="#FFFFFF" stroke="#D6CAEF"/>
-    <text x="1388" y="1026" text-anchor="middle" class="mini-title">Enterprise Or Internal Gateways</text>
-    <text x="1388" y="1050" text-anchor="middle" class="mini-sub">private network endpoints / team baselines</text>
-    <text x="1388" y="1070" text-anchor="middle" class="mini-sub">public docs use placeholders, not demo keys</text>
+    <rect x="1492" y="1060" width="452" height="88" rx="18" fill="#FFFFFF" stroke="#D4C8EE"/>
+    <text x="1718" y="1094" text-anchor="middle" class="card-title">Runtime Baseline</text>
+    <text x="1718" y="1118" text-anchor="middle" class="card-sub">export SQL bundles and promote them across teams and environments</text>
   </g>
 
-  <rect x="188" y="1100" width="1388" height="162" rx="26" fill="#FCF1E3" stroke="#E5C49D"/>
-  <text x="220" y="1144" class="band-title">Current Boundaries And Team Rollout</text>
-  <text x="220" y="1174" class="band-sub">Keep implemented capabilities, rollout boundaries, and team guidance aligned with reality</text>
+  <rect x="206" y="1200" width="1766" height="150" rx="24" fill="#FCF2E6" stroke="#E6C7A3"/>
+  <text x="238" y="1244" class="band-title">Deployment Shapes and Current Boundaries</text>
+  <text x="238" y="1274" class="band-sub">Single-node and clustered deployments share one governance model, but transparent interception stays node-local</text>
 
   <g filter="url(#shadow)">
-    <rect x="212" y="1180" width="320" height="92" rx="18" fill="#FFFFFF" stroke="#E5C49D"/>
-    <text x="372" y="1214" text-anchor="middle" class="note-title">Transparent Rollout</text>
-    <text x="372" y="1238" text-anchor="middle" class="note-sub">implemented, but operator-heavy</text>
-    <text x="372" y="1258" text-anchor="middle" class="note-sub">best enabled gradually</text>
+    <rect x="232" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
+    <text x="428" y="1312" text-anchor="middle" class="note-title">Single-node Workstation</text>
+    <text x="428" y="1338" text-anchor="middle" class="note-sub">best for base_url, explicit proxy, transparent mode, local audit</text>
 
-    <rect x="554" y="1180" width="320" height="92" rx="18" fill="#FFFFFF" stroke="#E5C49D"/>
-    <text x="714" y="1214" text-anchor="middle" class="note-title">Cluster Rule Placement</text>
-    <text x="714" y="1238" text-anchor="middle" class="note-sub">transparent rules target</text>
-    <text x="714" y="1258" text-anchor="middle" class="note-sub">each node local C-HTTPS</text>
+    <rect x="654" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
+    <text x="850" y="1312" text-anchor="middle" class="note-title">Active-active Cluster</text>
+    <text x="850" y="1338" text-anchor="middle" class="note-sub">LB plus Postgres plus Redis with shared governance views</text>
 
-    <rect x="896" y="1180" width="320" height="92" rx="18" fill="#FFFFFF" stroke="#E5C49D"/>
-    <text x="1056" y="1214" text-anchor="middle" class="note-title">Config Ownership</text>
-    <text x="1056" y="1238" text-anchor="middle" class="note-sub">bootstrap in YAML</text>
-    <text x="1056" y="1258" text-anchor="middle" class="note-sub">live governance in DB</text>
+    <rect x="1076" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
+    <text x="1272" y="1312" text-anchor="middle" class="note-title">Transparent Boundary</text>
+    <text x="1272" y="1338" text-anchor="middle" class="note-sub">rules belong on each node, not directly behind the shared LB</text>
 
-    <rect x="1238" y="1180" width="314" height="92" rx="18" fill="#FFFFFF" stroke="#E5C49D"/>
-    <text x="1395" y="1214" text-anchor="middle" class="note-title">Platform Scope</text>
-    <text x="1395" y="1238" text-anchor="middle" class="note-sub">macOS / Linux supported</text>
-    <text x="1395" y="1258" text-anchor="middle" class="note-sub">Windows out of scope</text>
+    <rect x="1498" y="1276" width="446" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
+    <text x="1721" y="1312" text-anchor="middle" class="note-title">Dashboard-first Rollout</text>
+    <text x="1721" y="1338" text-anchor="middle" class="note-sub">promote Runtime Baseline instead of copying YAML by hand</text>
   </g>
 
-  <path d="M547 324V456" class="line"/>
-  <path d="M775 324V456" class="line"/>
-  <path d="M1023 324V456" class="line"/>
-  <path d="M1271 324V456" class="line"/>
-  <path d="M1474 324V456" class="line"/>
+  <path d="M637 340V496" class="line"/>
+  <path d="M917 340V496" class="line"/>
+  <path d="M1222 340V496" class="line"/>
+  <path d="M1527 340V496" class="line"/>
+  <path d="M1813 340V496" class="line"/>
 
-  <path d="M332 602V740" class="line"/>
-  <path d="M603 602V740" class="line"/>
-  <path d="M877 602V740" class="line"/>
-  <path d="M1143 602V740" class="line"/>
-  <path d="M1419 602V740" class="line"/>
+  <path d="M432 644V810" class="line"/>
+  <path d="M854 644V810" class="line"/>
+  <path d="M1276 644V810" class="line"/>
+  <path d="M1721 644V810" class="line"/>
 
-  <path d="M603 864V972" class="line"/>
-  <path d="M877 864V972" class="line"/>
-  <path d="M1143 864V972" class="line"/>
-  <path d="M1419 864V972" class="line"/>
+  <path d="M702 914V1048" class="line"/>
+  <path d="M1037 914V1048" class="line"/>
+  <path d="M1357 914V1048" class="line"/>
+  <path d="M1738 914V1048" class="line"/>
 
-  <path d="M1474 1088V1168" class="soft"/>
-  <path d="M1023 324C1023 346 1143 346 1143 456" class="soft"/>
-  <path d="M1271 324C1271 346 1419 346 1419 456" class="soft"/>
+  <path d="M1718 1148V1260" class="soft"/>
+  <path d="M1222 340C1222 372 1357 372 1357 496" class="soft"/>
+  <path d="M1527 340C1527 372 1721 372 1721 496" class="soft"/>
 </svg>

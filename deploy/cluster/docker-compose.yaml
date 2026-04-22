@@ -80,7 +80,6 @@ services:
       - ${CLUSTER_WORKER_A_CONFIG:-./worker-a.yaml}:/etc/indie/worker-a.yaml:ro
       - ../../policy.default.yaml:/etc/indie/policy.default.yaml:ro
       - ../../pricing.json:/etc/indie/pricing.json:ro
-      - ../../certs:/etc/indie/certs:ro
       - cluster_a_data:/var/lib/indie
     ports:
       - "${CLUSTER_DASH_A_HOST_PORT:-27801}:17800"
@@ -107,7 +106,6 @@ services:
       - ${CLUSTER_WORKER_B_CONFIG:-./worker-b.yaml}:/etc/indie/worker-b.yaml:ro
       - ../../policy.default.yaml:/etc/indie/policy.default.yaml:ro
       - ../../pricing.json:/etc/indie/pricing.json:ro
-      - ../../certs:/etc/indie/certs:ro
       - cluster_b_data:/var/lib/indie
     ports:
       - "${CLUSTER_DASH_B_HOST_PORT:-27802}:17800"

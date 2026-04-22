@@ -911,6 +911,134 @@ const indexHTML = `<!doctype html>
       line-height: 1.45;
     }
 
+    .access-shell {
+      display: grid;
+      gap: 12px;
+    }
+
+    .access-card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fcfeff;
+      padding: 12px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .access-card h3 {
+      margin: 0;
+      color: #1d3b57;
+      font-size: 14px;
+      letter-spacing: .01em;
+    }
+
+    .access-note {
+      margin: 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .access-banner {
+      border: 1px solid #ecd197;
+      border-radius: 10px;
+      background: #fff8e6;
+      color: #8c5b00;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .access-form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 8px;
+    }
+
+    .access-field {
+      display: grid;
+      gap: 6px;
+      font-size: 12px;
+      color: #18324d;
+      font-family: var(--mono);
+    }
+
+    .access-field span {
+      color: var(--muted);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+
+    .access-field input,
+    .access-field select {
+      width: 100%;
+      font: inherit;
+      font-size: 12px;
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      padding: 8px 10px;
+      background: #f9fcff;
+      color: #16263e;
+    }
+
+    .access-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .access-actions button {
+      font: inherit;
+      font-size: 12px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 8px 10px;
+      background: #f5f9fb;
+      cursor: pointer;
+      font-weight: 600;
+      color: #18324d;
+    }
+
+    .access-actions button.warn {
+      background: #fdf5ef;
+      border-color: #e9ceb3;
+      color: #9a5a11;
+    }
+
+    .access-actions button.save {
+      background: #ecf8f1;
+      border-color: #a3d3b9;
+      color: #0a6f49;
+    }
+
+    .access-empty {
+      color: var(--muted);
+      font-size: 12px;
+      font-family: var(--mono);
+    }
+
+    .access-table-wrap {
+      overflow: auto;
+      max-width: 100%;
+    }
+
+    .access-table {
+      min-width: 900px;
+    }
+
+    .access-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: #f4f8fb;
+      font-size: 11px;
+      font-weight: 700;
+      color: #1d3b57;
+    }
+
     .policy-shell {
       display: grid;
       grid-template-columns: 340px minmax(0, 1fr);
@@ -1101,12 +1229,13 @@ const indexHTML = `<!doctype html>
       font-size: 18px;
     }
 
-    .login-row {
+    .login-stack {
       display: grid;
-      grid-template-columns: 1fr auto;
       gap: 8px;
     }
 
+    .login-stack input,
+    .login-stack button,
     .login-row input,
     .login-row button {
       font: inherit;
@@ -1116,11 +1245,37 @@ const indexHTML = `<!doctype html>
       background: #f7fbfd;
     }
 
+    .login-stack button,
     .login-row button {
       background: #e9f4fa;
       cursor: pointer;
       font-weight: 700;
       color: #184462;
+    }
+
+    .login-compat {
+      border-top: 1px dashed var(--line);
+      padding-top: 10px;
+      display: grid;
+      gap: 8px;
+    }
+
+    .login-compat summary {
+      cursor: pointer;
+      color: #1b4767;
+      font-size: 12px;
+      font-weight: 700;
+      list-style: none;
+    }
+
+    .login-compat summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .login-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
     }
 
     .login-msg {
@@ -1254,6 +1409,13 @@ const indexHTML = `<!doctype html>
       approvalHistoryWindow: '24h',
       activePanel: 'overview',
       authRequired: false,
+      auth: null,
+      accessUsers: [],
+      accessCredentials: [],
+      accessGovernance: null,
+      accessLoaded: false,
+      accessLoading: false,
+      accessError: '',
       languageMode: 'auto',
       resolvedLanguage: 'en',
       loginMessage: '',
@@ -1357,7 +1519,9 @@ const indexHTML = `<!doctype html>
       'Semantic Alerts': '语义告警',
       'Approval History': '审批历史',
       'Policy Ops': '策略运维',
+      'Access Control': '访问控制',
       'Settings': '设置',
+      'Manage console accounts, credentials, and ingress admission governance.': '管理控制台账号、凭证与入口准入治理。',
       'Runtime Baseline': '运行时基线',
       'Upstream Governance': '上游路由治理',
       'Manage DB-backed api_key + model routing profiles.': '管理 DB 驱动的 api_key + model 路由档案。',
@@ -1769,6 +1933,8 @@ const indexHTML = `<!doctype html>
       setPlaceholder('cost_api_key', bilingualLabel('API key contains...'));
       setPlaceholder('cost_repo', bilingualLabel('Repo contains...'));
       setPlaceholder('cost_node', bilingualLabel('Node contains...'));
+      setPlaceholder('login_username', bi('Username', '用户名'));
+      setPlaceholder('login_password', bi('Password', '密码'));
       setPlaceholder('login_token', bilingualLabel('Access token'));
       setNodeText('btn_audit_clear', bilingualLabel('Clear Filters'));
       setNodeText('btn_traffic_clear', bilingualLabel('Clear Filters'));
@@ -1780,11 +1946,13 @@ const indexHTML = `<!doctype html>
       setNodeText('btn_policy_refresh', bilingualLabel('Refresh Now'));
       setNodeText('btn_save_settings', bilingualLabel('Save Settings'));
       setNodeText('btn_discard_settings', bilingualLabel('Discard Edits'));
-      setNodeText('btn_login', bilingualLabel('Login'));
+      setNodeText('btn_login', bi('Sign In', '登录'));
+      setNodeText('btn_login_token', bi('Legacy Token Login', '兼容 Token 登录'));
+      setNodeText('login_token_summary', bi('Use legacy access token', '使用兼容访问令牌'));
       const loginTitle = document.querySelector('#login_gate .login-card h3');
-      if (loginTitle) loginTitle.textContent = bilingualLabel('Dashboard Login');
-      const loginHint = document.querySelector('#login_gate .login-card > div');
-      if (loginHint) loginHint.textContent = bilingualLabel('Input access token to continue.');
+      if (loginTitle) loginTitle.textContent = bi('Console Login', '控制台登录');
+      const loginHint = document.getElementById('login_hint');
+      if (loginHint) loginHint.textContent = bi('Sign in with a local console account. Legacy token mode remains available for compatibility.', '请使用本地控制台账号登录。兼容 Token 模式仍可用于旧流程。');
       setNodeText('traffic_details_title', bilingualLabel('Traffic Details'));
       const modalClose = document.querySelector('[data-close-traffic-details]');
       if (modalClose) modalClose.textContent = bilingualLabel('Close');
@@ -1834,6 +2002,7 @@ const indexHTML = `<!doctype html>
       setPanelHead('panel_operations', 'Operations', 'Runtime internals + channel gateway controls: proxy/reverse-proxy open/close, pricing, egress, symbol maps, process/reload, SSE analyzer.');
       setPanelHead('panel_cost', 'Cost Analytics', 'Aggregated cost view by repo and API key. Only traffic that actually traversed indie is counted here.');
       setPanelHead('panel_policy', 'Policy Ops', 'Evidence-driven policy suggestions with validate, test, apply, dismiss, and rollback controls.');
+      setPanelHead('panel_access', 'Access Control', 'Manage console accounts, credentials, and ingress admission governance.');
       setPanelHead('panel_settings', 'Settings', 'Edit config, save to YAML, and apply hot-reloadable fields instantly.');
       setSequentialText('#panel_operations .ops-card h3', [
         'Gateway Channels', 'Cost Sessions', 'Cost API Keys', 'Cost Repos', 'Pricing Sync',
@@ -1845,6 +2014,7 @@ const indexHTML = `<!doctype html>
       translateTableHeaders('#panel_traffic thead th');
       translateTableHeaders('#panel_cost thead th');
       translateTableHeaders('#panel_policy thead th');
+      renderAccessPanel();
     }
 
     function getPath(obj, path) {
@@ -1970,7 +2140,7 @@ const indexHTML = `<!doctype html>
       if (gate) gate.style.display = 'flex';
       const msg = document.getElementById('login_message');
       if (msg) msg.textContent = bilingualRuntimeMessage(message || '');
-      const input = document.getElementById('login_token');
+      const input = document.getElementById('login_username');
       if (input) input.focus();
     }
 
@@ -1981,11 +2151,34 @@ const indexHTML = `<!doctype html>
       if (gate) gate.style.display = 'none';
       const msg = document.getElementById('login_message');
       if (msg) msg.textContent = '';
-      const input = document.getElementById('login_token');
-      if (input) input.value = '';
+      ['login_username', 'login_password', 'login_token'].forEach(function(id) {
+        const input = document.getElementById(id);
+        if (input) input.value = '';
+      });
     }
 
-    async function submitLogin() {
+    async function submitAccountLogin() {
+      const username = String((document.getElementById('login_username').value || '')).trim();
+      const password = String((document.getElementById('login_password').value || '')).trim();
+      if (!username || !password) {
+        showLogin('Please input username and password');
+        return;
+      }
+      try {
+        await fetchJSON('/api/auth/login', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({username: username, password: password})
+        });
+        hideLogin();
+        renderStatus(bi('Login success.', '登录成功。'));
+        await boot();
+      } catch (err) {
+        showLogin('Login failed: ' + (err && err.message ? err.message : err));
+      }
+    }
+
+    async function submitTokenLogin() {
       const token = String((document.getElementById('login_token').value || '')).trim();
       if (!token) {
         showLogin('Please input access token');
@@ -1998,7 +2191,7 @@ const indexHTML = `<!doctype html>
           body: JSON.stringify({token: token})
         });
         hideLogin();
-        renderStatus('Login success');
+        renderStatus(bi('Legacy token login success.', '兼容 Token 登录成功。'));
         await boot();
       } catch (err) {
         showLogin('Login failed: ' + (err && err.message ? err.message : err));
@@ -2009,11 +2202,25 @@ const indexHTML = `<!doctype html>
       if (state.loginControlsBound) return;
       state.loginControlsBound = true;
       const btn = document.getElementById('btn_login');
-      if (btn) btn.onclick = submitLogin;
-      const input = document.getElementById('login_token');
-      if (input) {
-        input.onkeydown = function(e) {
-          if (e.key === 'Enter') submitLogin();
+      if (btn) btn.onclick = submitAccountLogin;
+      const tokenBtn = document.getElementById('btn_login_token');
+      if (tokenBtn) tokenBtn.onclick = submitTokenLogin;
+      const username = document.getElementById('login_username');
+      if (username) {
+        username.onkeydown = function(e) {
+          if (e.key === 'Enter') submitAccountLogin();
+        };
+      }
+      const password = document.getElementById('login_password');
+      if (password) {
+        password.onkeydown = function(e) {
+          if (e.key === 'Enter') submitAccountLogin();
+        };
+      }
+      const token = document.getElementById('login_token');
+      if (token) {
+        token.onkeydown = function(e) {
+          if (e.key === 'Enter') submitTokenLogin();
         };
       }
     }
@@ -2070,20 +2277,31 @@ const indexHTML = `<!doctype html>
       }
     }
 
+    function availablePanelIDs() {
+      if (authIsAdmin()) {
+        return ['overview', 'operations', 'cost', 'approvals', 'audits', 'traffic', 'access', 'semantic', 'history', 'policy', 'settings'];
+      }
+      return ['overview', 'cost', 'audits', 'traffic', 'access'];
+    }
+
     function buildMenu() {
       const root = document.getElementById('menu_nav');
-      const items = [
-        {id: 'overview', label: bilingualLabel('Overview')},
-        {id: 'operations', label: bilingualLabel('Operations')},
-        {id: 'cost', label: bilingualLabel('Cost Analytics')},
-        {id: 'approvals', label: bilingualLabel('Pending Approvals')},
-        {id: 'audits', label: bilingualLabel('Audit Timeline')},
-        {id: 'traffic', label: bilingualLabel('Traffic Logs')},
-        {id: 'semantic', label: bilingualLabel('Semantic Alerts')},
-        {id: 'history', label: bilingualLabel('Approval History')},
-        {id: 'policy', label: bilingualLabel('Policy Ops')},
-        {id: 'settings', label: bilingualLabel('Settings')}
-      ];
+      const all = {
+        overview: bilingualLabel('Overview'),
+        operations: bilingualLabel('Operations'),
+        cost: bilingualLabel('Cost Analytics'),
+        approvals: bilingualLabel('Pending Approvals'),
+        audits: bilingualLabel('Audit Timeline'),
+        traffic: bilingualLabel('Traffic Logs'),
+        access: bilingualLabel('Access Control'),
+        semantic: bilingualLabel('Semantic Alerts'),
+        history: bilingualLabel('Approval History'),
+        policy: bilingualLabel('Policy Ops'),
+        settings: bilingualLabel('Settings')
+      };
+      const items = availablePanelIDs().map(function(id) {
+        return {id: id, label: all[id] || id};
+      });
       root.innerHTML = items.map(function(item) {
         const cls = item.id === state.activePanel ? 'active' : '';
         return '<button data-panel="' + esc(item.id) + '" class="' + cls + '">' + esc(item.label) + '</button>';
@@ -2091,13 +2309,59 @@ const indexHTML = `<!doctype html>
     }
 
     function showPanel(panelID) {
-      state.activePanel = panelID;
+      const panels = availablePanelIDs();
+      const nextPanel = panels.includes(panelID) ? panelID : (panels[0] || 'overview');
+      state.activePanel = nextPanel;
       for (const el of document.querySelectorAll('.panel')) {
-        el.classList.toggle('active', el.id === 'panel_' + panelID);
+        el.classList.toggle('active', el.id === 'panel_' + nextPanel);
       }
       for (const btn of document.querySelectorAll('.menu button[data-panel]')) {
-        btn.classList.toggle('active', btn.getAttribute('data-panel') === panelID);
+        btn.classList.toggle('active', btn.getAttribute('data-panel') === nextPanel);
       }
+      if (nextPanel === 'access') {
+        refreshAccessControlData(false);
+      }
+    }
+
+    function setNodeVisible(id, visible) {
+      const node = document.getElementById(id);
+      if (node) node.style.display = visible ? '' : 'none';
+    }
+
+    function authUser() {
+      return state.auth && state.auth.user ? state.auth.user : null;
+    }
+
+    function authRole() {
+      const payload = state.auth || {};
+      return String(payload.role || (payload.user && payload.user.role) || '').trim().toLowerCase();
+    }
+
+    function authMode() {
+      const payload = state.auth || {};
+      return String(payload.mode || '').trim().toLowerCase();
+    }
+
+    function authIsAdmin() {
+      return authRole() === 'admin';
+    }
+
+    function authIsLegacyToken() {
+      return !!(state.auth && state.auth.legacy_token);
+    }
+
+    function applyRoleChrome() {
+      const admin = authIsAdmin();
+      buildMenu();
+      if (!availablePanelIDs().includes(state.activePanel)) {
+        state.activePanel = admin ? 'overview' : 'access';
+      }
+      showPanel(state.activePanel || (admin ? 'overview' : 'access'));
+      setNodeVisible('btn_rotate', admin);
+      setNodeVisible('btn_restart', admin);
+      setNodeVisible('btn_export_approvals', admin);
+      setNodeVisible('history_status', admin);
+      setNodeVisible('history_window', admin);
     }
 
     function applyAuditStateToControls() {
@@ -3084,24 +3348,545 @@ const indexHTML = `<!doctype html>
 
     function renderRuntimeSnapshot() {
       const values = (state.settings && state.settings.values) || {};
+      const viewer = authUser();
       const box = document.getElementById('runtime_snapshot');
       if (!box) return;
-      const rows = [
-        ['Mode', values['mode']],
-        ['Fail Strategy', values['fail_strategy']],
-        ['Protocol', values['protocol']],
-        ['L-IPC', values['channels.l_ipc.enabled']],
-        ['L-HTTP', values['channels.l_http.enabled']],
-        ['C-HTTPS', values['channels.c_https.enabled']],
-        ['MITM', values['channels.c_https.mitm_enabled']],
-        ['Host Guard', values['host_guard.enabled']],
-        ['Host Mode', values['host_guard.mode']],
-        ['Cost Guard', values['cost.enabled']],
-        ['Semantic', values['semantic.enabled']]
-      ];
+      const rows = [];
+      if (viewer) {
+        rows.push([bi('Console User', '控制台用户'), viewer.username || '-']);
+        rows.push([bi('Role', '角色'), viewer.role || '-']);
+        rows.push([bi('Auth Mode', '认证模式'), authIsLegacyToken() ? bi('legacy token', '兼容 token') : bi('console session', '控制台会话')]);
+        rows.push([bi('Password Policy', '密码策略'), viewer.force_password_change ? bi('change required', '必须改密') : bi('ok', '正常')]);
+      }
+      rows.push([bi('Mode', '模式'), values['mode']]);
+      rows.push([bi('Fail Strategy', '失败策略'), values['fail_strategy']]);
+      rows.push([bi('Protocol', '协议'), values['protocol']]);
+      rows.push([bi('L-IPC', 'L-IPC'), values['channels.l_ipc.enabled']]);
+      rows.push([bi('L-HTTP', 'L-HTTP'), values['channels.l_http.enabled']]);
+      rows.push([bi('C-HTTPS', 'C-HTTPS'), values['channels.c_https.enabled']]);
+      rows.push([bi('MITM', 'MITM'), values['channels.c_https.mitm_enabled']]);
+      rows.push([bi('Host Guard', '主机防护'), values['host_guard.enabled']]);
+      rows.push([bi('Host Mode', '主机模式'), values['host_guard.mode']]);
+      rows.push([bi('Cost Guard', '成本防护'), values['cost.enabled']]);
+      rows.push([bi('Semantic', '语义治理'), values['semantic.enabled']]);
       box.innerHTML = '<h4>' + esc(bilingualLabel('Runtime Snapshot')) + '</h4>' + rows.map(function(row) {
-        return '<div class="runtime-row"><span class="k">' + esc(bilingualLabel(row[0])) + '</span><span class="v">' + esc(String(row[1])) + '</span></div>';
+        return '<div class="runtime-row"><span class="k">' + esc(String(row[0] == null ? '-' : row[0])) + '</span><span class="v">' + esc(String(row[1] == null || row[1] === '' ? '-' : row[1])) + '</span></div>';
       }).join('');
+    }
+
+    function accessField(label, control) {
+      return '<label class="access-field"><span>' + esc(label) + '</span>' + control + '</label>';
+    }
+
+    function accessInput(id, value, placeholder, type) {
+      const inputType = String(type || 'text');
+      return '<input id="' + esc(id) + '" type="' + esc(inputType) + '" value="' + esc(String(value == null ? '' : value)) + '" placeholder="' + esc(String(placeholder == null ? '' : placeholder)) + '" autocomplete="off" />';
+    }
+
+    function accessSelect(id, options, value) {
+      return '<select id="' + esc(id) + '">' + (options || []).map(function(option) {
+        const raw = option && option.value != null ? option.value : option;
+        const label = option && option.label != null ? option.label : raw;
+        const selected = String(raw) === String(value == null ? '' : value) ? ' selected' : '';
+        return '<option value="' + esc(String(raw)) + '"' + selected + '>' + esc(String(label)) + '</option>';
+      }).join('') + '</select>';
+    }
+
+    function accessInputValue(id) {
+      const node = document.getElementById(id);
+      return String((node && node.value) || '').trim();
+    }
+
+    function accessCheckboxValue(id) {
+      const node = document.getElementById(id);
+      return !!(node && node.checked);
+    }
+
+    function accessDetail(label, value) {
+      return '<div class="detail-item"><div class="k">' + esc(label) + '</div><div class="v">' + esc(String(value == null || value === '' ? '-' : value)) + '</div></div>';
+    }
+
+    function accessUserOptions(selected) {
+      const seen = new Set();
+      const items = [];
+      const viewer = authUser();
+      if (viewer && viewer.id != null) {
+        items.push({value: String(viewer.id), label: String(viewer.username || '-') + ' · ' + String(viewer.role || '-')});
+        seen.add(String(viewer.id));
+      }
+      (Array.isArray(state.accessUsers) ? state.accessUsers : []).forEach(function(user) {
+        const key = String(user && user.id || '');
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        items.push({value: key, label: String(user && user.username || '-') + ' · ' + String(user && user.role || '-')});
+      });
+      if (!items.length) {
+        items.push({value: '', label: '-'});
+      }
+      return accessSelect('access_new_credential_owner', items, String(selected == null ? '' : selected));
+    }
+
+    function availableProfileIDs() {
+      const ids = new Set();
+      const govDocument = state.upstreamGovernance && state.upstreamGovernance.document;
+      if (govDocument && Array.isArray(govDocument.profiles)) {
+        govDocument.profiles.forEach(function(profile) {
+          const id = String(profile && profile.id || '').trim();
+          if (id) ids.add(id);
+        });
+      }
+      (Array.isArray(state.accessCredentials) ? state.accessCredentials : []).forEach(function(item) {
+        const id = String(item && item.profile_id || '').trim();
+        if (id) ids.add(id);
+      });
+      return Array.from(ids.values()).sort();
+    }
+
+    function accessProfileInput(id, value) {
+      const profiles = availableProfileIDs();
+      if (!profiles.length) {
+        return accessInput(id, value, bi('optional profile id', '可选 profile id'));
+      }
+      const options = [{value: '', label: bi('No profile binding', '不绑定 profile')}].concat(profiles.map(function(profileID) {
+        return {value: profileID, label: profileID};
+      }));
+      return accessSelect(id, options, value);
+    }
+
+    async function fetchAuthState() {
+      try {
+        state.auth = await fetchJSON('/api/auth/me');
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          state.auth = null;
+          applyRoleChrome();
+          renderRuntimeSnapshot();
+          renderAccessPanel();
+          return;
+        }
+        throw err;
+      }
+      applyRoleChrome();
+      renderRuntimeSnapshot();
+      renderAccessPanel();
+    }
+
+    async function refreshAccessControlData(force) {
+      const root = document.getElementById('access_root');
+      if (!root || !state.schema) return;
+      if (!force && state.activePanel !== 'access' && state.accessLoaded) return;
+      if (!authUser()) {
+        state.accessLoaded = true;
+        state.accessUsers = [];
+        state.accessCredentials = [];
+        state.accessGovernance = null;
+        state.accessError = '';
+        renderAccessPanel();
+        return;
+      }
+      state.accessLoading = true;
+      state.accessError = '';
+      renderAccessPanel();
+      try {
+        const credsPromise = fetchJSON('/api/access/credentials');
+        const usersPromise = authIsAdmin() ? fetchJSON('/api/access/users') : Promise.resolve({ok: true, items: []});
+        const govPromise = authIsAdmin() ? fetchJSON('/api/access/governance') : Promise.resolve(null);
+        const results = await Promise.all([credsPromise, usersPromise, govPromise]);
+        state.accessCredentials = Array.isArray(results[0] && results[0].items) ? results[0].items : [];
+        state.accessUsers = Array.isArray(results[1] && results[1].items) ? results[1].items : [];
+        state.accessGovernance = results[2] || null;
+        state.accessLoaded = true;
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        state.accessError = String((err && err.message) ? err.message : err);
+        state.accessLoaded = true;
+      } finally {
+        state.accessLoading = false;
+        renderAccessPanel();
+      }
+    }
+
+    function renderAccessPanel() {
+      const root = document.getElementById('access_root');
+      if (!root) return;
+      const viewer = authUser();
+      if (!viewer) {
+        root.innerHTML = '<section class="access-card"><h3>' + esc(bi('Console Access', '控制台访问')) + '</h3><p class="access-note">' + esc(bi('Sign in with a console account or a legacy access token to manage credentials and governance.', '请使用控制台账号或兼容访问令牌登录后再管理凭证与治理。')) + '</p></section>';
+        return;
+      }
+      if (state.accessLoading && !state.accessLoaded) {
+        root.innerHTML = '<section class="access-card"><h3>' + esc(bi('Access Control', '访问控制')) + '</h3><div class="access-empty">' + esc(bi('Loading access control data...', '正在加载访问控制数据...')) + '</div></section>';
+        return;
+      }
+      const users = Array.isArray(state.accessUsers) ? state.accessUsers : [];
+      const credentials = Array.isArray(state.accessCredentials) ? state.accessCredentials : [];
+      const governance = state.accessGovernance && state.accessGovernance.document ? state.accessGovernance.document : {};
+      const banner = authIsLegacyToken()
+        ? '<div class="access-banner">' + esc(bi('Legacy token compatibility mode is active. Account password change is unavailable, but admin governance remains available for compatibility.', '当前处于兼容 Token 模式。账号改密不可用，但为兼容旧流程仍保留管理员治理能力。')) + '</div>'
+        : (viewer.force_password_change
+          ? '<div class="access-banner">' + esc(bi('This account must change the bootstrap password before regular use.', '当前账号必须先修改初始密码后再正常使用。')) + '</div>'
+          : '');
+      let html = '<div class="access-shell">';
+      html += '<section class="access-card"><h3>' + esc(bi('Session Identity', '会话身份')) + '</h3>' + banner;
+      if (state.accessError) {
+        html += '<div class="access-banner">' + esc(state.accessError) + '</div>';
+      }
+      html += '<div class="detail-grid">' +
+        accessDetail(bi('Username', '用户名'), viewer.username || '-') +
+        accessDetail(bi('Role', '角色'), viewer.role || '-') +
+        accessDetail(bi('Auth Mode', '认证模式'), authIsLegacyToken() ? bi('legacy token', '兼容 token') : bi('console session', '控制台会话')) +
+        accessDetail(bi('Credentials', '凭证数量'), String(credentials.length)) +
+      '</div>';
+      if (!authIsLegacyToken()) {
+        html += '<div class="access-form-grid">' +
+          accessField(bi('Current Password', '当前密码'), accessInput('access_current_password', '', bi('current password', '当前密码'), 'password')) +
+          accessField(bi('New Password', '新密码'), accessInput('access_new_password', '', bi('new password', '新密码'), 'password')) +
+        '</div>' +
+        '<div class="access-actions">' +
+          '<button class="save" data-access-action="change-password">' + esc(bi('Change Password', '修改密码')) + '</button>' +
+          '<button data-access-action="refresh">' + esc(bi('Refresh Access Data', '刷新访问数据')) + '</button>' +
+          '<button class="warn" data-access-action="logout">' + esc(bi('Sign Out', '退出登录')) + '</button>' +
+        '</div>';
+      } else {
+        html += '<div class="access-actions">' +
+          '<button data-access-action="refresh">' + esc(bi('Refresh Access Data', '刷新访问数据')) + '</button>' +
+          '<button class="warn" data-access-action="logout">' + esc(bi('Sign Out', '退出登录')) + '</button>' +
+        '</div>';
+      }
+      html += '</section>';
+
+      if (authIsAdmin()) {
+        const govSource = String(state.accessGovernance && state.accessGovernance.source || '-');
+        const govVersion = String(state.accessGovernance && state.accessGovernance.version && state.accessGovernance.version.id || '-');
+        html += '<section class="access-card"><h3>' + esc(bi('Ingress Admission Governance', '入口准入治理')) + '</h3>' +
+          '<p class="access-note">' + esc(bi('Workstation defaults to observe unknown credentials. Shared gateway defaults to registered-only admission and reject unknown credentials.', '工作站默认观察未知凭证；共享网关默认只允许已登记凭证并拒绝未知凭证。')) + '</p>' +
+          '<div class="detail-grid">' +
+            accessDetail(bi('Source', '来源'), govSource) +
+            accessDetail(bi('Version', '版本'), govVersion) +
+            accessDetail(bi('Generated At', '生成时间'), String(state.accessGovernance && state.accessGovernance.generated_at || '-')) +
+          '</div>' +
+          '<div class="access-form-grid">' +
+            accessField(bi('Deployment Intent', '部署意图'), accessSelect('access_gov_deployment_intent', [{value: 'workstation', label: bi('workstation', '工作站')}, {value: 'shared_gateway', label: bi('shared_gateway', '共享网关')}], governance.deployment_intent || 'workstation')) +
+            accessField(bi('Admission Mode', '准入模式'), accessSelect('access_gov_admission_mode', [{value: 'allow_all', label: bi('allow_all', '允许全部')}, {value: 'registered_only', label: bi('registered_only', '仅已登记')}], governance.admission_mode || 'allow_all')) +
+            accessField(bi('Unknown Credential Policy', '未知凭证策略'), accessSelect('access_gov_unknown_policy', [{value: 'observe', label: bi('observe', '观察')}, {value: 'reject', label: bi('reject', '拒绝')}], governance.unknown_credential_policy || 'observe')) +
+          '</div>' +
+          '<div class="access-actions"><button class="save" data-access-action="save-governance">' + esc(bi('Save Governance', '保存治理策略')) + '</button></div>' +
+        '</section>';
+
+        html += '<section class="access-card"><h3>' + esc(bi('Console Users', '控制台用户')) + '</h3>' +
+          '<p class="access-note">' + esc(bi('Bootstrap admin/admin is only for empty-db bootstrap. New users are created with force-password-change enabled.', 'admin/admin 仅用于空库首启。新用户创建后默认强制改密。')) + '</p>' +
+          '<div class="access-form-grid">' +
+            accessField(bi('Username', '用户名'), accessInput('access_new_user_username', '', bi('new username', '新用户名'))) +
+            accessField(bi('Password', '密码'), accessInput('access_new_user_password', '', bi('temporary password', '临时密码'), 'password')) +
+            accessField(bi('Role', '角色'), accessSelect('access_new_user_role', [{value: 'admin', label: bi('admin', '管理员')}, {value: 'member', label: bi('member', '普通用户')}], 'member')) +
+          '</div>' +
+          '<div class="access-actions"><button class="save" data-access-action="create-user">' + esc(bi('Create User', '创建用户')) + '</button></div>';
+        if (users.length) {
+          html += '<div class="access-table-wrap"><table class="access-table"><thead><tr>' +
+            '<th>' + esc(bi('User', '用户')) + '</th>' +
+            '<th>' + esc(bi('Role', '角色')) + '</th>' +
+            '<th>' + esc(bi('Disabled', '禁用')) + '</th>' +
+            '<th>' + esc(bi('Password Reset', '重置密码')) + '</th>' +
+            '<th>' + esc(bi('Force Change', '强制改密')) + '</th>' +
+            '<th>' + esc(bi('Actions', '操作')) + '</th>' +
+            '</tr></thead><tbody>' + users.map(function(user) {
+              const id = String(user && user.id || '0');
+              return '<tr>' +
+                '<td><div>' + esc(String(user && user.username || '-')) + '</div><div class="access-note">' + esc(String(user && user.updated_at || '-')) + '</div></td>' +
+                '<td>' + accessSelect('access_user_role_' + id, [{value: 'admin', label: bi('admin', '管理员')}, {value: 'member', label: bi('member', '普通用户')}], String(user && user.role || 'member')) + '</td>' +
+                '<td><label class="access-field"><span>' + esc(bi('disabled', '禁用')) + '</span><input id="access_user_disabled_' + esc(id) + '" type="checkbox"' + ((user && user.disabled) ? ' checked' : '') + ' /></label></td>' +
+                '<td>' + accessInput('access_user_password_' + id, '', bi('new password', '新密码'), 'password') + '</td>' +
+                '<td><label class="access-field"><span>' + esc(bi('force change', '强制改密')) + '</span><input id="access_user_force_' + esc(id) + '" type="checkbox"' + ((user && user.force_password_change) ? ' checked' : '') + ' /></label></td>' +
+                '<td><div class="access-actions">' +
+                  '<button class="save" data-access-action="update-user" data-user-id="' + esc(id) + '">' + esc(bi('Save', '保存')) + '</button>' +
+                  '<button data-access-action="reset-user-password" data-user-id="' + esc(id) + '">' + esc(bi('Reset Password', '重置密码')) + '</button>' +
+                  '<button class="warn" data-access-action="delete-user" data-user-id="' + esc(id) + '">' + esc(bi('Delete', '删除')) + '</button>' +
+                '</div></td>' +
+              '</tr>';
+            }).join('') + '</tbody></table></div>';
+        } else {
+          html += '<div class="access-empty">' + esc(bi('No console users yet.', '还没有控制台用户。')) + '</div>';
+        }
+        html += '</section>';
+      }
+
+      html += '<section class="access-card"><h3>' + esc(bi('Credentials', '凭证')) + '</h3>' +
+        '<p class="access-note">' + esc(bi('Credentials are stored as hashes. To rotate a secret, create a new credential and delete the old one.', '凭证以哈希形式保存。若要轮换密钥，请新建一条凭证后再删除旧凭证。')) + '</p>' +
+        '<div class="access-form-grid">' +
+          (authIsAdmin() ? accessField(bi('Owner', '归属用户'), accessUserOptions(viewer.id || '')) : '') +
+          accessField(bi('Label', '标签'), accessInput('access_new_credential_label', '', bi('credential label', '凭证标签'))) +
+          accessField(bi('Secret', '密钥明文'), accessInput('access_new_credential_secret', '', bi('api key or bearer token', 'API Key 或 Bearer Token'), 'password')) +
+          accessField(bi('Kind', '类型'), accessSelect('access_new_credential_kind', [{value: 'api_key', label: bi('api_key', 'API Key')}, {value: 'bearer_token', label: bi('bearer_token', 'Bearer Token')}, {value: 'session_token', label: bi('session_token', 'Session Token')}, {value: 'indie_token', label: bi('indie_token', 'Indie Token')}], 'api_key')) +
+          accessField(bi('Provider', '提供方'), accessInput('access_new_credential_provider', '', bi('provider, e.g. openai / anthropic / custom', '提供方，例如 openai / anthropic / custom'))) +
+          accessField(bi('Profile ID', 'Profile ID'), accessProfileInput('access_new_credential_profile', '')) +
+        '</div>' +
+        '<div class="access-actions"><button class="save" data-access-action="create-credential">' + esc(bi('Create Credential', '创建凭证')) + '</button></div>';
+      if (credentials.length) {
+        html += '<div class="access-table-wrap"><table class="access-table"><thead><tr>' +
+          '<th>' + esc(bi('Owner', '归属用户')) + '</th>' +
+          '<th>' + esc(bi('Label', '标签')) + '</th>' +
+          '<th>' + esc(bi('Kind', '类型')) + '</th>' +
+          '<th>' + esc(bi('Provider', '提供方')) + '</th>' +
+          '<th>' + esc(bi('Profile ID', 'Profile ID')) + '</th>' +
+          '<th>' + esc(bi('Preview', '预览')) + '</th>' +
+          '<th>' + esc(bi('Enabled', '启用')) + '</th>' +
+          '<th>' + esc(bi('Last Seen', '最后使用')) + '</th>' +
+          '<th>' + esc(bi('Actions', '操作')) + '</th>' +
+          '</tr></thead><tbody>' + credentials.map(function(item) {
+            const id = String(item && item.id || '0');
+            const ownerID = String(item && item.owner_user_id || viewer.id || '');
+            const ownerLabel = authIsAdmin()
+              ? accessUserOptions(ownerID).replace('id="access_new_credential_owner"', 'id="access_credential_owner_' + esc(id) + '"')
+              : '<span class="access-pill">' + esc(String(viewer.username || '-')) + '</span>';
+            return '<tr>' +
+              '<td>' + ownerLabel + '</td>' +
+              '<td>' + accessInput('access_credential_label_' + id, String(item && item.label || ''), '', 'text') + '</td>' +
+              '<td>' + accessSelect('access_credential_kind_' + id, [{value: 'api_key', label: bi('api_key', 'API Key')}, {value: 'bearer_token', label: bi('bearer_token', 'Bearer Token')}, {value: 'session_token', label: bi('session_token', 'Session Token')}, {value: 'indie_token', label: bi('indie_token', 'Indie Token')}], String(item && item.kind || 'api_key')) + '</td>' +
+              '<td>' + accessInput('access_credential_provider_' + id, String(item && item.provider || ''), bi('provider', '提供方')) + '</td>' +
+              '<td>' + accessProfileInput('access_credential_profile_' + id, String(item && item.profile_id || '')) + '</td>' +
+              '<td><span class="access-pill">' + esc(String(item && item.secret_preview || '-')) + '</span></td>' +
+              '<td><label class="access-field"><span>' + esc(bi('enabled', '启用')) + '</span><input id="access_credential_enabled_' + esc(id) + '" type="checkbox"' + ((item && item.enabled) ? ' checked' : '') + ' /></label></td>' +
+              '<td>' + esc(String(item && item.last_seen_at || '-')) + '</td>' +
+              '<td><div class="access-actions">' +
+                '<button class="save" data-access-action="update-credential" data-credential-id="' + esc(id) + '">' + esc(bi('Save', '保存')) + '</button>' +
+                '<button class="warn" data-access-action="delete-credential" data-credential-id="' + esc(id) + '">' + esc(bi('Delete', '删除')) + '</button>' +
+              '</div></td>' +
+            '</tr>';
+          }).join('') + '</tbody></table></div>';
+      } else {
+        html += '<div class="access-empty">' + esc(bi('No credentials registered yet.', '还没有登记任何凭证。')) + '</div>';
+      }
+      html += '</section></div>';
+      root.innerHTML = html;
+    }
+
+    async function submitAccountPasswordChange() {
+      const currentPassword = accessInputValue('access_current_password');
+      const newPassword = accessInputValue('access_new_password');
+      if (!currentPassword || !newPassword) {
+        renderStatus(bi('Please input current password and new password.', '请输入当前密码和新密码。'), 'warn');
+        return;
+      }
+      try {
+        await fetchJSON('/api/account/password', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({current_password: currentPassword, new_password: newPassword})
+        });
+        renderStatus(bi('Password updated.', '密码已更新。'));
+        await fetchAuthState();
+        await refreshAccessControlData(true);
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Password update failed: ', '密码更新失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    async function logoutConsole() {
+      try {
+        await fetchJSON('/api/auth/logout', {method: 'POST'});
+      } catch (_) {}
+      state.auth = null;
+      state.accessUsers = [];
+      state.accessCredentials = [];
+      state.accessGovernance = null;
+      state.accessLoaded = false;
+      applyRoleChrome();
+      renderAccessPanel();
+      showLogin('Session expired. Please login again.');
+    }
+
+    async function saveAccessGovernance() {
+      try {
+        const result = await fetchJSON('/api/access/governance', {
+          method: 'PATCH',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            document: {
+              deployment_intent: accessInputValue('access_gov_deployment_intent'),
+              admission_mode: accessInputValue('access_gov_admission_mode'),
+              unknown_credential_policy: accessInputValue('access_gov_unknown_policy')
+            }
+          })
+        });
+        state.accessGovernance = result || null;
+        renderAccessPanel();
+        renderStatus(bi('Access governance saved.', '访问治理已保存。'));
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Governance save failed: ', '治理保存失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    async function createConsoleUser() {
+      try {
+        await fetchJSON('/api/access/users', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            username: accessInputValue('access_new_user_username'),
+            password: accessInputValue('access_new_user_password'),
+            role: accessInputValue('access_new_user_role')
+          })
+        });
+        await refreshAccessControlData(true);
+        renderStatus(bi('Console user created.', '控制台用户已创建。'));
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Create user failed: ', '创建用户失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    async function updateConsoleUser(userID) {
+      try {
+        await fetchJSON('/api/access/users', {
+          method: 'PATCH',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            user_id: Number(userID || 0),
+            role: accessInputValue('access_user_role_' + userID),
+            disabled: accessCheckboxValue('access_user_disabled_' + userID)
+          })
+        });
+        await refreshAccessControlData(true);
+        renderStatus(bi('Console user updated.', '控制台用户已更新。'));
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Update user failed: ', '更新用户失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    async function resetConsoleUserPassword(userID) {
+      const nextPassword = accessInputValue('access_user_password_' + userID);
+      if (!nextPassword) {
+        renderStatus(bi('Please input the new password for reset.', '请输入用于重置的新密码。'), 'warn');
+        return;
+      }
+      try {
+        await fetchJSON('/api/access/users/password', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            user_id: Number(userID || 0),
+            new_password: nextPassword,
+            force_password_change: accessCheckboxValue('access_user_force_' + userID)
+          })
+        });
+        await refreshAccessControlData(true);
+        renderStatus(bi('User password reset completed.', '用户密码重置完成。'));
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Reset password failed: ', '重置密码失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    async function deleteConsoleUser(userID) {
+      if (!window.confirm(bi('Delete this console user?', '确认删除该控制台用户？'))) return;
+      try {
+        await fetchJSON('/api/access/users', {
+          method: 'DELETE',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({user_id: Number(userID || 0)})
+        });
+        await refreshAccessControlData(true);
+        renderStatus(bi('Console user deleted.', '控制台用户已删除。'));
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Delete user failed: ', '删除用户失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    async function createCredential() {
+      try {
+        const viewer = authUser() || {};
+        await fetchJSON('/api/access/credentials', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            owner_user_id: authIsAdmin() ? Number(accessInputValue('access_new_credential_owner') || 0) : Number(viewer.id || 0),
+            label: accessInputValue('access_new_credential_label'),
+            kind: accessInputValue('access_new_credential_kind'),
+            provider: accessInputValue('access_new_credential_provider'),
+            profile_id: accessInputValue('access_new_credential_profile'),
+            secret: accessInputValue('access_new_credential_secret')
+          })
+        });
+        await refreshAccessControlData(true);
+        renderStatus(bi('Credential created.', '凭证已创建。'));
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Create credential failed: ', '创建凭证失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    async function updateCredential(credentialID) {
+      const viewer = authUser() || {};
+      try {
+        await fetchJSON('/api/access/credentials', {
+          method: 'PATCH',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            id: Number(credentialID || 0),
+            owner_user_id: authIsAdmin() ? Number(accessInputValue('access_credential_owner_' + credentialID) || 0) : Number(viewer.id || 0),
+            label: accessInputValue('access_credential_label_' + credentialID),
+            kind: accessInputValue('access_credential_kind_' + credentialID),
+            provider: accessInputValue('access_credential_provider_' + credentialID),
+            profile_id: accessInputValue('access_credential_profile_' + credentialID),
+            enabled: accessCheckboxValue('access_credential_enabled_' + credentialID)
+          })
+        });
+        await refreshAccessControlData(true);
+        renderStatus(bi('Credential updated.', '凭证已更新。'));
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Update credential failed: ', '更新凭证失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
+    }
+
+    async function deleteCredential(credentialID) {
+      if (!window.confirm(bi('Delete this credential?', '确认删除该凭证？'))) return;
+      try {
+        await fetchJSON('/api/access/credentials', {
+          method: 'DELETE',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id: Number(credentialID || 0)})
+        });
+        await refreshAccessControlData(true);
+        renderStatus(bi('Credential deleted.', '凭证已删除。'));
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus(bi('Delete credential failed: ', '删除凭证失败：') + ((err && err.message) ? err.message : err), 'warn');
+      }
     }
 
     function prettyJSON(value) {
@@ -5173,6 +5958,54 @@ const indexHTML = `<!doctype html>
           rollbackRuntimeVersionRequest(versionID);
           return;
         }
+        const accessBtn = evt.target.closest('button[data-access-action]');
+        if (accessBtn) {
+          const action = String(accessBtn.getAttribute('data-access-action') || '');
+          if (action === 'refresh') {
+            refreshAccessControlData(true);
+            return;
+          }
+          if (action === 'logout') {
+            logoutConsole();
+            return;
+          }
+          if (action === 'change-password') {
+            submitAccountPasswordChange();
+            return;
+          }
+          if (action === 'save-governance') {
+            saveAccessGovernance();
+            return;
+          }
+          if (action === 'create-user') {
+            createConsoleUser();
+            return;
+          }
+          if (action === 'update-user') {
+            updateConsoleUser(accessBtn.getAttribute('data-user-id') || '0');
+            return;
+          }
+          if (action === 'reset-user-password') {
+            resetConsoleUserPassword(accessBtn.getAttribute('data-user-id') || '0');
+            return;
+          }
+          if (action === 'delete-user') {
+            deleteConsoleUser(accessBtn.getAttribute('data-user-id') || '0');
+            return;
+          }
+          if (action === 'create-credential') {
+            createCredential();
+            return;
+          }
+          if (action === 'update-credential') {
+            updateCredential(accessBtn.getAttribute('data-credential-id') || '0');
+            return;
+          }
+          if (action === 'delete-credential') {
+            deleteCredential(accessBtn.getAttribute('data-credential-id') || '0');
+            return;
+          }
+        }
         const closeModalBtn = evt.target.closest('[data-close-traffic-details]');
         if (closeModalBtn) {
           closeTrafficDetails();
@@ -5291,6 +6124,7 @@ const indexHTML = `<!doctype html>
       if ((!force && state.paused) || !state.schema) return;
       try {
         const query = {};
+        const admin = authIsAdmin();
         if (state.approvalHistoryStatus && state.approvalHistoryStatus !== 'ALL') query.approvals_history_status = state.approvalHistoryStatus;
         if (state.approvalHistoryWindow && state.approvalHistoryWindow !== 'all') query.approvals_history_window = state.approvalHistoryWindow;
 
@@ -5309,18 +6143,29 @@ const indexHTML = `<!doctype html>
           scope: 'policy',
           limit: 100
         });
-        const [overview, settings, audits, traffic, policySuggestions, configVersions, policyVersions, runtimeBaseline, upstreamGovernance, transparentInterception] = await Promise.all([
+        const requests = [
           fetchJSON(overviewURL),
-          fetchJSON(state.schema.endpoints.settings || '/api/settings'),
+          admin ? fetchJSON(state.schema.endpoints.settings || '/api/settings') : Promise.resolve(state.settings || {values: {}, fields: []}),
           fetchJSON(auditsURL),
           fetchJSON(trafficURL),
-          fetchJSON(policySuggestionsURL),
-          fetchJSON(configVersionsURL),
-          fetchJSON(policyVersionsURL),
-          fetchOptionalJSON(state.schema.endpoints.runtime_baseline || '/api/runtime/baseline'),
-          fetchOptionalJSON(state.schema.endpoints.upstream_governance || '/api/upstream/governance'),
-          fetchOptionalJSON(state.schema.endpoints.transparent_interception || '/api/transparent/interception')
-        ]);
+          admin ? fetchJSON(policySuggestionsURL) : Promise.resolve({items: []}),
+          admin ? fetchJSON(configVersionsURL) : Promise.resolve({items: []}),
+          admin ? fetchJSON(policyVersionsURL) : Promise.resolve({items: []}),
+          admin ? fetchOptionalJSON(state.schema.endpoints.runtime_baseline || '/api/runtime/baseline') : Promise.resolve(null),
+          admin ? fetchOptionalJSON(state.schema.endpoints.upstream_governance || '/api/upstream/governance') : Promise.resolve(null),
+          admin ? fetchOptionalJSON(state.schema.endpoints.transparent_interception || '/api/transparent/interception') : Promise.resolve(null)
+        ];
+        const results = await Promise.all(requests);
+        const overview = results[0];
+        const settings = results[1];
+        const audits = results[2];
+        const traffic = results[3];
+        const policySuggestions = results[4];
+        const configVersions = results[5];
+        const policyVersions = results[6];
+        const runtimeBaseline = results[7];
+        const upstreamGovernance = results[8];
+        const transparentInterception = results[9];
 
         state.overview = overview || {};
         state.auditItems = Array.isArray(audits && audits.items) ? audits.items : [];
@@ -5332,11 +6177,13 @@ const indexHTML = `<!doctype html>
         state.upstreamGovernance = upstreamGovernance || null;
         state.transparentInterception = transparentInterception || null;
         ensureSelectedPolicySuggestion();
-        if (!state.settingsDirty || force) {
+        if (admin && (!state.settingsDirty || force)) {
           state.settings = settings || {values: {}, fields: []};
           renderSettingsForm();
-          renderRuntimeSnapshot();
+        } else if (!admin) {
+          state.settings = {values: {}, fields: []};
         }
+        renderRuntimeSnapshot();
         renderRuntimeBaselinePanel();
         renderUpstreamGovernancePanel();
         renderTransparentInterceptionPanel();
@@ -5348,6 +6195,11 @@ const indexHTML = `<!doctype html>
         renderCostAnalytics();
         renderPolicyOps();
         renderFreshness();
+        if (force || state.activePanel === 'access') {
+          await refreshAccessControlData(force);
+        } else {
+          renderAccessPanel();
+        }
         renderStatus('Live data updated');
       } catch (err) {
         if (err && Number(err.status) === 401) {
@@ -5376,6 +6228,15 @@ const indexHTML = `<!doctype html>
       try {
         await fetchJSON(state.schema.endpoints.readyz);
       } catch (_) {}
+      try {
+        await fetchAuthState();
+      } catch (err) {
+        if (err && Number(err.status) === 401) {
+          showLogin('Session expired. Please login again.');
+          return;
+        }
+        renderStatus('Auth state load failed: ' + (err && err.message ? err.message : err), 'warn');
+      }
       await refreshAll(true);
     }
 
@@ -5634,6 +6495,14 @@ const indexHTML = `<!doctype html>
             <tbody id="traffic_tbody"></tbody>
           </table>
         </div>
+      </section>
+
+      <section id="panel_access" class="panel">
+        <div class="panel-head">
+          <h2>Access Control</h2>
+          <p class="hint">Manage console accounts, credentials, and ingress admission governance.</p>
+        </div>
+        <div id="access_root"></div>
       </section>
 
       <section id="panel_semantic" class="panel">
@@ -5920,12 +6789,20 @@ const indexHTML = `<!doctype html>
 
   <div id="login_gate" class="login-gate">
     <div class="login-card">
-      <h3>Dashboard Login</h3>
-      <div>Input access token to continue.</div>
-      <div class="login-row">
-        <input id="login_token" type="password" placeholder="Access token" autocomplete="off" />
-        <button id="btn_login">Login</button>
+      <h3>Console Login</h3>
+      <div id="login_hint">Sign in with a local console account. Legacy token mode remains available for compatibility.</div>
+      <div class="login-stack">
+        <input id="login_username" type="text" placeholder="Username" autocomplete="username" />
+        <input id="login_password" type="password" placeholder="Password" autocomplete="current-password" />
+        <button id="btn_login">Sign In</button>
       </div>
+      <details class="login-compat">
+        <summary id="login_token_summary">Use legacy access token</summary>
+        <div class="login-row">
+          <input id="login_token" type="password" placeholder="Access token" autocomplete="off" />
+          <button id="btn_login_token">Legacy Token Login</button>
+        </div>
+      </details>
       <div id="login_message" class="login-msg"></div>
     </div>
   </div>

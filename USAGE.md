@@ -179,10 +179,11 @@ make smoke-slm
 go run ./cmd/indie exec --config ./indie.yaml -- cat
 ```
 
-启动后若 `console.auto_generate_token=true`：
+启动后：
 
-- 日志仅输出 token 指纹（不再明文输出 token）
-- 实际 token 会写入配置同目录下的 `.indie_dashboard_token`（权限 `0600`）
+- Dashboard 默认地址通常是 `http://127.0.0.1:17800/`
+- 空库首启时，优先使用 `admin / admin` 登录，然后立即修改密码
+- 若同时启用了兼容 access token，日志只输出 token 指纹，真实 token 会写入配置同目录下的 `.indie_dashboard_token`（权限 `0600`）
 
 ### 4.1 常用脚本（推荐）
 
@@ -217,8 +218,8 @@ bash ./scripts/macos_proxy_off.sh
 
 说明：
 
-- `indie_start.sh` 启动成功后会直接打印 `Dashboard token: <token>`，默认最多等待 3 秒读取 token 文件。
-- 可通过 `--token-wait <sec>` 调整等待时长。
+- `indie_start.sh` 会打印 Dashboard 地址、首启登录提示，以及兼容 token 文件位置。
+- 如果启用了兼容 access token，可通过 `--token-wait <sec>` 调整脚本等待 token 文件的时长。
 
 说明：
 
@@ -269,22 +270,18 @@ bash ./scripts/indie_stop.sh --all
 
 ## 5. 打开 Dashboard
 
-先读取 token（如启用了自动生成）：
-
-```bash
-cat ./.indie_dashboard_token
-```
-
-说明：Dashboard 启动成功后会回写当前 token 到该文件；在页面执行 `Rotate Access Token` 后也会同步更新该文件。
-
-- 浏览器访问：
+浏览器访问：
 
 ```text
 http://127.0.0.1:17800/
 ```
 
-- 页面会先显示登录框，输入 token 后进入 dashboard（cookie 鉴权）。
-- 兼容旧方式：仍支持 `?token=<ACCESS_TOKEN>` 一次性引导。
+推荐登录顺序：
+
+- 空库首启：使用 `admin / admin` 登录，然后立即修改密码
+- 已有本地账号：直接使用账号密码登录
+- 兼容模式：若仍启用 access token，可从 `./.indie_dashboard_token` 读取当前 token
+- 兼容旧方式：仍支持 `?token=<ACCESS_TOKEN>` 一次性引导，但不建议作为主操作方式
 - Dashboard 现在是左侧菜单多面板：`Overview / Operations / Pending Approvals / Audit Timeline / Traffic Logs / Semantic Alerts / Approval History / Settings`
 
 - API 示例（推荐 Header 鉴权）：

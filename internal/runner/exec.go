@@ -34,6 +34,7 @@ import (
 	"indie/internal/channel"
 	"indie/internal/clusterstate"
 	"indie/internal/config"
+	"indie/internal/consoleauth"
 	"indie/internal/cost"
 	"indie/internal/dashboard"
 	"indie/internal/egress"
@@ -71,6 +72,8 @@ type runtimeState struct {
 	interceptHook         func(enabled bool, reason string, now time.Time, autoRecoverAt time.Time)
 	preflight             *preflightCircuit
 	transparent           transparentInterceptionRuntimeSnapshot
+	ingressGovernance     ingressGovernanceSnapshot
+	consoleAuth           *consoleauth.Service
 }
 
 type pricingWarning struct {
@@ -427,12 +430,18 @@ func (l *lifecycleTracker) Snapshot() map[string]any {
 	}
 }
 
-func newRuntimeState(cfg config.Config, pe *policy.Engine) *runtimeState {
+func newRuntimeState(cfg config.Config, pe *policy.Engine, consoleAuthSvc ...*consoleauth.Service) *runtimeState {
+	var authSvc *consoleauth.Service
+	if len(consoleAuthSvc) > 0 {
+		authSvc = consoleAuthSvc[0]
+	}
 	return &runtimeState{
-		cfg:         cfg,
-		policy:      pe,
-		identity:    make(map[string]string, 8),
-		transparent: defaultTransparentInterceptionSnapshot(),
+		cfg:               cfg,
+		policy:            pe,
+		identity:          make(map[string]string, 8),
+		transparent:       defaultTransparentInterceptionSnapshot(),
+		ingressGovernance: defaultIngressGovernanceSnapshot(cfg),
+		consoleAuth:       authSvc,
 	}
 }
 
@@ -448,6 +457,12 @@ func (s *runtimeState) Config() config.Config {
 	return s.cfg
 }
 
+func (s *runtimeState) ConsoleAuth() *consoleauth.Service {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.consoleAuth
+}
+
 func (s *runtimeState) TransparentInterceptionSnapshot() transparentInterceptionRuntimeSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -457,6 +472,18 @@ func (s *runtimeState) TransparentInterceptionSnapshot() transparentInterception
 func (s *runtimeState) SetTransparentInterceptionSnapshot(snapshot transparentInterceptionRuntimeSnapshot) {
 	s.mu.Lock()
 	s.transparent = normalizeTransparentInterceptionSnapshot(snapshot)
+	s.mu.Unlock()
+}
+
+func (s *runtimeState) IngressGovernanceSnapshot() ingressGovernanceSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ingressGovernance
+}
+
+func (s *runtimeState) SetIngressGovernanceSnapshot(snapshot ingressGovernanceSnapshot) {
+	s.mu.Lock()
+	s.ingressGovernance = normalizeIngressGovernanceSnapshot(snapshot)
 	s.mu.Unlock()
 }
 
@@ -824,6 +851,10 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		return fmt.Errorf("init runtime config store: %w", err)
 	}
 	defer closeRuntimeConfigStore()
+	consoleAuthSvc := consoleauth.New(runtimeConfigStore, 12*time.Hour)
+	if err := consoleAuthSvc.EnsureBootstrapAdmin(ctx); err != nil {
+		return fmt.Errorf("init console auth bootstrap: %w", err)
+	}
 	cfg, err = applyRuntimeOverlays(cfg, runtimeConfigStore)
 	if err != nil {
 		return err
@@ -836,16 +867,23 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	if err != nil {
 		return fmt.Errorf("init policy engine: %w", err)
 	}
-	state := newRuntimeState(cfg, pe)
+	state := newRuntimeState(cfg, pe, consoleAuthSvc)
 	transparentSnapshot := defaultTransparentInterceptionSnapshot()
+	ingressGovernance := defaultIngressGovernanceSnapshot(cfg)
 	if runtimeConfigStore != nil {
 		if snapshot, ok, err := loadTransparentInterceptionSnapshot(runtimeConfigStore); err != nil {
 			return fmt.Errorf("load transparent interception snapshot: %w", err)
 		} else if ok {
 			transparentSnapshot = snapshot
 		}
+		if snapshot, ok, err := loadIngressGovernanceSnapshot(runtimeConfigStore); err != nil {
+			return fmt.Errorf("load ingress governance snapshot: %w", err)
+		} else if ok {
+			ingressGovernance = snapshot
+		}
 	}
 	state.SetTransparentInterceptionSnapshot(transparentSnapshot)
+	state.SetIngressGovernanceSnapshot(ingressGovernance)
 	hostSupported := hostguard.IsSupportedRuntime()
 	hostPrivileged := hostguard.IsPrivilegedRuntime()
 	hostCoverage := hostguard.CoverageMode(cfg.HostGuard.Tier, cfg.HostGuard.Mode, hostSupported, hostPrivileged)
@@ -948,6 +986,13 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	} else if ok {
 		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, transparentInterceptionVersionPath, "startup", "startup transparent interception snapshot", transparentInterceptionChangedFields, nil, nil, 0); err != nil {
 			return fmt.Errorf("record startup transparent interception version: %w", err)
+		}
+	}
+	if _, ok, overlayErr := loadIngressGovernanceSnapshot(runtimeConfigStore); overlayErr != nil {
+		return fmt.Errorf("load startup runtime overlay: %w", overlayErr)
+	} else if ok {
+		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, ingressGovernanceVersionPath, "startup", "startup ingress governance snapshot", ingressGovernanceChangedFields, nil, nil, 0); err != nil {
+			return fmt.Errorf("record startup ingress governance version: %w", err)
 		}
 	}
 	if strings.TrimSpace(policySource) != "" {
@@ -1226,6 +1271,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	var settingsWriteMu sync.Mutex
 	if cfg.Console.Listen != "" {
 		dash = dashboard.NewServer(cfg.Console.Listen, cfg.Console.AccessToken, metric, auditLogger, approvals, costEngine, semanticEngine)
+		dash.SetConsoleAuth(consoleAuthSvc)
 		if startupGeneratedToken {
 			dash.SetStartHook(func() {
 				tokenPath, writeErr := writeGeneratedTokenFile(configPath, cfg.Console.AccessToken)
@@ -1338,6 +1384,38 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 			result["ok"] = true
 			result["changed_fields"] = append([]string(nil), transparentInterceptionChangedFields...)
 			result["applied_runtime_fields"] = append([]string(nil), transparentInterceptionChangedFields...)
+			result["restart_required_fields"] = []string{}
+			result["unchanged_fields"] = []string{}
+			if version.ID > 0 {
+				result["version_id"] = version.ID
+			}
+			return result, nil
+		})
+		dash.SetAccessGovernanceProvider(func() (map[string]any, error) {
+			return buildIngressGovernanceDashboardPayload(state.Config(), runtimeConfigStore)
+		})
+		dash.SetAccessGovernanceUpdater(func(payload map[string]any) (map[string]any, error) {
+			settingsWriteMu.Lock()
+			defer settingsWriteMu.Unlock()
+			snapshot, err := decodeIngressGovernanceDashboardPayload(payload)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", dashboard.ErrBadSettingsRequest, err)
+			}
+			if err := saveIngressGovernanceSnapshot(runtimeConfigStore, snapshot); err != nil {
+				return nil, err
+			}
+			state.SetIngressGovernanceSnapshot(snapshot)
+			version, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, ingressGovernanceVersionPath, "dashboard_access_governance_api", fmt.Sprintf("dashboard access governance update (%s/%s)", snapshot.DeploymentIntent, snapshot.AdmissionMode), ingressGovernanceChangedFields, ingressGovernanceChangedFields, nil, 0)
+			if err != nil {
+				return nil, err
+			}
+			result, err := buildIngressGovernanceDashboardPayload(state.Config(), runtimeConfigStore)
+			if err != nil {
+				return nil, err
+			}
+			result["ok"] = true
+			result["changed_fields"] = append([]string(nil), ingressGovernanceChangedFields...)
+			result["applied_runtime_fields"] = append([]string(nil), ingressGovernanceChangedFields...)
 			result["restart_required_fields"] = []string{}
 			result["unchanged_fields"] = []string{}
 			if version.ID > 0 {

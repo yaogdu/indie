@@ -11,7 +11,10 @@ import (
 )
 
 func DefaultPostgresRuntimeSeedSQL() (string, error) {
-	return PostgresRuntimeSeedSQLFromConfig(config.Default())
+	cfg := config.Default()
+	// Cluster shared-state seed must keep L-HTTP enabled so seeded runtime docs do not invalidate worker configs.
+	cfg.Channels.LHTTP.Enabled = true
+	return PostgresRuntimeSeedSQLFromConfig(cfg)
 }
 
 func PostgresRuntimeSeedSQLFromConfig(cfg config.Config) (string, error) {

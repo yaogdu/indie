@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"indie/internal/config"
+	"indie/internal/runtimeconfig"
 )
 
 type mitmUpstreamTarget struct {
@@ -20,7 +21,17 @@ type mitmUpstreamTarget struct {
 }
 
 func resolveMITMUpstreamTarget(cfg config.Config, originalHost, originalPort, apiKey, model, reqPath, reqQuery string) (mitmUpstreamTarget, error) {
+	return resolveMITMUpstreamTargetWithCredential(cfg, runtimeconfig.ConsoleCredential{}, originalHost, originalPort, apiKey, model, reqPath, reqQuery)
+}
+
+func resolveMITMUpstreamTargetWithCredential(cfg config.Config, credential runtimeconfig.ConsoleCredential, originalHost, originalPort, apiKey, model, reqPath, reqQuery string) (mitmUpstreamTarget, error) {
 	selection, err := resolveGovernedSingleEntryUpstream(cfg, apiKey, model)
+	if boundSelection, ok, boundErr := resolveCredentialBoundUpstream(cfg, credential); boundErr != nil {
+		return mitmUpstreamTarget{}, boundErr
+	} else if ok {
+		selection = boundSelection
+		err = nil
+	}
 	if err == nil {
 		if selection.BaseURL == nil {
 			return mitmUpstreamTarget{}, fmt.Errorf("governed upstream base url is missing")

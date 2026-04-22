@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -112,12 +111,10 @@ func TestEvaluateTransparentInterceptionStatusUsesPrivilegedHelperSocket(t *test
 		t.Fatalf("write ca key: %v", err)
 	}
 	socketPath := shortRunnerSocketPath(t, "indie-runner-helper")
-	ln, err := net.Listen("unix", socketPath)
-	if err != nil {
-		t.Fatalf("listen helper socket: %v", err)
+	if err := os.WriteFile(socketPath, []byte("stub"), 0o600); err != nil {
+		t.Fatalf("write helper socket sentinel: %v", err)
 	}
 	t.Cleanup(func() {
-		_ = ln.Close()
 		_ = os.Remove(socketPath)
 	})
 	oldPath := transparentInterceptionHelperScriptPath

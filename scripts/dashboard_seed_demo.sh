@@ -33,7 +33,7 @@ Options:
 
 Examples:
   bash ./scripts/dashboard_seed_demo.sh
-  bash ./scripts/dashboard_seed_demo.sh --dashboard http://127.0.0.1:27801 --lhttp http://127.0.0.1:27780 --token cluster-demo-token
+  bash ./scripts/dashboard_seed_demo.sh --dashboard http://127.0.0.1:27801 --lhttp http://127.0.0.1:27780 --token <compat-access-token>
   bash ./scripts/dashboard_seed_demo.sh --count 10 --prefix sales-demo
 USAGE
 }

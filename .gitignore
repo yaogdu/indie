@@ -1,1 +1,9 @@
 .cluster/
+.indie_dashboard_token
+audit.db
+audit.db-shm
+audit.db-wal
+audit.db.bak.*
+bin/
+certs/*.crt
+certs/*.key

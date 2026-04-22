@@ -2,17 +2,20 @@
 
 [English](ARCHITECTURE.en.md) | [中文](ARCHITECTURE.md)
 
-在线文档里直接展示整张大图时，部分预览器会出现缩放过小或显示不全。
-因此这里同时提供：
+这里提供适合仓库阅读器的三种查看方式：
 
-- 高清原图 PNG：`docs/rendered/indie-architecture-overview.zh.hd.png`
-- 可编辑源文件 SVG：`docs/indie-architecture-overview.zh.svg`
+- 总览预览图：[docs/rendered/indie-architecture-overview.zh.preview.svg](rendered/indie-architecture-overview.zh.preview.svg)
+- 可缩放 SVG 原图：[docs/indie-architecture-overview.zh.svg](indie-architecture-overview.zh.svg)
 - 分段阅读图：见下方三个分段
 
-## 全图入口
+## 总览预览
 
-- [查看中文高清 PNG 原图](rendered/indie-architecture-overview.zh.hd.png)
-- [查看中文 SVG 源图](indie-architecture-overview.zh.svg)
+![indie 中文架构总览](rendered/indie-architecture-overview.zh.preview.svg)
+
+说明：
+- 图中内容按当前真实实现整理，不复制示例图中的业务内容
+- 重点体现三种接入、统一治理、DB-backed runtime、active-active 集群与 Dashboard-first 模式
+- 若 GitHub 预览里文字偏小，直接打开 SVG 原图即可无损放大
 
 ## 分段阅读
 
@@ -20,16 +23,16 @@
 
 ![indie 架构图第 1 段](rendered/indie-architecture-overview.zh.section-1.svg)
 
-### 2. 运行时、状态与上游分发
+### 2. 运行时、状态与路由
 
 ![indie 架构图第 2 段](rendered/indie-architecture-overview.zh.section-2.svg)
 
-### 3. 边界与推广口径
+### 3. 部署形态与边界
 
 ![indie 架构图第 3 段](rendered/indie-architecture-overview.zh.section-3.svg)
 
 ## 阅读建议
 
-- 想快速浏览：先看分段图
-- 想放大查看细节：打开高清 PNG
-- 想继续编辑：直接改 SVG 源文件
+- 快速了解整体结构：先看预览图
+- 查看细节：直接打开 SVG 原图并放大
+- 阅读 README 中的能力与使用路径：[README.md](../README.md)

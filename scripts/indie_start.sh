@@ -539,16 +539,17 @@ echo "Stdin keeper pid file: $STDIN_KEEPER_PID_FILE"
 if [[ -n "$listen_addr" ]]; then
   echo "Dashboard: http://${listen_addr}/"
 fi
+echo "Dashboard login: admin / admin (first boot only; rotate immediately)"
 if [[ -f "$TOKEN_FILE" ]]; then
-  echo "Dashboard token file: $TOKEN_FILE"
+  echo "Compatibility token file: $TOKEN_FILE"
 fi
 if [[ ! "$TOKEN_PRINT_WAIT_SECONDS" =~ ^[0-9]+$ ]]; then
   TOKEN_PRINT_WAIT_SECONDS=3
 fi
 if token_value="$(read_dashboard_token "$TOKEN_FILE" "$TOKEN_PRINT_WAIT_SECONDS")"; then
-  echo "Dashboard token: ${token_value}"
+  echo "Compatibility access token: ${token_value}"
 else
-  echo "Dashboard token: (not ready yet; check ${TOKEN_FILE})"
+  echo "Compatibility access token: (not ready yet; check ${TOKEN_FILE})"
 fi
 
 if [[ "$WAIT_READY_SECONDS" =~ ^[0-9]+$ ]] && [[ "$WAIT_READY_SECONDS" -gt 0 ]] && [[ -n "$listen_addr" ]]; then
@@ -569,7 +570,7 @@ if [[ "$WAIT_READY_SECONDS" =~ ^[0-9]+$ ]] && [[ "$WAIT_READY_SECONDS" -gt 0 ]] 
         if [[ -f "$TOKEN_FILE" ]]; then
           latest_token="$(head -n 1 "$TOKEN_FILE" | tr -d '\r\n' || true)"
           if [[ -n "$latest_token" ]] && [[ "$latest_token" != "$token" ]]; then
-            echo "Dashboard token updated: ${latest_token}"
+            echo "Compatibility access token updated: ${latest_token}"
           fi
         fi
         exit 0

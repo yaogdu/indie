@@ -2,175 +2,76 @@
 
 [English](README.en.md) | [中文](README.md)
 
-![Go 1.23](https://img.shields.io/badge/Go-1.23-00ADD8?logo=go&logoColor=white) ![Platforms macOS/Linux](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux-1f6feb) ![Ingress 3 modes](https://img.shields.io/badge/Ingress-3%20modes-0f766e) ![Runtime DB-backed](https://img.shields.io/badge/Runtime-DB--backed-7c3aed) ![Cluster active-active](https://img.shields.io/badge/Cluster-active--active-b45309)
+![Go 1.23](https://img.shields.io/badge/Go-1.23-00ADD8?logo=go&logoColor=white)
+![Platforms macOS/Linux](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux-1f6feb)
+![Ingress base_url-proxy-transparent](https://img.shields.io/badge/Ingress-base__url%20%7C%20proxy%20%7C%20transparent-0f766e)
+![Runtime DB-backed](https://img.shields.io/badge/Runtime-DB--backed-7c3aed)
+![Cluster active-active](https://img.shields.io/badge/Cluster-active--active-b45309)
 
-indie is a local-first, cluster-ready traffic governance gateway for agent tooling. It brings Agent CLIs, MCP subprocesses, HTTP single-entry traffic, explicit proxy traffic, transparent interception, and host-side events into one policy, approval, audit, cost, and observability plane.
+indie is a traffic-governance gateway for Agent and LLM clients. It unifies `base_url`, explicit proxying, transparent interception, MCP subprocess flows, and host-side events into one policy, approval, audit, cost, and dashboard plane, and it scales from a single workstation to an active-active cluster backed by `Postgres + Redis`.
 
-In one sentence:
-- indie keeps agent traffic from being scattered across `base_url`, proxies, host networking rules, and subprocess calls, and brings it into one governance path.
+## What indie is for
 
-Good fits for indie:
-- you want Codex, Claude Code, and MCP tool traffic under one security and audit plane
-- you want `base_url`, `explicit_proxy`, and `transparent_interception` to follow the same routing policy
-- you want runtime governance to move from many YAML copies into DB + Dashboard
-- you want a single-node deployment first, then an active-active topology with `Postgres + Redis`
+- Governing Codex, Claude Code, MCP tools, and general LLM HTTP traffic through one control plane
+- Supporting `base_url`, `explicit_proxy`, and `transparent_interception` in the same product
+- Moving runtime governance out of many YAML files and into Dashboard + shared DB
+- Starting with one local node and later growing into an active-active deployment
+- Managing users, roles, credential assets, ingress admission, audit, and cost visibility together
 
-Quick navigation:
-- quick evaluation: see "Quick Start"
-- client onboarding: see "Three Ingress Modes"
-- team governance: see "Upstream Governance", "Team Baseline Promotion", and "Runtime Migration"
-- clustered deployment: see `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`
-- FAQ: see `docs/FAQ.en.md`
+## Key capabilities
 
-Additional docs:
-- `USAGE.md`
-- `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`
-- `docs/INTERCEPTION_OBSERVABILITY_MATRIX.md`
-- `docs/CONTROL_PLANE_MVP.md`
-- `docs/FAQ.md`
-- `docs/FAQ.en.md`
-- `docs/ARCHITECTURE.md`
-- `docs/ARCHITECTURE.en.md`
+- Multiple ingress channels: `L-IPC`, `L-HTTP`, `C-HTTPS`, `HOST-GUARD`
+- Multiple ingress modes: `base_url`, `explicit_proxy`, `transparent_interception`
+- Unified routing: protocol detection, upstream profiles, route rules, default profile
+- Unified governance: policy engine, HITL approvals, semantic-drift checks, fail strategies
+- Unified observability: Traffic Logs, Audit Timeline, Cost Analytics, Approvals, Operations
+- Access control: local users, roles, credential assets, ingress admission governance
+- DB-backed runtime: Dashboard-first runtime governance documents
+- Team baseline promotion: Runtime Baseline export, migration, rollout
+- Single-node and clustered operation: workstation mode or active-active cluster mode
 
 ## Architecture
 
-![indie architecture overview (preview)](docs/rendered/indie-architecture-overview.en.preview.svg)
+![indie architecture preview](docs/rendered/indie-architecture-overview.en.preview.svg)
 
-Open the full diagram:
-- English HD PNG: `docs/rendered/indie-architecture-overview.en.hd.png`
-- English SVG source: `docs/indie-architecture-overview.en.svg`
+- Architecture guide: [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
+- SVG source: [docs/indie-architecture-overview.en.svg](docs/indie-architecture-overview.en.svg)
+- Chinese version: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
-The layout style follows the provided reference, while the modules and capability labels reflect indie's actual implementation.
+## Quick start
 
-## Core Capabilities
-
-- Unified ingress channels: `L-IPC`, `L-HTTP`, `C-HTTPS`, `HOST-GUARD`
-- Unified governance: policy evaluation, human approval, cost attribution, semantic drift, audit chain, Dashboard
-- Unified upstream routing: `routing.upstream_governance` supports named upstream profiles, route rules, and default profiles
-- DB-backed runtime governance: live governance state is written to shared DB instead of being maintained in many YAML copies
-- Single-node and clustered deployment: run locally first, then move to `Postgres + Redis`
-- Dashboard language switch: `Auto / English / 中文`
-
-## Feature Coverage
-
-The README now covers the primary functionality and usage path for:
-
-- product shapes: single-node sidecar, Docker cluster, local cluster runner
-- ingress channels: `L-IPC`, `L-HTTP`, `C-HTTPS`, `HOST-GUARD`
-- onboarding modes: `base_url`, `explicit_proxy`, `transparent_interception`
-- protocol and routing: protocol detection, named upstream profiles, route rules, default profile
-- policy stack: triad, fail strategy, approval gates, releaseable policy seed
-- approval flow: HITL approval, timeout handling, webhook notifications
-- audit and attribution: audit chain, request lineage, `repo / session / api_key / model` attribution
-- cost and semantics: cost analytics, semantic drift, SSE analyzer
-- Dashboard surfaces: Traffic Logs, Audit Timeline, Cost Analytics, Approvals, Operations, Settings
-- runtime lifecycle: DB-backed runtime, Runtime Baseline, runtime migration, Postgres bootstrap
-- automation: `go test`, smoke scripts, walkthroughs, `check-full`, `check-release`
-- cluster governance: Postgres shared state, Redis coordination, cluster support / coordination views
-
-## Deployment Matrix
-
-| Dimension | Single node | Cluster active-active |
-| --- | --- | --- |
-| Startup path | `make start` | `make cluster-docker-up` / `make cluster-local-ready` |
-| Runtime governance | local shared state | shared DB + shared coordination |
-| Dashboard | single instance | multi-instance behind LB |
-| `L-HTTP / C-HTTPS` | local ingress | cluster ingress |
-| `L-IPC / HOST-GUARD` | node-local | still node-local |
-| Postgres | optional | recommended baseline |
-| Redis | optional | recommended baseline |
-| Transparent interception | available | available, but rules must be installed per node |
-| Typical use | local development, personal usage, PoC | team governance, HA, shared baseline |
-
-## Security And Governance Model
-
-indie is not just "another proxy". It connects ingress, routing, policy, approval, and observability into one flow:
-
-1. Ingress layer
-   `L-IPC`, `L-HTTP`, `C-HTTPS`, and `HOST-GUARD` receive traffic and events from different sources.
-2. Routing layer
-   `routing.upstream_governance` stores upstream profiles, route rules, and defaults in shared DB.
-3. Policy layer
-   policy decisions, approval gates, fail strategy, and semantic drift checks run through one governance path.
-4. Observability layer
-   traffic, audit, cost, approval, and cluster coordination are exposed through the Dashboard.
-5. Promotion layer
-   `Runtime Baseline` exports the current baseline so it can be promoted to other environments or teammates.
-
-Boundaries:
-- Windows is currently out of scope.
-- Transparent interception is implemented, but it is operator-heavy and better introduced as a controlled rollout feature.
-- `indie.yaml` remains the home for bootstrap and restart-required settings; live/shared runtime documents should live in DB.
-
-## Quick Start
-
-### 1. Start A Single-Node Instance
-
-Best for local development, personal usage, and first evaluation:
+### 1. Start a single node
 
 ```bash
+make build
 make start
 make status
 ```
 
-The startup script will:
-- launch `./bin/indie`
-- read `indie.yaml`
-- keep stdio alive for MCP-style subprocesses
-- print the current Dashboard access information and token details
+Default Dashboard: `http://127.0.0.1:17800/`
 
-Useful commands:
+On first boot against an empty DB:
+- sign in with `admin / admin`
+- rotate the password immediately
+- the legacy access token remains available only as a compatibility fallback
+
+Common commands:
 
 ```bash
-make logs
 make stop
 make restart
+make logs
 ```
 
-If you want the script to wait for readiness explicitly:
+If you prefer the helper scripts directly:
 
 ```bash
-bash ./scripts/indie_start.sh --wait-ready 10 -- cat
+bash ./scripts/indie_start.sh --wait-ready 10 -- ./bin/demo-mcp
+bash ./scripts/indie_status.sh
+bash ./scripts/indie_stop.sh --all
 ```
 
-### 2. Start A Docker Cluster
-
-Best for demos, HA validation, and shared DB-backed runtime governance:
-
-```bash
-make cluster-docker-up
-make cluster-docker-status
-```
-
-Notes:
-- `make cluster-docker-up` starts the real cluster shape by default: workers, dashboards, Postgres, Redis, and load balancer
-- `make cluster-docker-up-mock` is intended for demos or E2E flows and adds mock upstreams
-- `make cluster-docker-status` prints the active Dashboard URLs, ingress addresses, shared-state endpoints, and access token
-
-Useful cluster commands:
-
-```bash
-make cluster-docker-logs
-make cluster-docker-down
-```
-
-### 3. Start A Local Cluster Runner
-
-Best when you want multiple local workers while still reusing shared dependencies:
-
-```bash
-make cluster-local-ready
-make cluster-local-status
-```
-
-Notes:
-- `make cluster-local-ready` starts shared dependencies first, then launches local workers and local load balancers
-- `make cluster-local-ready-stop` stops both the local workers and the shared dependencies
-- if you already have your own Postgres / Redis, you can use `make cluster-local-up` directly
-
-### 4. Seed Visible Demo Data
-
-If you want the Dashboard to show records immediately:
+### 2. Seed visible data into the Dashboard
 
 ```bash
 make seed-dashboard-data
@@ -178,283 +79,189 @@ make seed-dashboard-demo
 ```
 
 Useful for:
-- demoing `Traffic Logs / Audit Timeline / Cost Analytics`
-- verifying aggregation by `repo / session / api_key / model / protocol`
-- confirming that the UI shows visible activity
+- getting visible records into `Traffic Logs / Audit Timeline / Cost Analytics`
+- verifying `repo / session / api_key / model` aggregation
+- demoing Access Control, Approvals, and Settings quickly
 
-## Automated Validation
+### 3. Start a cluster
 
-The README includes the main validation entry points directly:
-
-- basic dev regression: `make check`
-- full local regression: `make check-full`
-- scenario-by-scenario regression: `make check-scenarios`
-- quick scenario regression: `make check-scenarios-quick`
-- release gate: `make check-release`
-- single-node walkthrough: `make walkthrough-p0`
-- cluster walkthroughs: `make walkthrough-cluster-compose` / `make walkthrough-cluster-local`
-- focused walkthroughs: `make walkthrough-host-guard`, `make walkthrough-dashboard-full`, `make walkthrough-control-plane-ha`
-- transparent helper validation: `make transparent-helper-test`
-- performance baseline: `make perf-baseline` / `make perf-baseline-test`
-
-If you only want one command to answer "is this build releasable right now?", start with:
+Docker mode:
 
 ```bash
-make check-release
+make cluster-docker-up
+make cluster-docker-status
 ```
 
-## How To Use indie
+Local-process mode:
 
-For public/open-source usage, the recommended flow is:
+```bash
+make cluster-local-ready
+make cluster-local-status
+```
 
-1. start indie
-2. open the Dashboard
-3. configure runtime governance documents in the Dashboard
-4. choose one ingress mode for your clients
-5. observe results in `Traffic Logs / Audit Timeline / Cost Analytics`
+Deployment guidance:
+- single-node: `Redis` optional, `Postgres` optional
+- cluster: `Postgres + Redis` strongly recommended
+- transparent interception rules are node-local and should not be pushed through a shared LB endpoint
 
-### Dashboard First
+## Three ingress modes
 
-The main operational areas live under `Settings`:
-- `Runtime Settings`
-- `Upstream Governance`
-- `Transparent Interception`
+| Mode | Best for | Entry point | Notes |
+| --- | --- | --- | --- |
+| `base_url` | OpenAI-compatible clients, single-entry routing | `L-HTTP` | simplest and most stable, recommended first |
+| `explicit_proxy` | Codex, Claude Code, general HTTPS traffic | `C-HTTPS` | preserves existing provider semantics on the client side |
+| `transparent_interception` | least-intrusive local-host interception | node-local redirect rules + `C-HTTPS` | highest operator requirements |
 
-These map to shared runtime documents:
-- `routing.upstream_governance`
-- `onboarding.transparent_interception`
-- `Runtime Baseline` for exporting the current `schema + runtime seed + policy seed`
+### `base_url`
 
-### What To Watch In The Dashboard
+Point the client `base_url` to indie `L-HTTP`, then let `routing.upstream_governance` choose the real upstream.
 
-The most important surfaces in the primary README workflow are:
+### `explicit_proxy`
 
-- `Traffic Logs`: ingress source, route hits, previews, request lineage
-- `Audit Timeline`: policy decisions, approval chain, request_id, audit events
-- `Cost Analytics`: aggregation by `repo / api_key / model / ingress_mode` plus node breakdown
-- `Approvals`: pending approvals, decisions, timeouts, webhook-triggered actions
-- `Operations`: cluster support, cluster coordination, node inventory, config convergence
-- `Settings`: runtime docs, upstream governance, transparent interception, Runtime Baseline
+Point the client proxy to indie `C-HTTPS`, and let indie handle CONNECT, MITM, upstream routing, and audit.
 
-If you only want to confirm that the system is actually working, check these first:
-1. does `Traffic Logs` show new records
-2. does `Audit Timeline` show the matching request_id
-3. does `Cost Analytics` aggregate by `repo / api_key / model`
-
-## Quick FAQ
-
-- YAML or DB: bootstrap / restart-required settings stay in YAML; live runtime governance belongs in DB. See `docs/FAQ.en.md`
-- Which ingress mode first: start with `base_url`, then `explicit_proxy`, and only then `transparent_interception`
-- How to connect Codex / Claude Code: supported through `base_url`, explicit proxy, and transparent interception
-- Is transparent interception implemented: yes, but it is more operator-heavy and should be rolled out gradually
-- Do single-node and cluster both need Redis: optional for single-node, recommended baseline for cluster
-
-## Three Ingress Modes
-
-### 1. `base_url`
-
-This is the most direct and stable option.
-
-How it works:
-- point the client `base_url` at indie `L-HTTP`
-- let `routing.upstream_governance` choose the real upstream
-
-Examples:
-- single node: use your `channels.l_http.listen`
-- cluster: use the `L-HTTP` address printed by `make cluster-docker-status` or `make cluster-local-status`
-
-Best for:
-- OpenAI-compatible clients
-- single-entry governance
-- teams that do not want to manage host proxy or redirect rules first
-
-### 2. `explicit_proxy`
-
-This is the recommended path for Codex, Claude Code, and general HTTPS traffic governance.
-
-How it works:
-- point the client proxy at indie `C-HTTPS`
-- let indie handle CONNECT, MITM, upstream routing, and audit
-
-For Codex CLI, the repo already includes a wrapper:
+For Codex CLI, a wrapper is already included:
 
 ```bash
 bash ./scripts/codex_via_indie.sh
 ```
 
-The script will automatically:
-- export `HTTP_PROXY` and `HTTPS_PROXY`
-- avoid `ALL_PROXY` by default
-- manage `NO_PROXY`
-- inject `NODE_EXTRA_CA_CERTS` automatically when MITM is enabled
+### `transparent_interception`
 
-Best for:
-- keeping the original provider semantics on the client side
-- preserving the existing client `base_url` habit
-- governing general HTTPS traffic through one entry point
+transparent interception is implemented, but it is best treated as a controlled workstation or node-local rollout feature.
 
-### 3. `transparent_interception`
+Recommended flow:
+1. configure it in `Settings -> Transparent Interception`
+2. validate helper readiness first
+3. render rules in dry-run mode
+4. enable for real only after validation
+5. confirm traffic lands in `Traffic Logs`
 
-This is the least intrusive option on the client side, but it has the highest operator requirements.
-
-Currently implemented:
-- DB-backed runtime document
-- Dashboard status and version history
-- platform helper scripts
-- transparent TLS data plane
-- fail-open behavior and automated tests
-
-Current boundaries:
-- supported on macOS and Linux only
-- requires host-level privileges and redirect rules
-- best introduced as a controlled rollout feature
-- in clustered deployments, rules should target each node's local `C-HTTPS` listener, not the load balancer
-
-### Transparent Interception Example
-
-First configure `Settings -> Transparent Interception` in the Dashboard:
-- `enabled`
-- `platform_mode`
-- `fail_open_policy`
-- `listener`
-- `target_hosts`
-
-Validate helper readiness first:
+Example:
 
 ```bash
 bash ./scripts/transparent_interception.sh validate \
   --mode auto \
-  --listener <c-https-listener> \
-  --targets <llm-domain-1>,<llm-domain-2> \
+  --listener 127.0.0.1:17781 \
+  --targets api.openai.com,api.anthropic.com \
   --json
 ```
 
-Preview rules without installing them:
+## Dashboard-first governance
 
-```bash
-bash ./scripts/transparent_interception.sh render \
-  --mode auto \
-  --listener <c-https-listener> \
-  --targets <llm-domain-1>,<llm-domain-2> \
-  --dry-run \
-  --json
-```
+The recommended operating model is Dashboard first, not YAML first.
 
-Enable for real after validation:
+Primary surfaces:
+- `Access Control`: users, roles, credential assets, ingress admission governance
+- `Settings`: runtime docs, upstream governance, transparent interception, `policy.active`
+- `Runtime Baseline`: export the current shared governance state as a reusable SQL bundle
+- `Operations`: cluster support, coordination, node inventory, version status
 
-```bash
-sudo bash ./scripts/transparent_interception.sh enable \
-  --mode auto \
-  --listener <c-https-listener> \
-  --targets <llm-domain-1>,<llm-domain-2>
-```
+Ownership boundary:
+- `indie.yaml` remains for bootstrap and restart-required settings such as listeners, certificate paths, and child startup
+- hot-reloadable, shared governance documents belong in the DB
+- runtime prefers DB-backed active documents and policy versions
 
-Disable:
+## Access control and ingress admission
 
-```bash
-sudo bash ./scripts/transparent_interception.sh disable --mode auto
-```
+The recommended model today is local console auth first:
 
-Check current status:
+- an empty DB bootstraps one `admin / admin` account for onboarding only
+- the first login must rotate the password immediately
+- `admin` manages all users, all credentials, and all governance documents
+- `member` manages only their own credentials and sees only their own attributed data
+- the legacy access token is still supported, but only as a compatibility mechanism
 
-```bash
-bash ./scripts/transparent_interception.sh status \
-  --mode auto \
-  --listener <c-https-listener> \
-  --targets <llm-domain-1>,<llm-domain-2> \
-  --json
-```
+Ingress admission typically starts with one of these modes:
+- `allow_all`: let any credential in and observe first
+- `registered_only`: only allow credentials registered in the Dashboard
 
-## Upstream Governance
+Credential assets can also be tied to real upstream ownership, for example:
+- one `api_key` only routes to one profile
+- different teammates own different upstream destinations
+- admins see all data, members only see data for credentials they own
 
-`Settings -> Upstream Governance` is the shared governance layer across all ingress modes.
+## Upstream governance
 
-Recommended setup sequence:
+`Settings -> Upstream Governance` is the shared routing layer across all ingress modes.
 
+Recommended sequence:
 1. create upstream profiles
-   - `id`
-   - `provider`
-   - `base_url`
-   - `enabled`
 2. add route rules
-   - a common starting point is `api_key + model -> profile`
-   - for simpler cases, start with `default_profile`
-3. validate with real traffic
-   - check `Traffic Logs`
-   - check `route_source`
-   - check `upstream_profile_id`
-   - check `ingress_mode`
+3. set the default profile
+4. validate `route_source`, `upstream_profile_id`, and `ingress_mode` with real traffic
 
-Routing precedence:
-- `routing.upstream_governance` is preferred
-- `channels.single_entry.protocol_routes` remains fallback compatibility only
+Common starting points:
+- `api_key + model -> profile`
+- `repo + provider -> profile`
+- use `default_profile` first when the setup is still simple
 
-## Team Baseline Promotion
+## Runtime migration and release artifacts
 
-The recommended team workflow is Dashboard-first, not "keep editing many YAML files by hand":
-
-1. tune these in `Settings`
-   - `dashboard.runtime_settings`
-   - `routing.upstream_governance`
-   - `onboarding.transparent_interception`
-   - `policy.active`
-2. export the current SQL bundle from `Runtime Baseline`
-3. apply that bundle in other environments or on teammates' machines
-
-## Runtime Migration
-
-For runtime settings that already moved into DB, do not keep maintaining them in `indie.yaml` long term.
-
-Recommended one-time migration:
+If you still have legacy runtime settings in YAML, use a one-time migration:
 
 ```bash
 ./bin/indie runtime migrate --config ./indie.yaml --strip-yaml=true
 ./bin/indie exec --config ./indie.yaml -- cat
 ```
 
-Current DB-backed runtime fields include:
-- `mode`
-- `fail_strategy`
-- `approval.*`
-- `cost.*`
-- `semantic.*`
-- `sse.*`
-- `channels.l_ipc.enabled`
-- `channels.l_ipc.fail_strategy`
-- `channels.l_http.enabled`
-- `channels.l_http.fail_strategy`
-- `host_guard.enabled`
-- `host_guard.mode`
-- `host_guard.tier`
-- `host_guard.fail_strategy`
-- `channels.single_entry.*`
-- `routing.upstream_governance`
-- `onboarding.transparent_interception`
-
-The migration command also imports the current `policy_file` into shared DB as `policy.active`. Runtime reads the DB-backed active policy first.
-
-## Release Artifacts And Bootstrap
-
-If you want Postgres-backed shared state, the repo includes releasable bootstrap artifacts:
+Postgres shared-state release artifacts are already included:
 - schema SQL: `deploy/postgres/00_runtime_shared_state_schema.sql`
-- default runtime seed SQL: `deploy/postgres/05_runtime_defaults_seed.sql`
-- default policy seed SQL: `deploy/postgres/10_policy_active_default_seed.sql`
-- bootstrap script: `bash ./scripts/bootstrap_runtime_postgres.sh --dsn <postgres-dsn> [--config <worker-config>]`
+- runtime defaults: `deploy/postgres/05_runtime_defaults_seed.sql`
+- policy defaults: `deploy/postgres/10_policy_active_default_seed.sql`
+- bootstrap script: `scripts/bootstrap_runtime_postgres.sh`
 
-## Roadmap
+## Automated validation
 
-Useful next hardening directions:
-- more cluster rollout, restart, and operations hardening
-- richer policy templates, validation, testing, and publishing workflows
-- stronger team baseline import/export and environment promotion tooling
-- finer-grained automated acceptance, performance baselines, and regression gates
+For day-to-day validation:
 
-## More Documentation
+```bash
+make check
+make check-scenarios
+make perf-baseline-test
+```
 
-The README already covers the core functionality, startup flows, ingress modes, Dashboard usage, automated validation, and runtime-governance path. The documents below are deeper reference material.
+Before release:
 
-- everyday usage and validation: `USAGE.md`
-- active-active deployment: `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`
-- interception and observability matrix: `docs/INTERCEPTION_OBSERVABILITY_MATRIX.md`
-- control plane details: `docs/CONTROL_PLANE_MVP.md`
-- FAQ: `docs/FAQ.en.md`
+```bash
+make check-release
+```
+
+Useful walkthroughs:
+
+```bash
+make walkthrough-p0
+make walkthrough-host-guard
+make walkthrough-dashboard-full
+make walkthrough-access-control
+make walkthrough-cluster-compose
+make walkthrough-cluster-local
+```
+
+## Documentation map
+
+The README covers the main product path. Use the documents below for deeper reference.
+
+- day-to-day usage and validation: [USAGE.md](USAGE.md)
+- architecture guide: [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
+- cluster deployment: [docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md](docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md)
+- operations manual: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- FAQ: [docs/FAQ.en.md](docs/FAQ.en.md)
+- interception and observability matrix: [docs/INTERCEPTION_OBSERVABILITY_MATRIX.md](docs/INTERCEPTION_OBSERVABILITY_MATRIX.md)
+- performance baseline: [docs/PERFORMANCE_BASELINE.md](docs/PERFORMANCE_BASELINE.md)
+
+## Open-source release notes
+
+For public repository readiness, this repo now follows these rules:
+
+- documentation uses placeholders instead of real endpoints, keys, or tokens
+- the Dashboard should be operated through local console auth first; query-token login is compatibility only
+- generated artifacts should not be committed, including `bin/`, `audit.db*`, `.indie_dashboard_token`, and local CA cert/key material
+- transparent interception is a privileged capability and should only be enabled after host validation and certificate trust are confirmed
+
+## Current boundaries
+
+- supported platforms: macOS and Linux
+- Windows is currently out of scope
+- transparent interception is best treated as a workstation or controlled node capability, not a shared LB feature
+- `L-IPC` and `HOST-GUARD` remain node-local channels

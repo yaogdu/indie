@@ -204,6 +204,8 @@ func runtimeDocumentKeyForVersionPath(path string) string {
 		return policyRuntimeDocumentKey
 	case upstreamGovernanceVersionPath:
 		return upstreamGovernanceDocumentKey
+	case ingressGovernanceVersionPath:
+		return ingressGovernanceDocumentKey
 	case transparentInterceptionVersionPath:
 		return transparentInterceptionDocumentKey
 	default:

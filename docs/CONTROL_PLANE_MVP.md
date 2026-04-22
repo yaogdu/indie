@@ -92,7 +92,8 @@ curl -s http://127.0.0.1:17820/readyz
 
 Dashboard：
 
-- `http://127.0.0.1:17820/?token=<CONTROL_PLANE_TOKEN>`
+- `http://127.0.0.1:17820/`
+- 推荐使用本地账号登录；`CONTROL_PLANE_TOKEN` 仅作为兼容鉴权方式
 
 API 鉴权：
 

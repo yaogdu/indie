@@ -3,9 +3,20 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-${ROOT_DIR}/deploy/cluster/docker-compose.yaml}"
-TOKEN="${TOKEN:-cluster-demo-token}"
+generate_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 18
+  else
+    printf 'indie-%s-%s' "$(date +%s)" "$$"
+  fi
+}
+
+TOKEN="${TOKEN:-$(generate_token)}"
 KEEP_TMP="${KEEP_TMP:-0}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
+CLUSTER_BUILD_MODE="${CLUSTER_BUILD_MODE:-auto}"
+CLUSTER_WORKER_RUNTIME_IMAGE="${CLUSTER_WORKER_RUNTIME_IMAGE:-nginx:1.27-alpine}"
+GOCACHE="${GOCACHE:-/tmp/indie-go-build-cache}"
 
 reserve_port() {
   python3 - <<'PY'
@@ -22,6 +33,8 @@ LB_LHTTP_PORT="${LB_LHTTP_PORT:-$(reserve_port)}"
 LB_CHTTPS_PORT="${LB_CHTTPS_PORT:-$(reserve_port)}"
 DASH_A_PORT="${DASH_A_PORT:-$(reserve_port)}"
 DASH_B_PORT="${DASH_B_PORT:-$(reserve_port)}"
+POSTGRES_PORT="${CLUSTER_POSTGRES_HOST_PORT:-$(reserve_port)}"
+REDIS_PORT="${CLUSTER_REDIS_HOST_PORT:-$(reserve_port)}"
 TMP_DIR="$(mktemp -d /tmp/indie-cluster-compose-XXXXXX)"
 COMPOSE_LOG="${TMP_DIR}/compose.log"
 ALLOW_BODY="${TMP_DIR}/allow.body"
@@ -38,13 +51,110 @@ AUDITS_B_JSON="${TMP_DIR}/audits-b.json"
 COST_B_JSON="${TMP_DIR}/cost-b.json"
 FAILOVER_SYSTEM_JSON="${TMP_DIR}/failover-system.json"
 FAILOVER_TRAFFIC_JSON="${TMP_DIR}/failover-traffic.json"
+ADMIN_COOKIE="${TMP_DIR}/admin.cookie"
+ADMIN_LOGIN_JSON="${TMP_DIR}/admin.login.json"
+WORKER_A_CONFIG="${TMP_DIR}/worker-a.yaml"
+WORKER_B_CONFIG="${TMP_DIR}/worker-b.yaml"
 
 compose() {
-  CLUSTER_LHTTP_HOST_PORT="${LB_LHTTP_PORT}" \
-  CLUSTER_CHTTPS_HOST_PORT="${LB_CHTTPS_PORT}" \
-  CLUSTER_DASH_A_HOST_PORT="${DASH_A_PORT}" \
-  CLUSTER_DASH_B_HOST_PORT="${DASH_B_PORT}" \
-  docker compose -p "${PROJECT}" -f "${COMPOSE_FILE}" "$@"
+  local compose_args=(-p "${PROJECT}" --profile mock -f "${COMPOSE_FILE}")
+  if [[ -n "${COMPOSE_OVERRIDE_FILE:-}" && -f "${COMPOSE_OVERRIDE_FILE}" ]]; then
+    compose_args+=(-f "${COMPOSE_OVERRIDE_FILE}")
+  fi
+  CLUSTER_LHTTP_HOST_PORT="${LB_LHTTP_PORT}"   CLUSTER_CHTTPS_HOST_PORT="${LB_CHTTPS_PORT}"   CLUSTER_DASH_A_HOST_PORT="${DASH_A_PORT}"   CLUSTER_DASH_B_HOST_PORT="${DASH_B_PORT}"   CLUSTER_POSTGRES_HOST_PORT="${POSTGRES_PORT}"   CLUSTER_REDIS_HOST_PORT="${REDIS_PORT}"   CLUSTER_WORKER_A_CONFIG="${WORKER_A_CONFIG}"   CLUSTER_WORKER_B_CONFIG="${WORKER_B_CONFIG}"   docker compose "${compose_args[@]}" "$@"
+}
+
+prepare_worker_configs() {
+  python3 - "${ROOT_DIR}/deploy/cluster/worker-a.yaml" "${WORKER_A_CONFIG}" "${TOKEN}" <<'PYIN'
+from pathlib import Path
+import sys
+src, dst, token = sys.argv[1:4]
+text = Path(src).read_text(encoding='utf-8')
+text = text.replace('access_token: ""', f'access_token: {token}')
+Path(dst).write_text(text, encoding='utf-8')
+PYIN
+  python3 - "${ROOT_DIR}/deploy/cluster/worker-b.yaml" "${WORKER_B_CONFIG}" "${TOKEN}" <<'PYIN'
+from pathlib import Path
+import sys
+src, dst, token = sys.argv[1:4]
+text = Path(src).read_text(encoding='utf-8')
+text = text.replace('access_token: ""', f'access_token: {token}')
+Path(dst).write_text(text, encoding='utf-8')
+PYIN
+}
+
+host_goarch() {
+  case "$(uname -m)" in
+    x86_64|amd64)
+      echo amd64
+      ;;
+    arm64|aarch64)
+      echo arm64
+      ;;
+    *)
+      fail "unsupported host architecture for prebuilt cluster runtime: $(uname -m)"
+      ;;
+  esac
+}
+
+prepare_host_prebuilt_override() {
+  local goarch
+  goarch="$(host_goarch)"
+  PREBUILT_DIR="${TMP_DIR}/prebuilt"
+  mkdir -p "${PREBUILT_DIR}"
+  echo "[host-prebuilt] Building linux/${goarch} binaries on host..."
+  (
+    cd "${ROOT_DIR}"
+    export GOCACHE="${GOCACHE}"
+    CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" go build -trimpath -ldflags="-s -w" -o "${PREBUILT_DIR}/indie" ./cmd/indie
+    CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" go build -trimpath -ldflags="-s -w" -o "${PREBUILT_DIR}/demo-mcp" ./cmd/demo-mcp
+  ) || fail "host prebuilt binary build failed"
+  chmod +x "${PREBUILT_DIR}/indie" "${PREBUILT_DIR}/demo-mcp"
+  COMPOSE_OVERRIDE_FILE="${TMP_DIR}/docker-compose.prebuilt.yaml"
+  cat >"${COMPOSE_OVERRIDE_FILE}" <<YAML
+services:
+  indie-a:
+    build: null
+    image: ${CLUSTER_WORKER_RUNTIME_IMAGE}
+    volumes:
+      - ${PREBUILT_DIR}/indie:/usr/local/bin/indie:ro
+      - ${PREBUILT_DIR}/demo-mcp:/usr/local/bin/demo-mcp:ro
+  indie-b:
+    build: null
+    image: ${CLUSTER_WORKER_RUNTIME_IMAGE}
+    volumes:
+      - ${PREBUILT_DIR}/indie:/usr/local/bin/indie:ro
+      - ${PREBUILT_DIR}/demo-mcp:/usr/local/bin/demo-mcp:ro
+YAML
+}
+
+start_compose_stack() {
+  if [[ "${SKIP_BUILD}" == "1" ]]; then
+    compose up -d || fail "docker compose up failed"
+    return
+  fi
+
+  case "${CLUSTER_BUILD_MODE}" in
+    host-prebuilt)
+      prepare_host_prebuilt_override
+      compose up -d || fail "docker compose up failed (host-prebuilt mode)"
+      ;;
+    image)
+      compose up -d --build || fail "docker compose up --build failed"
+      ;;
+    auto)
+      if compose up -d --build; then
+        return
+      fi
+      echo "WARN: docker image build path failed, retrying with host-prebuilt runtime..." >&2
+      compose down --remove-orphans >/dev/null 2>&1 || true
+      prepare_host_prebuilt_override
+      compose up -d || fail "docker compose up failed after host-prebuilt fallback"
+      ;;
+    *)
+      fail "unsupported CLUSTER_BUILD_MODE=${CLUSTER_BUILD_MODE}"
+      ;;
+  esac
 }
 
 cleanup() {
@@ -189,12 +299,9 @@ with socket.create_connection(("127.0.0.1", proxy_port), timeout=5) as sock:
 PY
 }
 
-echo "[1/10] Starting cluster compose project ${PROJECT}..."
-if [[ "${SKIP_BUILD}" == "1" ]]; then
-  compose up -d || fail "docker compose up failed"
-else
-  compose up -d --build || fail "docker compose up --build failed"
-fi
+echo "[1/10] Starting cluster compose project ${PROJECT} (build_mode=${CLUSTER_BUILD_MODE})..."
+prepare_worker_configs
+start_compose_stack
 
 echo "[2/10] Waiting for dashboards and LB L-HTTP to become ready..."
 wait_url "http://127.0.0.1:${DASH_A_PORT}/readyz" "${TOKEN}" || fail "worker-a dashboard not ready"
@@ -231,7 +338,30 @@ for path in sys.argv[1:]:
         raise SystemExit(f"expected node_count>=2: {payload}")
 PY
 
-echo "[4/10] Sending clustered traffic through the LB..."
+echo "[4/10] Enabling single-entry runtime through both dashboards..."
+ADMIN_LOGIN_STATUS="$(curl -sS -o "${ADMIN_LOGIN_JSON}" -w "%{http_code}"   -X POST "http://127.0.0.1:${DASH_A_PORT}/api/auth/login"   -H 'Content-Type: application/json'   -c "${ADMIN_COOKIE}"   --data '{"username":"admin","password":"admin"}')"
+[[ "${ADMIN_LOGIN_STATUS}" == "200" ]] || fail "cluster admin session bootstrap failed (status=${ADMIN_LOGIN_STATUS})"
+ADMIN_USER_ID="$(python3 - "${ADMIN_LOGIN_JSON}" <<'PY'
+import json, sys
+payload = json.load(open(sys.argv[1], 'r', encoding='utf-8'))
+user = payload.get('user') or {}
+value = int(user.get('id') or 0)
+if value <= 0:
+    raise SystemExit(1)
+print(value)
+PY
+)"
+SINGLE_ENTRY_PAYLOAD='{"changes":{"channels.single_entry.enabled":true,"channels.single_entry.protocol_routes.openai_compatible":"http://mock-openai:8080/v1","channels.single_entry.protocol_routes.claude_code":"http://mock-claude:8080/v1","channels.single_entry.protocol_routes.default":"http://mock-openai:8080/v1","channels.single_entry.provider_aliases":{"openai":"openai","claude":"claude"},"channels.single_entry.model_aliases":{"gpt-5.3-codex":"openai","gpt-5.4":"openai","claude-4.6":"claude"}}}'
+for dashboard_port in "${DASH_A_PORT}" "${DASH_B_PORT}"; do
+  SETTINGS_STATUS="$(curl -sS -o /dev/null -w "%{http_code}"     -X POST "http://127.0.0.1:${dashboard_port}/api/settings"     -H 'Content-Type: application/json'     -H "Authorization: Bearer ${TOKEN}"     --data "${SINGLE_ENTRY_PAYLOAD}")"
+  [[ "${SETTINGS_STATUS}" == "200" ]] || fail "single-entry runtime bootstrap failed on dashboard :${dashboard_port} (status=${SETTINGS_STATUS})"
+done
+CREDENTIAL_PAYLOAD="$(printf '{"owner_user_id":%s,"label":"cluster-openai","kind":"api_key","provider":"openai","profile_id":"","secret":"sk-cluster-openai"}' "${ADMIN_USER_ID}")"
+CREDENTIAL_STATUS="$(curl -sS -o /dev/null -w "%{http_code}"   -X POST "http://127.0.0.1:${DASH_A_PORT}/api/access/credentials"   -H 'Content-Type: application/json'   -b "${ADMIN_COOKIE}"   --data "${CREDENTIAL_PAYLOAD}")"
+[[ "${CREDENTIAL_STATUS}" == "200" ]] || fail "cluster ingress credential bootstrap failed (status=${CREDENTIAL_STATUS})"
+sleep 1
+
+echo "[5/10] Sending clustered traffic through the LB..."
 ALLOW_STATUS="$(curl -sS -o "${ALLOW_BODY}" -w "%{http_code}" \
   -X POST "http://127.0.0.1:${LB_LHTTP_PORT}/v1/tools/call" \
   -H 'Content-Type: application/json' \
@@ -256,10 +386,10 @@ RESP_STATUS="$(curl -sS -o "${RESP_BODY}" -w "%{http_code}" \
   --data '{"model":"gpt-5.4","input":"hello from docker cluster e2e"}')"
 [[ "${RESP_STATUS}" == "200" ]] || fail "cluster responses request expected 200, got ${RESP_STATUS}"
 
-echo "[5/10] Verifying C-HTTPS proxy flow through the LB..."
+echo "[6/10] Verifying C-HTTPS proxy flow through the LB..."
 check_connect_tunnel "${LB_CHTTPS_PORT}" "mock-openai.local:443" "mock-openai.local" "evil.example.com:443" tls || fail "c-https proxy validation failed"
 
-echo "[6/10] Verifying cluster traffic/audit/cost visibility across worker dashboards..."
+echo "[7/10] Verifying cluster traffic/audit/cost visibility across worker dashboards..."
 for _ in $(seq 1 30); do
   curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${DASH_A_PORT}/api/traffic?mode=traffic&page=1&page_size=100" >"${TRAFFIC_A_JSON}" || true
   curl -fsS -H "Authorization: Bearer ${TOKEN}" "http://127.0.0.1:${DASH_A_PORT}/api/audits?mode=timeline&page=1&page_size=100" >"${AUDITS_A_JSON}" || true

@@ -56,3 +56,47 @@ CREATE TABLE IF NOT EXISTS policy_suggestions (
 		);
 
 CREATE INDEX IF NOT EXISTS idx_policy_suggestions_status_updated ON policy_suggestions(status, updated_unix DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS console_users (
+			id BIGSERIAL PRIMARY KEY,
+			created_unix BIGINT NOT NULL,
+			updated_unix BIGINT NOT NULL,
+			username TEXT NOT NULL UNIQUE,
+			password_hash TEXT NOT NULL,
+			role TEXT NOT NULL,
+			force_password_change INTEGER NOT NULL DEFAULT 0,
+			disabled INTEGER NOT NULL DEFAULT 0
+		);
+
+CREATE INDEX IF NOT EXISTS idx_console_users_role_updated ON console_users(role, updated_unix DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS console_user_sessions (
+			id BIGSERIAL PRIMARY KEY,
+			created_unix BIGINT NOT NULL,
+			updated_unix BIGINT NOT NULL,
+			expires_unix BIGINT NOT NULL,
+			user_id BIGINT NOT NULL,
+			token_hash TEXT NOT NULL UNIQUE,
+			remote_addr TEXT NOT NULL DEFAULT '',
+			user_agent TEXT NOT NULL DEFAULT '',
+			revoked INTEGER NOT NULL DEFAULT 0
+		);
+
+CREATE INDEX IF NOT EXISTS idx_console_sessions_user_expires ON console_user_sessions(user_id, expires_unix DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS console_credentials (
+			id BIGSERIAL PRIMARY KEY,
+			created_unix BIGINT NOT NULL,
+			updated_unix BIGINT NOT NULL,
+			last_seen_unix BIGINT NOT NULL DEFAULT 0,
+			owner_user_id BIGINT NOT NULL,
+			label TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			provider TEXT NOT NULL DEFAULT '',
+			profile_id TEXT NOT NULL DEFAULT '',
+			secret_hash TEXT NOT NULL UNIQUE,
+			secret_preview TEXT NOT NULL DEFAULT '',
+			enabled INTEGER NOT NULL DEFAULT 1
+		);
+
+CREATE INDEX IF NOT EXISTS idx_console_credentials_owner_kind_updated ON console_credentials(owner_user_id, kind, updated_unix DESC, id DESC);

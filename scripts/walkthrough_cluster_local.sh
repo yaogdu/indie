@@ -2,7 +2,15 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TOKEN="${TOKEN:-cluster-demo-token}"
+generate_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 18
+  else
+    printf 'indie-%s-%s' "$(date +%s)" "$$"
+  fi
+}
+
+TOKEN="${TOKEN:-$(generate_token)}"
 KEEP_TMP="${KEEP_TMP:-0}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 GOCACHE="${GOCACHE:-/tmp/indie-go-build-cache}"

@@ -266,7 +266,8 @@ if ! grep -q '"page":1' <<<"${AUDITS_JSON}" || ! grep -q '"page_size":100' <<<"$
 fi
 
 echo "[8/8] PASS"
-echo "Dashboard: http://127.0.0.1:${DASHBOARD_PORT}/?token=${TOKEN}"
+echo "Dashboard: http://127.0.0.1:${DASHBOARD_PORT}/"
+echo "Compatibility access token: ${TOKEN}"
 echo "host-guard allow: $(cat "${ALLOW_BODY}")"
 echo "host-guard deny: $(cat "${DENY_BODY}")"
 echo "api/audits/verify: ${VERIFY_JSON}"

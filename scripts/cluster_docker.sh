@@ -7,7 +7,15 @@ STATE_DIR="${STATE_DIR:-${ROOT_DIR}/.cluster/docker}"
 STATE_FILE="${STATE_DIR}/state.env"
 GENERATED_DIR="${STATE_DIR}/generated"
 PROJECT="${PROJECT:-indie-cluster-dev}"
-TOKEN="${TOKEN:-cluster-demo-token}"
+generate_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 18
+  else
+    printf 'indie-%s-%s' "$(date +%s)" "$$"
+  fi
+}
+
+TOKEN="${TOKEN:-$(generate_token)}"
 LHTTP_PORT="${CLUSTER_LHTTP_HOST_PORT:-27780}"
 CHTTPS_PORT="${CLUSTER_CHTTPS_HOST_PORT:-27781}"
 DASH_A_PORT="${CLUSTER_DASH_A_HOST_PORT:-27801}"
@@ -15,8 +23,12 @@ DASH_B_PORT="${CLUSTER_DASH_B_HOST_PORT:-27802}"
 POSTGRES_PORT="${CLUSTER_POSTGRES_HOST_PORT:-25432}"
 REDIS_PORT="${CLUSTER_REDIS_HOST_PORT:-26379}"
 UPSTREAM_MODE="${CLUSTER_UPSTREAM_MODE:-real}"
+BUILD_MODE="${CLUSTER_BUILD_MODE:-auto}"
 WORKER_A_CONFIG="${CLUSTER_WORKER_A_CONFIG:-${GENERATED_DIR}/worker-a.yaml}"
 WORKER_B_CONFIG="${CLUSTER_WORKER_B_CONFIG:-${GENERATED_DIR}/worker-b.yaml}"
+COMPOSE_OVERRIDE_FILE="${CLUSTER_COMPOSE_OVERRIDE_FILE:-}"
+CLUSTER_WORKER_RUNTIME_IMAGE="${CLUSTER_WORKER_RUNTIME_IMAGE:-nginx:1.27-alpine}"
+GOCACHE="${GOCACHE:-/tmp/indie-go-build-cache}"
 
 usage() {
   cat <<'USAGE'
@@ -32,6 +44,8 @@ Commands:
 
 Options:
   --skip-build              Reuse existing images when running `up`
+  --build-mode auto|image|host-prebuilt
+                            auto=try docker build first, then fallback to host-built linux binaries mounted into containers
   --deps-only               Only start/stop shared Postgres and Redis
   --no-wait                 Return immediately after compose reports started
   --upstream-mode real|mock real=bootstrap only, mock=also start demo upstream containers
@@ -45,6 +59,7 @@ Environment:
   CLUSTER_DASH_A_HOST_PORT / CLUSTER_DASH_B_HOST_PORT
   CLUSTER_POSTGRES_HOST_PORT / CLUSTER_REDIS_HOST_PORT
   CLUSTER_UPSTREAM_MODE=real|mock
+  CLUSTER_BUILD_MODE=auto|image|host-prebuilt
   TOKEN
 USAGE
 }
@@ -93,31 +108,94 @@ wait_url() {
 }
 
 compose() {
+  local compose_args=(-f "${COMPOSE_FILE}")
+  if [[ -n "${COMPOSE_OVERRIDE_FILE:-}" && -f "${COMPOSE_OVERRIDE_FILE}" ]]; then
+    compose_args+=(-f "${COMPOSE_OVERRIDE_FILE}")
+  fi
   if [[ "${UPSTREAM_MODE}" == "mock" ]]; then
-    COMPOSE_PROJECT_NAME="${PROJECT}" \
-    CLUSTER_LHTTP_HOST_PORT="${LHTTP_PORT}" \
-    CLUSTER_CHTTPS_HOST_PORT="${CHTTPS_PORT}" \
-    CLUSTER_DASH_A_HOST_PORT="${DASH_A_PORT}" \
-    CLUSTER_DASH_B_HOST_PORT="${DASH_B_PORT}" \
-    CLUSTER_POSTGRES_HOST_PORT="${POSTGRES_PORT}" \
-    CLUSTER_REDIS_HOST_PORT="${REDIS_PORT}" \
-    CLUSTER_WORKER_A_CONFIG="${WORKER_A_CONFIG}" \
-    CLUSTER_WORKER_B_CONFIG="${WORKER_B_CONFIG}" \
-    docker compose --profile mock -f "${COMPOSE_FILE}" "$@"
+    COMPOSE_PROJECT_NAME="${PROJECT}"     CLUSTER_LHTTP_HOST_PORT="${LHTTP_PORT}"     CLUSTER_CHTTPS_HOST_PORT="${CHTTPS_PORT}"     CLUSTER_DASH_A_HOST_PORT="${DASH_A_PORT}"     CLUSTER_DASH_B_HOST_PORT="${DASH_B_PORT}"     CLUSTER_POSTGRES_HOST_PORT="${POSTGRES_PORT}"     CLUSTER_REDIS_HOST_PORT="${REDIS_PORT}"     CLUSTER_WORKER_A_CONFIG="${WORKER_A_CONFIG}"     CLUSTER_WORKER_B_CONFIG="${WORKER_B_CONFIG}"     docker compose --profile mock "${compose_args[@]}" "$@"
     return
   fi
-  COMPOSE_PROJECT_NAME="${PROJECT}" \
-  CLUSTER_LHTTP_HOST_PORT="${LHTTP_PORT}" \
-  CLUSTER_CHTTPS_HOST_PORT="${CHTTPS_PORT}" \
-  CLUSTER_DASH_A_HOST_PORT="${DASH_A_PORT}" \
-  CLUSTER_DASH_B_HOST_PORT="${DASH_B_PORT}" \
-  CLUSTER_POSTGRES_HOST_PORT="${POSTGRES_PORT}" \
-  CLUSTER_REDIS_HOST_PORT="${REDIS_PORT}" \
-  CLUSTER_WORKER_A_CONFIG="${WORKER_A_CONFIG}" \
-  CLUSTER_WORKER_B_CONFIG="${WORKER_B_CONFIG}" \
-  docker compose -f "${COMPOSE_FILE}" "$@"
+  COMPOSE_PROJECT_NAME="${PROJECT}"   CLUSTER_LHTTP_HOST_PORT="${LHTTP_PORT}"   CLUSTER_CHTTPS_HOST_PORT="${CHTTPS_PORT}"   CLUSTER_DASH_A_HOST_PORT="${DASH_A_PORT}"   CLUSTER_DASH_B_HOST_PORT="${DASH_B_PORT}"   CLUSTER_POSTGRES_HOST_PORT="${POSTGRES_PORT}"   CLUSTER_REDIS_HOST_PORT="${REDIS_PORT}"   CLUSTER_WORKER_A_CONFIG="${WORKER_A_CONFIG}"   CLUSTER_WORKER_B_CONFIG="${WORKER_B_CONFIG}"   docker compose "${compose_args[@]}" "$@"
 }
 
+host_goarch() {
+  case "$(uname -m)" in
+    x86_64|amd64)
+      echo amd64
+      ;;
+    arm64|aarch64)
+      echo arm64
+      ;;
+    *)
+      echo "unsupported host architecture for host-prebuilt mode: $(uname -m)" >&2
+      exit 1
+      ;;
+  esac
+}
+
+prepare_host_prebuilt_override() {
+  local goarch prebuilt_dir
+  goarch="$(host_goarch)"
+  prebuilt_dir="${GENERATED_DIR}/prebuilt"
+  mkdir -p "${prebuilt_dir}"
+  echo "building host-prebuilt cluster binaries for linux/${goarch}..."
+  (
+    cd "${ROOT_DIR}"
+    export GOCACHE="${GOCACHE}"
+    CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" go build -trimpath -ldflags="-s -w" -o "${prebuilt_dir}/indie" ./cmd/indie
+    CGO_ENABLED=0 GOOS=linux GOARCH="${goarch}" go build -trimpath -ldflags="-s -w" -o "${prebuilt_dir}/demo-mcp" ./cmd/demo-mcp
+  )
+  chmod +x "${prebuilt_dir}/indie" "${prebuilt_dir}/demo-mcp"
+  COMPOSE_OVERRIDE_FILE="${GENERATED_DIR}/docker-compose.prebuilt.yaml"
+  cat >"${COMPOSE_OVERRIDE_FILE}" <<YAML
+services:
+  indie-a:
+    build: null
+    image: ${CLUSTER_WORKER_RUNTIME_IMAGE}
+    volumes:
+      - ${prebuilt_dir}/indie:/usr/local/bin/indie:ro
+      - ${prebuilt_dir}/demo-mcp:/usr/local/bin/demo-mcp:ro
+  indie-b:
+    build: null
+    image: ${CLUSTER_WORKER_RUNTIME_IMAGE}
+    volumes:
+      - ${prebuilt_dir}/indie:/usr/local/bin/indie:ro
+      - ${prebuilt_dir}/demo-mcp:/usr/local/bin/demo-mcp:ro
+YAML
+}
+
+start_cluster_workers() {
+  if [[ "${SKIP_BUILD}" == "1" ]]; then
+    compose up -d
+    return
+  fi
+
+  case "${BUILD_MODE}" in
+    host-prebuilt)
+      prepare_host_prebuilt_override
+      compose up -d
+      ;;
+    image)
+      compose up -d --build
+      ;;
+    auto)
+      if compose up -d --build; then
+        return
+      fi
+      echo "docker image build path failed, retrying with host-prebuilt runtime..." >&2
+      compose down --remove-orphans >/dev/null 2>&1 || true
+      compose up -d postgres redis
+      bootstrap_default_runtime
+      prepare_host_prebuilt_override
+      compose up -d
+      ;;
+    *)
+      echo "unsupported build mode: ${BUILD_MODE}" >&2
+      exit 1
+      ;;
+  esac
+}
 
 write_worker_config() {
   local node_id="$1"
@@ -163,8 +241,8 @@ channels:
     max_body_bytes: 2097152
     allowlist:
 ${chtps_allowlist}
-    ca_cert_path: /etc/indie/certs/indie_ca.crt
-    ca_key_path: /etc/indie/certs/indie_ca.key
+    ca_cert_path: /var/lib/indie/certs/indie_ca.crt
+    ca_key_path: /var/lib/indie/certs/indie_ca.key
     leaf_ttl_seconds: 600
 
 audit:
@@ -248,6 +326,8 @@ REDIS_PORT=${REDIS_PORT}
 STATE_DIR=${STATE_DIR}
 GENERATED_DIR=${GENERATED_DIR}
 UPSTREAM_MODE=${UPSTREAM_MODE}
+BUILD_MODE=${BUILD_MODE}
+COMPOSE_OVERRIDE_FILE=${COMPOSE_OVERRIDE_FILE}
 WORKER_A_CONFIG=${WORKER_A_CONFIG}
 WORKER_B_CONFIG=${WORKER_B_CONFIG}
 STATE
@@ -264,16 +344,18 @@ print_endpoints() {
   cat <<INFO
 mode: docker
 upstream_mode: ${UPSTREAM_MODE}
+build_mode: ${BUILD_MODE}
 runtime_config_source: dashboard/shared-db
 project: ${PROJECT}
 lb_lhttp: http://127.0.0.1:${LHTTP_PORT}
 lb_chttps: http://127.0.0.1:${CHTTPS_PORT}
-dashboard_a: http://127.0.0.1:${DASH_A_PORT}/?token=${TOKEN}
-dashboard_b: http://127.0.0.1:${DASH_B_PORT}/?token=${TOKEN}
+dashboard_a: http://127.0.0.1:${DASH_A_PORT}/
+dashboard_b: http://127.0.0.1:${DASH_B_PORT}/
 shared_state_driver: postgres
 shared_postgres_dsn: postgres://indie:indie@127.0.0.1:${POSTGRES_PORT}/indie?sslmode=disable
 coord_redis_url: redis://127.0.0.1:${REDIS_PORT}/0
-token: ${TOKEN}
+dashboard_login: admin / admin (first boot only; rotate immediately)
+compat_access_token: ${TOKEN}
 compose_file: ${COMPOSE_FILE}
 worker_a_config: ${WORKER_A_CONFIG}
 worker_b_config: ${WORKER_B_CONFIG}
@@ -312,6 +394,10 @@ case "${COMMAND}" in
           UPSTREAM_MODE="$2"
           shift 2
           ;;
+        --build-mode)
+          BUILD_MODE="$2"
+          shift 2
+          ;;
         -h|--help)
           usage
           exit 0
@@ -332,11 +418,7 @@ case "${COMMAND}" in
     else
       compose up -d postgres redis
       bootstrap_default_runtime
-      if [[ "${SKIP_BUILD}" == "1" ]]; then
-        compose up -d
-      else
-        compose up -d --build
-      fi
+      start_cluster_workers
     fi
     if [[ "${WAIT_READY}" == "1" ]]; then
       if [[ "${DEPS_ONLY}" == "1" ]]; then

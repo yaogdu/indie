@@ -111,11 +111,12 @@ bash ./scripts/check_release.sh --cluster-mode local
 
 ## 2. 鉴权访问
 
+- 空库首启时，优先使用 `admin / admin` 登录 Dashboard，并立即修改密码。
 - 若 `console.auto_generate_token=true` 且 `console.access_token` 为空：
   - 日志仅输出 token 指纹
   - 真实 token 会写入配置同目录 `.indie_dashboard_token`（`0600`）
-- 首次打开 dashboard 可使用：
-  - `http://127.0.0.1:17800/?token=<ACCESS_TOKEN>`
+- Dashboard 推荐访问：`http://127.0.0.1:17800/`
+- `?token=<ACCESS_TOKEN>` 仍可作为一次性兼容引导，但不建议作为主操作方式。
 - 首次访问后会写入 HttpOnly cookie，后续 API 不需要 query token。
 - API 也支持 Header：
   - `Authorization: Bearer <ACCESS_TOKEN>`
@@ -366,7 +367,8 @@ go build -o ./bin/control-plane ./cmd/control-plane
 
 控制面常用入口：
 
-- Dashboard：`http://127.0.0.1:17820/?token=<CONTROL_PLANE_TOKEN>`
+- Dashboard：`http://127.0.0.1:17820/`
+- 登录优先使用本地账号；`CONTROL_PLANE_TOKEN` 仅作为兼容鉴权方式
 - Overview：`GET /api/v1/cluster/overview`
 - Nodes：`GET /api/v1/cluster/nodes`
 - Publish：`POST /api/v1/policies/publish`

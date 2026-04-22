@@ -1,1 +1,0 @@
-{"timestamp":"2026-04-10T16:11:07.490012+08:00","request_id":"1","session_id":"s1","method":"tools/call","tool_name":"shell","decision":"DENY","reason":"SEC-001","latency_ms":0}

@@ -7,7 +7,15 @@ RUN_DIR="${STATE_DIR}/run"
 LOG_DIR="${STATE_DIR}/logs"
 DATA_DIR="${STATE_DIR}/data"
 STATE_FILE="${STATE_DIR}/state.env"
-TOKEN="${TOKEN:-cluster-demo-token}"
+generate_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 18
+  else
+    printf 'indie-%s-%s' "$(date +%s)" "$$"
+  fi
+}
+
+TOKEN="${TOKEN:-$(generate_token)}"
 DOCKER_PROJECT="${CLUSTER_DOCKER_PROJECT:-indie-cluster-dev}"
 DOCKER_POSTGRES_PORT="${CLUSTER_POSTGRES_HOST_PORT:-25432}"
 DOCKER_REDIS_PORT="${CLUSTER_REDIS_HOST_PORT:-26379}"
@@ -259,11 +267,12 @@ runtime_config_source: dashboard/shared-db
 cluster_id: ${CLUSTER_ID:-unknown}
 lb_lhttp: http://127.0.0.1:${LB_LHTTP_PORT:-28780}
 lb_chttps: http://127.0.0.1:${LB_CHTTPS_PORT:-28781}
-dashboard_a: http://127.0.0.1:${WORKER_A_DASH_PORT:-28801}/?token=${TOKEN}
-dashboard_b: http://127.0.0.1:${WORKER_B_DASH_PORT:-28802}/?token=${TOKEN}
+dashboard_a: http://127.0.0.1:${WORKER_A_DASH_PORT:-28801}/
+dashboard_b: http://127.0.0.1:${WORKER_B_DASH_PORT:-28802}/
 shared_postgres_dsn: ${POSTGRES_DSN}
 coord_redis_url: ${REDIS_URL}
-token: ${TOKEN}
+dashboard_login: admin / admin (first boot only; rotate immediately)
+compat_access_token: ${TOKEN}
 state_dir: ${STATE_DIR}
 INFO
 }

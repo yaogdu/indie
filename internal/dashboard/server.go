@@ -19,6 +19,7 @@ import (
 	"indie/internal/approval"
 	"indie/internal/audit"
 	"indie/internal/auth"
+	"indie/internal/consoleauth"
 	"indie/internal/cost"
 	"indie/internal/metrics"
 	"indie/internal/model"
@@ -56,6 +57,7 @@ type Server struct {
 
 	tokenMu                    sync.RWMutex
 	accessToken                string
+	consoleAuth                *consoleauth.Service
 	rotateHook                 func(string)
 	approvalResolveHook        func(approval.Pending, model.Decision)
 	settingsFn                 func() map[string]any
@@ -67,6 +69,8 @@ type Server struct {
 	upstreamGovernanceSet      func(map[string]any) (map[string]any, error)
 	transparentInterceptionFn  func() (map[string]any, error)
 	transparentInterceptionSet func(map[string]any) (map[string]any, error)
+	accessGovernanceFn         func() (map[string]any, error)
+	accessGovernanceSet        func(map[string]any) (map[string]any, error)
 	configRollbackFn           func(int64) (map[string]any, error)
 	policySuggestionsFn        func(string, int) (map[string]any, error)
 	policyPromoteFn            func(PolicySuggestionPromoteRequest) (map[string]any, error)
@@ -150,30 +154,37 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/metrics", s.withAuth(s.handleMetrics))
 	mux.HandleFunc("/api/ui/schema", s.withAuth(s.handleUISchema))
 	mux.HandleFunc("/api/overview", s.withAuth(s.handleOverview))
-	mux.HandleFunc("/api/system", s.withAuth(s.handleSystem))
+	mux.HandleFunc("/api/system", s.withAuth(s.withAdmin(s.handleSystem)))
 	mux.HandleFunc("/api/audits", s.withAuth(s.handleAudits))
 	mux.HandleFunc("/api/traffic", s.withAuth(s.handleTraffic))
 	mux.HandleFunc("/api/audits/export", s.withAuth(s.handleAuditsExport))
 	mux.HandleFunc("/api/audits/verify", s.withAuth(s.handleAuditsVerify))
-	mux.HandleFunc("/api/approvals", s.withAuth(s.handleApprovals))
-	mux.HandleFunc("/api/approvals/history", s.withAuth(s.handleApprovalHistory))
-	mux.HandleFunc("/api/approvals/history/export", s.withAuth(s.handleApprovalHistoryExport))
-	mux.HandleFunc("/api/approvals/resolve", s.withAuth(s.handleApprovalResolve))
+	mux.HandleFunc("/api/approvals", s.withAuth(s.withAdmin(s.handleApprovals)))
+	mux.HandleFunc("/api/approvals/history", s.withAuth(s.withAdmin(s.handleApprovalHistory)))
+	mux.HandleFunc("/api/approvals/history/export", s.withAuth(s.withAdmin(s.handleApprovalHistoryExport)))
+	mux.HandleFunc("/api/approvals/resolve", s.withAuth(s.withAdmin(s.handleApprovalResolve)))
 	mux.HandleFunc("/api/cost", s.withAuth(s.handleCost))
-	mux.HandleFunc("/api/semantic/alerts", s.withAuth(s.handleSemanticAlerts))
-	mux.HandleFunc("/api/semantic/unblock", s.withAuth(s.handleSemanticUnblock))
-	mux.HandleFunc("/api/settings", s.withAuth(s.handleSettings))
-	mux.HandleFunc("/api/config/versions", s.withAuth(s.handleConfigVersions))
-	mux.HandleFunc("/api/runtime/baseline", s.withAuth(s.handleRuntimeBaseline))
-	mux.HandleFunc("/api/upstream/governance", s.withAuth(s.handleUpstreamGovernance))
-	mux.HandleFunc("/api/transparent/interception", s.withAuth(s.handleTransparentInterception))
-	mux.HandleFunc("/api/config/rollback", s.withAuth(s.handleConfigRollback))
-	mux.HandleFunc("/api/policy/suggestions", s.withAuth(s.handlePolicySuggestions))
-	mux.HandleFunc("/api/policy/suggestions/promote", s.withAuth(s.handlePolicySuggestionPromote))
-	mux.HandleFunc("/api/policy/suggestions/action", s.withAuth(s.handlePolicySuggestionAction))
-	mux.HandleFunc("/api/restart", s.withAuth(s.handleRestart))
+	mux.HandleFunc("/api/semantic/alerts", s.withAuth(s.withAdmin(s.handleSemanticAlerts)))
+	mux.HandleFunc("/api/semantic/unblock", s.withAuth(s.withAdmin(s.handleSemanticUnblock)))
+	mux.HandleFunc("/api/settings", s.withAuth(s.withAdmin(s.handleSettings)))
+	mux.HandleFunc("/api/config/versions", s.withAuth(s.withAdmin(s.handleConfigVersions)))
+	mux.HandleFunc("/api/runtime/baseline", s.withAuth(s.withAdmin(s.handleRuntimeBaseline)))
+	mux.HandleFunc("/api/upstream/governance", s.withAuth(s.withAdmin(s.handleUpstreamGovernance)))
+	mux.HandleFunc("/api/transparent/interception", s.withAuth(s.withAdmin(s.handleTransparentInterception)))
+	mux.HandleFunc("/api/config/rollback", s.withAuth(s.withAdmin(s.handleConfigRollback)))
+	mux.HandleFunc("/api/policy/suggestions", s.withAuth(s.withAdmin(s.handlePolicySuggestions)))
+	mux.HandleFunc("/api/policy/suggestions/promote", s.withAuth(s.withAdmin(s.handlePolicySuggestionPromote)))
+	mux.HandleFunc("/api/policy/suggestions/action", s.withAuth(s.withAdmin(s.handlePolicySuggestionAction)))
+	mux.HandleFunc("/api/restart", s.withAuth(s.withAdmin(s.handleRestart)))
 	mux.HandleFunc("/api/auth/login", s.handleAuthLogin)
-	mux.HandleFunc("/api/token/rotate", s.withAuth(s.handleTokenRotate))
+	mux.HandleFunc("/api/auth/me", s.withAuth(s.handleAuthMe))
+	mux.HandleFunc("/api/auth/logout", s.withAuth(s.handleAuthLogout))
+	mux.HandleFunc("/api/account/password", s.withAuth(s.handleAccountPassword))
+	mux.HandleFunc("/api/access/users", s.withAuth(s.handleAccessUsers))
+	mux.HandleFunc("/api/access/users/password", s.withAuth(s.handleAccessUserPassword))
+	mux.HandleFunc("/api/access/credentials", s.withAuth(s.handleAccessCredentials))
+	mux.HandleFunc("/api/access/governance", s.withAuth(s.withAdmin(s.handleAccessGovernance)))
+	mux.HandleFunc("/api/token/rotate", s.withAuth(s.withAdmin(s.handleTokenRotate)))
 	mux.HandleFunc("/", s.handleIndex)
 	return mux
 }
@@ -253,33 +264,38 @@ func (s *Server) withRequestLog(next http.Handler) http.Handler {
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tokenExpected := s.AccessToken()
-		if tokenExpected == "" {
-			next(w, r)
-			return
-		}
-
-		// Root page supports one-time query token bootstrap, then switches to cookie auth.
-		if r.URL.Path == "/" {
-			if queryToken := strings.TrimSpace(r.URL.Query().Get("token")); queryToken != "" {
-				if queryToken == tokenExpected {
-					s.setAuthCookie(w, r, queryToken)
-					if r.URL.RawQuery != "" {
-						http.Redirect(w, r, "/", http.StatusFound)
-						return
-					}
-				} else {
+		if r.Method == http.MethodGet && r.URL.Path == "/" {
+			queryToken := strings.TrimSpace(r.URL.Query().Get("token"))
+			if tokenExpected != "" && queryToken != "" {
+				if queryToken != tokenExpected {
 					writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+					return
+				}
+				s.setAuthCookie(w, r, queryToken)
+				if r.URL.RawQuery != "" {
+					http.Redirect(w, r, "/", http.StatusFound)
 					return
 				}
 			}
 		}
+		if viewer, ok, err := s.authenticateRequestWithSession(r); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		} else if ok {
+			next(w, withViewer(r, viewer))
+			return
+		}
 
+		if tokenExpected == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
 		token := s.extractAuthToken(r)
 		if token != tokenExpected {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		next(w, r)
+		next(w, withViewer(r, legacyTokenViewer()))
 	}
 }
 
@@ -481,6 +497,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	viewer, hasViewer := s.authViewer(r)
 	metricsSnapshot := metrics.Snapshot{}
 	if s.metric != nil {
 		metricsSnapshot = s.metric.Snapshot()
@@ -490,6 +507,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	var costSnap cost.Snapshot
 	if s.cost != nil {
 		costSnap = s.cost.Snapshot()
+		if hasViewer {
+			costSnap = filterCostSnapshotForViewer(costSnap, viewer)
+		}
 		costSnapshot = costSnap
 	}
 
@@ -498,7 +518,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"items":         []any{},
 		"blocked_items": []any{},
 	}
-	if s.semantic != nil {
+	if hasViewer && viewer.IsAdmin() && s.semantic != nil {
 		semanticPayload = map[string]any{
 			"snapshot":      s.semantic.Snapshot(),
 			"items":         s.semantic.ListAlerts(semanticLimit),
@@ -514,23 +534,28 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		audits = filterTimelineAuditEvents(enrichAuditEventsWithCost(items, costSnap))
+		if hasViewer {
+			audits = filterAuditEventsForViewer(audits, viewer)
+		}
 	}
 
 	approvals := []approval.Pending{}
-	if s.approvals != nil {
+	if hasViewer && viewer.IsAdmin() && s.approvals != nil {
 		approvals = s.approvals.ListPending(approvalsLimit)
 	}
 	approvalsHistory := []approval.Pending{}
-	if s.approvals != nil {
+	if hasViewer && viewer.IsAdmin() && s.approvals != nil {
 		approvalsHistory = s.approvals.QueryHistory(approvalsHistoryFilter)
 	}
 	systemPayload := map[string]any{}
-	s.tokenMu.RLock()
-	systemProvider := s.systemFn
-	s.tokenMu.RUnlock()
-	if systemProvider != nil {
-		if snapshot := systemProvider(); snapshot != nil {
-			systemPayload = snapshot
+	if hasViewer && viewer.IsAdmin() {
+		s.tokenMu.RLock()
+		systemProvider := s.systemFn
+		s.tokenMu.RUnlock()
+		if systemProvider != nil {
+			if snapshot := systemProvider(); snapshot != nil {
+				systemPayload = snapshot
+			}
 		}
 	}
 
@@ -718,14 +743,18 @@ func toInt64Prom(v any) int64 {
 	}
 }
 
-func (s *Server) handleCost(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleCost(w http.ResponseWriter, r *http.Request) {
 	if s.cost == nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"enabled": false,
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.cost.Snapshot())
+	snapshot := s.cost.Snapshot()
+	if viewer, ok := s.authViewer(r); ok {
+		snapshot = filterCostSnapshotForViewer(snapshot, viewer)
+	}
+	writeJSON(w, http.StatusOK, snapshot)
 }
 
 func (s *Server) handleAudits(w http.ResponseWriter, r *http.Request) {
@@ -1956,23 +1985,41 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	tokenExpected := s.AccessToken()
-	if tokenExpected == "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"message": "token auth disabled",
-		})
-		return
-	}
 	var req struct {
-		Token string `json:"token"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Token    string `json:"token"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json body"})
 		return
 	}
+	if service := s.consoleAuthService(); service != nil && strings.TrimSpace(req.Username) != "" {
+		viewer, sessionToken, err := service.Login(r.Context(), req.Username, req.Password, r.RemoteAddr, r.UserAgent())
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, consoleauth.ErrInvalidCredentials) {
+				status = http.StatusUnauthorized
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		s.setSessionCookie(w, r, sessionToken)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":   true,
+			"mode": "session",
+			"user": viewer.User,
+		})
+		return
+	}
+
+	tokenExpected := s.AccessToken()
+	if tokenExpected == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	if strings.TrimSpace(req.Token) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "token is required"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username/password or token is required"})
 		return
 	}
 	if strings.TrimSpace(req.Token) != tokenExpected {
@@ -1981,7 +2028,8 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setAuthCookie(w, r, tokenExpected)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true,
+		"ok":   true,
+		"mode": "token",
 	})
 }
 

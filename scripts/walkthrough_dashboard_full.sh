@@ -480,7 +480,8 @@ if not bool(data.get("ok", False)):
 PY
 
 echo "[12/12] PASS"
-echo "Dashboard: http://127.0.0.1:${DASHBOARD_PORT}/?token=${TOKEN}"
+echo "Dashboard: http://127.0.0.1:${DASHBOARD_PORT}/"
+echo "Compatibility access token: ${TOKEN}"
 echo "L-HTTP: http://127.0.0.1:${LHTTP_PORT}/v1/tools/call"
 echo "Webhook log: ${WEBHOOK_BODY_LOG}"
 echo "api/audits/verify: $(cat "${VERIFY_JSON}")"

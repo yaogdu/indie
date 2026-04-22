@@ -1267,6 +1267,23 @@ func handleSingleEntryProxyRequest(
 	if call.Provider == "" {
 		call.Provider = classification.Provider
 	}
+	credential, credErr := enforceIngressCredentialAdmission(state, call, r.Header, call.Provider)
+	if credErr != nil {
+		reason := "INGRESS_CREDENTIAL_DENIED:" + strings.TrimSpace(credErr.Error())
+		metric.ObserveChannelCall(model.ChannelLHTTP)
+		metric.ObserveChannelDenied(model.ChannelLHTTP)
+		if auditLogger != nil {
+			auditLogger.Log(auditEventFromCall(cfg, call, model.Deny, reason, 0))
+		}
+		writeChannelJSON(w, http.StatusForbidden, map[string]any{
+			"decision":   model.Deny,
+			"reason":     reason,
+			"request_id": call.RequestID,
+			"session_id": call.SessionID,
+			"channel":    call.Channel,
+		})
+		return nil
+	}
 
 	if classification.Protocol == "" {
 		reason := "AUTO_PROTOCOL_UNCLASSIFIED"
@@ -1285,21 +1302,20 @@ func handleSingleEntryProxyRequest(
 		return nil
 	}
 
-	selection, selErr := resolveGovernedSingleEntryUpstream(cfg, call.APIKey, classification.Model)
+	selection, hasCredentialSelection, selErr := upstreamRouteSelection{}, false, error(nil)
+	if boundSelection, ok, err := resolveCredentialBoundUpstream(cfg, credential); err != nil {
+		selErr = err
+	} else if ok {
+		selection = boundSelection
+		hasCredentialSelection = true
+	} else {
+		selection, selErr = resolveGovernedSingleEntryUpstream(cfg, call.APIKey, classification.Model)
+	}
 	var upstreamBase *url.URL
 	if selErr == nil {
 		upstreamBase = selection.BaseURL
-		if call.Identity == nil {
-			call.Identity = make(map[string]string, 8)
-		}
-		call.Identity["upstream_profile_id"] = strings.TrimSpace(selection.ProfileID)
-		call.Identity["route_source"] = strings.TrimSpace(selection.Source)
-		call.Identity["route_id"] = strings.TrimSpace(selection.RouteID)
-		if strings.TrimSpace(selection.Provider) != "" {
-			call.Provider = strings.TrimSpace(selection.Provider)
-			call.Identity["provider"] = call.Provider
-		}
-	} else if selErr != errUpstreamGovernanceDisabled {
+		applyUpstreamRouteSelection(call, selection)
+	} else if selErr != errUpstreamGovernanceDisabled || hasCredentialSelection {
 		reason := "UPSTREAM_GOVERNANCE_ROUTE_NOT_FOUND:" + strings.TrimSpace(selErr.Error())
 		metric.ObserveChannelCall(model.ChannelLHTTP)
 		metric.ObserveChannelDenied(model.ChannelLHTTP)
@@ -2237,6 +2253,25 @@ func mitmTLSRequestLoop(
 			"request_preview": previewPayload(reqBody, 512),
 		}
 		attachProviderAndAPIKey(call, req.Header, host)
+		credential, credErr := enforceIngressCredentialAdmission(state, call, req.Header, call.Provider)
+		if credErr != nil {
+			reason := "INGRESS_CREDENTIAL_DENIED:" + strings.TrimSpace(credErr.Error())
+			metric.ObserveChannelCall(model.ChannelCHTTPS)
+			metric.ObserveChannelDenied(model.ChannelCHTTPS)
+			if auditLogger != nil {
+				auditLogger.Log(auditEventFromCall(state.Config(), call, model.Deny, reason, 0))
+			}
+			_ = writeMITMJSONResponse(clientTLS, http.StatusForbidden, "indie blocked request: "+reason)
+			if req.Close {
+				return nil
+			}
+			continue
+		}
+		if boundSelection, ok, err := resolveCredentialBoundUpstream(state.Config(), credential); err == nil && ok {
+			call.Identity["upstream_profile_id"] = strings.TrimSpace(boundSelection.ProfileID)
+			call.Identity["route_source"] = strings.TrimSpace(boundSelection.Source)
+			call.Identity["route_id"] = strings.TrimSpace(boundSelection.RouteID)
+		}
 		modelName, _, _ := classifySingleEntryPayload(req.URL.Path, reqBody)
 		call.Identity["original_target_host"] = host
 		call.Identity["original_target_port"] = port
@@ -2245,7 +2280,7 @@ func mitmTLSRequestLoop(
 		if strings.TrimSpace(modelName) != "" {
 			call.Identity["model"] = strings.TrimSpace(modelName)
 		}
-		upstreamTarget, routeErr := resolveMITMUpstreamTarget(state.Config(), host, port, call.APIKey, modelName, req.URL.Path, req.URL.RawQuery)
+		upstreamTarget, routeErr := resolveMITMUpstreamTargetWithCredential(state.Config(), credential, host, port, call.APIKey, modelName, req.URL.Path, req.URL.RawQuery)
 		if routeErr != nil {
 			reason := "UPSTREAM_GOVERNANCE_ROUTE_NOT_FOUND:" + strings.TrimSpace(routeErr.Error())
 			metric.ObserveChannelCall(model.ChannelCHTTPS)

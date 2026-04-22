@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"indie/internal/approval"
+	"indie/internal/consoleauth"
 	"indie/internal/cost"
 	"indie/internal/model"
+	"indie/internal/runtimeconfig"
 	"indie/internal/semantic"
 )
 
@@ -93,6 +95,69 @@ func TestHandleAuthLoginRejectsBadToken(t *testing.T) {
 	s.handleAuthLogin(rr, req)
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+}
+
+func TestWithAuthLegacyTokenViewerPassesAdminWrapper(t *testing.T) {
+	s := &Server{accessToken: "secret-token"}
+	h := s.withAuth(s.withAdmin(func(w http.ResponseWriter, r *http.Request) {
+		viewer, ok := viewerFromContext(r.Context())
+		if !ok {
+			t.Fatal("expected viewer in request context")
+		}
+		if !isLegacyTokenViewer(viewer) {
+			t.Fatalf("expected legacy token viewer, got %#v", viewer)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	req.AddCookie(&http.Cookie{Name: authCookieName, Value: "secret-token"})
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d", rr.Code)
+	}
+}
+
+func TestHandleAuthMeReturnsLegacyTokenMode(t *testing.T) {
+	s := &Server{accessToken: "secret-token"}
+	h := s.withAuth(s.handleAuthMe)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	req.AddCookie(&http.Cookie{Name: authCookieName, Value: "secret-token"})
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if payload["mode"] != "token" {
+		t.Fatalf("expected token mode, got %#v", payload["mode"])
+	}
+	if payload["legacy_token"] != true {
+		t.Fatalf("expected legacy_token=true, got %#v", payload["legacy_token"])
+	}
+}
+
+func TestWithAdminRejectsMemberViewer(t *testing.T) {
+	s := &Server{}
+	h := s.withAdmin(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	req = withViewer(req, consoleauth.Viewer{User: runtimeconfig.ConsoleUser{ID: 42, Username: "member-a", Role: runtimeconfig.ConsoleUserRoleMember}})
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
 	}
 }
 

@@ -173,6 +173,7 @@ if ! grep -q 'indie_tool_calls_qps' <<<"${PROM_TEXT}"; then
 fi
 
 echo "[7/7] PASS"
-echo "Dashboard: http://127.0.0.1:${PORT}/?token=${TOKEN}"
+echo "Dashboard: http://127.0.0.1:${PORT}/"
+echo "Compatibility access token: ${TOKEN}"
 echo "api/metrics: ${METRICS_JSON}"
 echo "api/audits/verify: ${VERIFY_JSON}"
