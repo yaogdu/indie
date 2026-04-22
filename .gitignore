@@ -7,3 +7,4 @@ audit.db.bak.*
 bin/
 certs/*.crt
 certs/*.key
+.DS_Store
