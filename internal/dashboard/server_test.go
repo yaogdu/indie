@@ -1014,8 +1014,8 @@ func TestHandleUISchemaIncludesUpstreamGovernanceEndpoint(t *testing.T) {
 	if schema.Endpoints["upstream_governance"] != "/api/upstream/governance" {
 		t.Fatalf("expected upstream_governance endpoint, got %q", schema.Endpoints["upstream_governance"])
 	}
-	if schema.Endpoints["transparent_interception"] != "/api/transparent/interception" {
-		t.Fatalf("expected transparent_interception endpoint, got %q", schema.Endpoints["transparent_interception"])
+	if _, ok := schema.Endpoints["transparent_interception"]; ok {
+		t.Fatalf("expected transparent_interception endpoint to be hidden from UI schema")
 	}
 }
 

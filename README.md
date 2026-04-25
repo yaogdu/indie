@@ -4,16 +4,17 @@
 
 ![Go 1.23](https://img.shields.io/badge/Go-1.23-00ADD8?logo=go&logoColor=white)
 ![Platforms macOS/Linux](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux-1f6feb)
-![Ingress base_url-proxy-transparent](https://img.shields.io/badge/Ingress-base__url%20%7C%20proxy%20%7C%20transparent-0f766e)
+![Version 0.1.0](https://img.shields.io/badge/Version-0.1.0-111827)
+![Ingress base_url-proxy](https://img.shields.io/badge/Ingress-base__url%20%7C%20proxy-0f766e)
 ![Runtime DB-backed](https://img.shields.io/badge/Runtime-DB--backed-7c3aed)
 ![Cluster active-active](https://img.shields.io/badge/Cluster-active--active-b45309)
 
-indie 是一个面向 Agent / LLM 客户端的流量治理网关。它把 `base_url`、显式代理、透明拦截、MCP 子进程和主机侧事件统一收敛到同一套策略、审批、审计、成本归因和 Dashboard 里，并支持从单机工作站平滑演进到 `Postgres + Redis` 的 active-active 集群。
+indie `0.1.0` 是一个面向 Agent / LLM 客户端的流量治理网关。它把 `base_url`、显式代理、MCP 子进程和主机侧事件统一收敛到同一套策略、审批、审计、成本归因和 Dashboard 里，并支持从单机工作站平滑演进到 `Postgres + Redis` 的 active-active 集群。
 
 ## 适合什么场景
 
 - 想把 Codex、Claude Code、MCP 工具调用和通用 LLM HTTP 流量纳入统一治理
-- 想同时支持 `base_url`、`explicit_proxy`、`transparent_interception` 三种接入方式
+- 想同时支持 `base_url` 与 `explicit_proxy` 两种稳定接入方式
 - 想把运行时配置从多份 YAML 升级成 Dashboard + shared DB 的团队共享模型
 - 想先单机使用，再扩到带负载均衡的 active-active 集群
 - 想统一做访问控制、凭证资产管理、准入治理、审计和成本看板
@@ -21,7 +22,7 @@ indie 是一个面向 Agent / LLM 客户端的流量治理网关。它把 `base_
 ## 主要能力
 
 - 多入口接入：`L-IPC`、`L-HTTP`、`C-HTTPS`、`HOST-GUARD`
-- 多接入模式：`base_url`、`explicit_proxy`、`transparent_interception`
+- 多接入模式：`base_url`、`explicit_proxy`
 - 统一路由：协议自动识别、upstream profiles、route rules、default profile
 - 统一治理：策略引擎、HITL 审批、语义漂移检测、fail strategy
 - 统一观测：Traffic Logs、Audit Timeline、Cost Analytics、Approvals、Operations
@@ -30,12 +31,10 @@ indie 是一个面向 Agent / LLM 客户端的流量治理网关。它把 `base_
 - 团队基线：Runtime Baseline 导出 / 迁移 / 推广
 - 单机与集群：单机可直接运行；集群可做 active-active + shared state
 
-## 架构图
+## 架构说明
 
-![indie 架构图预览](docs/rendered/indie-architecture-overview.zh.preview.svg)
-
+- 文档总览：[docs/DOCS.md](docs/DOCS.md)
 - 架构说明页：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- SVG 原图：[docs/indie-architecture-overview.zh.svg](docs/indie-architecture-overview.zh.svg)
 - 英文版本：[docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
 
 ## 快速开始
@@ -102,19 +101,17 @@ make cluster-local-status
 部署建议：
 - 单机：`Redis` 可选，`Postgres` 可选
 - 集群：推荐 `Postgres + Redis` 都具备
-- transparent interception 规则是节点本地规则，不应经 LB 统一下发到共享入口
 
-## 三种接入方式
+## 两种接入方式
 
 | 模式 | 适用场景 | 接入点 | 特点 |
 | --- | --- | --- | --- |
 | `base_url` | OpenAI-compatible 客户端、统一单入口 | `L-HTTP` | 最直接、最稳定，推荐优先使用 |
 | `explicit_proxy` | Codex、Claude Code、通用 HTTPS 流量 | `C-HTTPS` | 保留客户端原有 provider 语义，便于治理 CONNECT / MITM |
-| `transparent_interception` | 本机侧最少侵入接入 | 节点本地透明规则 + `C-HTTPS` | 运维要求最高，更适合作为受控 rollout 能力 |
 
 ### `base_url`
 
-把客户端 `base_url` 指向 indie 的 `L-HTTP`，由 `routing.upstream_governance` 决定真实上游。
+把客户端 `base_url` 指向 indie 的 `L-HTTP`。默认由 `single_entry.protocol_routes` 决定真实上游；需要多上游治理时，再由 `routing.upstream_governance` 做覆盖。
 
 ### `explicit_proxy`
 
@@ -123,26 +120,21 @@ make cluster-local-status
 Codex CLI 可以直接用仓库自带包装脚本：
 
 ```bash
-bash ./scripts/codex_via_indie.sh
+bash ./scripts/codex_via_indie.sh --bootstrap
 ```
 
-### `transparent_interception`
+它会把当前 Codex provider 的 `base_url` 同步到 indie 的 `single_entry openai_compatible` 路由，并只对这次 Codex 进程临时改成 `http://127.0.0.1:17780`，不会再导出全局 `HTTP_PROXY/HTTPS_PROXY`。如果之前残留了透明拦截时代的 `upstream_governance` 配置，脚本也会默认关闭它，避免 `api_key route not found`。
 
-transparent interception 已实现，但更适合作为本机或受控节点能力逐步启用。推荐流程：
-
-1. 在 Dashboard 的 `Settings -> Transparent Interception` 中配置目标域名和 listener
-2. 用 helper 脚本做 readiness 校验
-3. 先 dry-run 预览规则，再真正启用
-4. 验证流量是否进入 `Traffic Logs`
-
-示例：
+只想先拉起服务、不立即进入 Codex 时，可用：
 
 ```bash
-bash ./scripts/transparent_interception.sh validate \
-  --mode auto \
-  --listener 127.0.0.1:17781 \
-  --targets api.openai.com,api.anthropic.com \
-  --json
+bash ./scripts/codex_via_indie.sh --bootstrap-only
+```
+
+已有 Codex 会话可直接恢复：
+
+```bash
+bash ./scripts/codex_via_indie.sh resume --last
 ```
 
 ## Dashboard-first 治理模型
@@ -151,7 +143,8 @@ indie 现在的推荐操作路径是先登录 Dashboard，而不是先改 YAML�
 
 主要入口：
 - `Access Control`：用户、角色、凭证资产、ingress admission 治理
-- `Settings`：runtime docs、upstream governance、transparent interception、policy.active
+- `Upstream Governance`：upstream profiles、route rules、default profile
+- `Settings`：runtime docs、policy.active、常规运行时设置
 - `Runtime Baseline`：把当前共享治理状态导出为可推广的 SQL bundle
 - `Operations`：cluster support、coordination、node inventory、版本状态
 
@@ -181,7 +174,7 @@ ingress admission 支持两种典型模式：
 
 ## 上游治理
 
-`Settings -> Upstream Governance` 是三种接入模式共享的主路由层。
+`Upstream Governance` 页面是多接入模式共享的主路由层。
 
 推荐配置顺序：
 
@@ -193,7 +186,8 @@ ingress admission 支持两种典型模式：
 常见起点：
 - `api_key + model -> profile`
 - `repo + provider -> profile`
-- 只有简单单上游时先配置 `default_profile`
+- 只有简单单上游时，优先只配置 `single_entry.protocol_routes`
+- 已经进入多上游治理时，再引入 `default_profile`
 
 ## 运行时迁移与发布产物
 
@@ -239,8 +233,9 @@ make walkthrough-cluster-local
 
 ## 文档导航
 
-README 已覆盖主功能和主使用路径，以下文档提供更深入的参考：
+README 已覆盖主功能和主使用路径，以下文档按“总览 -> 使用 -> 设计 -> 运维”继续展开：
 
+- 文档总览：[docs/DOCS.md](docs/DOCS.md)
 - 日常使用与验证：[USAGE.md](USAGE.md)
 - 发布说明：[CHANGELOG.md](CHANGELOG.md)
 - 架构图与结构说明：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
@@ -257,11 +252,9 @@ README 已覆盖主功能和主使用路径，以下文档提供更深入的参�
 - 文档中的地址、token、key 均使用占位示例，不代表真实生产值
 - Dashboard 推荐使用本地账号登录；URL query token 仅作为兼容引导手段
 - 运行时产物不应提交到 Git，例如 `bin/`、`audit.db*`、`.indie_dashboard_token`、本地 CA 证书与私钥
-- transparent interception 属于高权限能力，启用前请先验证宿主机平台和证书信任链
 
 ## 当前边界
 
 - 当前平台范围：macOS / Linux
 - Windows 不在当前范围内
-- transparent interception 更适合本机或受控节点，不适合作为共享 LB 层的统一能力
 - `L-IPC` 与 `HOST-GUARD` 仍然是 node-local 通道

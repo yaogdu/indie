@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# DEPRECATED: transparent interception is no longer a public indie onboarding path.
+# Kept only for compatibility and internal diagnostics.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,6 +21,7 @@ JSON_MODE=0
 DRY_RUN=0
 SKIP_HEALTH_CHECK=0
 EXCLUDE_UID=""
+PF_ANCHOR="com.indie.transparent"
 
 COMMANDS=()
 WARNINGS=()
@@ -30,6 +33,9 @@ RULES_ACTIVE_NOTE=""
 
 usage() {
   cat <<'USAGE'
+DEPRECATED: transparent interception is no longer a supported public entry path.
+Prefer stable `base_url` or explicit proxy onboarding instead.
+
 Usage:
   bash ./scripts/transparent_interception.sh <validate|render|enable|disable|status> [options]
 
@@ -141,7 +147,11 @@ helper_socket_path() {
     return 0
   fi
   local uid=""
-  uid="$(id -u 2>/dev/null || true)"
+  if [[ -n "${SUDO_UID:-}" ]] && [[ "${SUDO_UID}" =~ ^[0-9]+$ ]]; then
+    uid="${SUDO_UID}"
+  else
+    uid="$(id -u 2>/dev/null || true)"
+  fi
   if [[ -n "$uid" ]]; then
     printf '/var/run/indie-transparent-helper-%s.sock' "$uid"
   fi
@@ -215,6 +225,10 @@ detect_platform() {
 }
 
 PLATFORM="$(detect_platform)"
+if [[ "$PLATFORM" == "darwin" ]]; then
+  # /etc/pf.conf on macOS evaluates only com.apple/* anchors by default.
+  PF_ANCHOR="com.apple/indie.transparent"
+fi
 
 resolve_mode() {
   case "$MODE" in
@@ -284,8 +298,47 @@ have_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+listener_is_listening() {
+  if [[ -z "$LISTENER_PORT" ]]; then
+    return 1
+  fi
+  if have_cmd lsof; then
+    if lsof -nP -iTCP:"${LISTENER_PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  if have_cmd netstat; then
+    if netstat -anp tcp 2>/dev/null | awk -v port=".${LISTENER_PORT}" '$1 ~ /^tcp/ && $4 ~ port"$" && $6 == "LISTEN" { found=1 } END { exit found ? 0 : 1 }'; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+target_has_ipv6_answer() {
+  local target="$1"
+  local output=""
+  case "$PLATFORM" in
+    darwin)
+      if have_cmd dscacheutil; then
+        output="$(dscacheutil -q host -a name "$target" 2>/dev/null | awk '/ipv6_address/ {print $2}' | sort -u || true)"
+        [[ -n "$output" ]] && return 0
+      fi
+      ;;
+    linux)
+      if have_cmd getent; then
+        output="$(getent ahostsv6 "$target" 2>/dev/null | awk '{print $1}' | sort -u || true)"
+        [[ -n "$output" ]] && return 0
+      fi
+      ;;
+  esac
+  return 1
+}
+
 resolve_ips_for_target() {
   local target="$1"
+  local combined=""
+  local results=""
   if [[ "$target" == *"*"* ]]; then
     return 2
   fi
@@ -296,25 +349,57 @@ resolve_ips_for_target() {
   case "$PLATFORM" in
     linux)
       if have_cmd getent; then
-        getent ahostsv4 "$target" | awk '{print $1}' | sort -u
-        return 0
+        combined="$(getent ahostsv4 "$target" 2>/dev/null | awk '{print $1}' | sort -u || true)"
+        if [[ -n "$combined" ]]; then
+          results="${results}"$'\n'"${combined}"
+        fi
       fi
       ;;
     darwin)
+      if have_cmd dig; then
+        local dig_output=""
+        local dig_round=""
+        # api.openai.com commonly returns different A records across queries.
+        # Sample more than once so PF rules cover the address Codex actually dials.
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+          dig_round="$(dig +short "$target" A 2>/dev/null | awk 'NF {print $1}' | sort -u || true)"
+          if [[ -n "$dig_round" ]]; then
+            if [[ -n "$dig_output" ]]; then
+              dig_output="${dig_output}"$'\n'"${dig_round}"
+            else
+              dig_output="${dig_round}"
+            fi
+          fi
+        done
+        dig_output="$(printf '%s\n' "$dig_output" | awk 'NF {print $1}' | sort -u || true)"
+        if [[ -n "$dig_output" ]]; then
+          results="${results}"$'\n'"${dig_output}"
+        fi
+      fi
       if have_cmd dscacheutil; then
-        dscacheutil -q host -a name "$target" | awk '/ip_address/ {print $2}' | sort -u
-        return 0
+        combined="$(dscacheutil -q host -a name "$target" 2>/dev/null | awk '/ip_address/ {print $2}' | sort -u || true)"
+        if [[ -n "$combined" ]]; then
+          results="${results}"$'\n'"${combined}"
+        fi
       fi
       ;;
   esac
   if have_cmd python3; then
-    python3 - <<'PY' "$target"
+    combined="$(python3 - <<'PY' "$target"
 import socket, sys
 host = sys.argv[1]
 ips = sorted({item[4][0] for item in socket.getaddrinfo(host, None, family=socket.AF_INET)})
 for ip in ips:
     print(ip)
 PY
+)"
+    if [[ -n "$combined" ]]; then
+      results="${results}"$'\n'"${combined}"
+    fi
+  fi
+  results="$(printf '%s\n' "$results" | awk 'NF {print $1}' | sort -u || true)"
+  if [[ -n "$results" ]]; then
+    printf '%s\n' "$results"
     return 0
   fi
   return 1
@@ -367,8 +452,15 @@ build_rule_plan() {
       for ip in "${RESOLVED_IPS[@]}"; do
         printf 'rdr pass on lo0 inet proto tcp from any to %s port 443 -> 127.0.0.1 port %s\n' "$ip" "$LISTENER_PORT" >> "$anchor_file"
       done
-      add_cmd "pfctl -E >/dev/null 2>&1 || true"
-      add_cmd "pfctl -a com.indie.transparent -f ${anchor_file}"
+      for ip in "${RESOLVED_IPS[@]}"; do
+        if [[ -n "$EXCLUDE_UID" ]]; then
+          printf 'pass out route-to (lo0 127.0.0.1) inet proto tcp from any to %s port 443 user != %s keep state\n' "$ip" "$EXCLUDE_UID" >> "$anchor_file"
+        else
+          printf 'pass out route-to (lo0 127.0.0.1) inet proto tcp from any to %s port 443 keep state\n' "$ip" >> "$anchor_file"
+        fi
+      done
+      add_cmd "pfctl -q -E >/dev/null 2>&1 || true"
+      add_cmd "pfctl -q -a ${PF_ANCHOR} -f ${anchor_file} >/dev/null 2>&1"
       ;;
   esac
 }
@@ -385,7 +477,7 @@ build_disable_plan() {
       add_cmd "nft delete table inet indie_transparent >/dev/null 2>&1 || true"
       ;;
     macos_pf)
-      add_cmd "pfctl -a com.indie.transparent -F all >/dev/null 2>&1 || true"
+      add_cmd "pfctl -q -a ${PF_ANCHOR} -F all >/dev/null 2>&1 || true"
       ;;
   esac
 }
@@ -406,7 +498,7 @@ rules_active() {
     macos_pf)
       if have_cmd pfctl; then
         local pf_output=""
-        if pf_output="$(pfctl -a com.indie.transparent -s rules 2>&1 >/dev/null)"; then
+        if pf_output="$(pfctl -a ${PF_ANCHOR} -s rules 2>&1 >/dev/null)"; then
           return 0
         fi
         if [[ "$pf_output" == *"Permission denied"* ]]; then
@@ -428,12 +520,22 @@ perform_health_check() {
     return 1
   fi
   if have_cmd curl; then
-    if curl -fsS --max-time 2 "$HEALTH_URL" >/dev/null; then
+    if curl -fsS --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; then
       LAST_HEALTH_RESULT="ok"
+      return 0
+    fi
+    if [[ "$MODE_RESOLVED" == "macos_pf" ]] && listener_is_listening; then
+      LAST_HEALTH_RESULT="listening"
+      add_warning "direct /healthz probe failed; falling back to local listener check for macOS transparent mode"
       return 0
     fi
     LAST_HEALTH_RESULT="failed"
     return 1
+  fi
+  if [[ "$MODE_RESOLVED" == "macos_pf" ]] && listener_is_listening; then
+    LAST_HEALTH_RESULT="listening"
+    add_warning "curl unavailable; falling back to local listener check for macOS transparent mode"
+    return 0
   fi
   LAST_HEALTH_RESULT="unsupported"
   return 1
@@ -498,6 +600,9 @@ validate_common() {
       continue
     fi
     RESOLVED_IPS+=("${target_ips[@]}")
+    if target_has_ipv6_answer "$target"; then
+      add_warning "target ${target} has IPv6 DNS answers; current transparent rules install IPv4 interception only and dual-stack clients may bypass"
+    fi
   done
 
   if ! perform_health_check; then

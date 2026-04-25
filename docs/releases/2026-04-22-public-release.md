@@ -4,15 +4,15 @@
 
 Recommended tag:
 
-`v0.9.0`
+`v0.1.0`
 
 Recommended GitHub release title:
 
-`v0.9.0: Public Release of indie`
+`v0.1.0: Public Release of indie`
 
 Recommended short description:
 
-`Unified Agent and LLM traffic governance with base_url, explicit proxy, transparent interception, Dashboard-first runtime management, and active-active cluster support.`
+`Unified Agent and LLM traffic governance with base_url, explicit proxy, Dashboard-first runtime management, and active-active cluster support.`
 
 Recommended one-line summary for the GitHub release form:
 
@@ -26,13 +26,13 @@ Suggested release title:
 
 Suggested tag examples:
 
-- `v0.9.0`
-- `v0.9.0-public`
+- `v0.1.0`
+- `v0.1.0-public`
 - `public-release-2026-04-22`
 
 ---
 
-indie is an Agent and LLM traffic governance gateway that unifies `base_url`, explicit proxying, transparent interception, MCP subprocess flows, and host-side events into one policy, approval, audit, cost, and dashboard plane.
+indie is an Agent and LLM traffic governance gateway that unifies `base_url`, explicit proxying, MCP subprocess flows, and host-side events into one policy, approval, audit, cost, and dashboard plane.
 
 This public release snapshot includes the current verified implementation path for:
 
@@ -46,13 +46,10 @@ This public release snapshot includes the current verified implementation path f
 
 ### Unified ingress modes
 
-indie now supports three ingress models in one product:
+indie now supports two public ingress models in one product:
 
 - `base_url`
 - `explicit_proxy`
-- `transparent_interception`
-
-These modes converge into the same governance and observability pipeline instead of fragmenting traffic across unrelated tools or local-only scripts.
 
 ### Unified governance and observability
 
@@ -81,7 +78,6 @@ That includes the practical operating path for:
 - upstream profiles
 - route rules
 - default profile selection
-- transparent interception onboarding documents
 - policy activation and runtime baseline export
 
 ### Access control and ingress admission
@@ -161,11 +157,12 @@ make cluster-docker-status
 
 ## Documentation
 
+- docs overview: `docs/DOCS.md` / `docs/DOCS.en.md`
 - Chinese README: `README.md`
 - English README: `README.en.md`
 - changelog: `CHANGELOG.md`
 - architecture: `docs/ARCHITECTURE.md` / `docs/ARCHITECTURE.en.md`
-- usage: `USAGE.md`
+- usage: `USAGE.md` / `USAGE.en.md`
 - operations: `docs/OPERATIONS.md`
 - cluster deployment: `docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md`
 - control plane operations: `docs/CONTROL_PLANE.md`
@@ -174,8 +171,6 @@ make cluster-docker-status
 
 - supported platforms: macOS and Linux
 - Windows is currently out of scope
-- `transparent_interception` is implemented, but should be treated as a controlled workstation or node-local rollout feature
-- in clustered deployments, transparent redirect rules should target each node's local `C-HTTPS` listener rather than the shared load balancer
 
 ## Upgrade and operator notes
 

@@ -1,4 +1,14 @@
-# indie P0 运行手册
+# indie 运行手册
+
+适用版本：`0.1.0`
+
+这份文档聚焦运行、验收、回滚与发布门禁。
+
+推荐阅读顺序：
+
+- 产品总述先看 [README.md](../README.md)
+- 日常使用先看 [USAGE.md](../USAGE.md)
+- 文档导航总览看 [文档导航](DOCS.md)
 
 ## 1. 启动方式
 
@@ -279,12 +289,6 @@ make perf-baseline
   2. 若文件损坏，备份后重建
   3. 重新启动并确认 `/readyz` 恢复 200
 
-### 6.3 审批太快超时（HITL_TIMEOUT）
-
-- 调整 `approval.timeout_seconds`（例如 `300`）
-- 如需完全由人工决定，可配置 `approval.timeout_seconds: 0`（不自动超时）
-- 配置支持热更新，修改 `indie.yaml` 后可触发 reload（`SIGUSR1` 或 fsnotify）
-
 ### 6.2 审计链校验失败
 
 - 现象：`/api/audits/verify` 返回 `ok=false`
@@ -293,6 +297,12 @@ make perf-baseline
   1. 立即导出审计快照保全
   2. 记录 `broken_id` 并对比备份
   3. 检查运行环境是否存在非授权写入
+
+### 6.3 审批太快超时（HITL_TIMEOUT）
+
+- 调整 `approval.timeout_seconds`（例如 `300`）
+- 如需完全由人工决定，可配置 `approval.timeout_seconds: 0`（不自动超时）
+- 配置支持热更新，修改 `indie.yaml` 后可触发 reload（`SIGUSR1` 或 fsnotify）
 
 ## 7. 建议的生产最小配置
 
@@ -406,7 +416,7 @@ go build -o ./bin/control-plane ./cmd/control-plane
 - [ ] BYO-CA：拒绝本地可恢复私钥，支持 KMS/HSM 或 ephemeral
 - [ ] 预检熔断：`5/10m` 超时触发 `300s fail-closed`，恢复可观测
 
-## 11. Host-Guard 与透明接入（仅 macOS/Linux）
+## 11. Host-Guard 与系统代理接入（仅 macOS/Linux）
 
 平台边界：
 
@@ -426,7 +436,7 @@ host_guard:
   fail_strategy: fail_closed
 ```
 
-macOS 透明代理接入：
+macOS 系统代理接入：
 
 ```bash
 bash ./scripts/macos_proxy_on.sh --ready-url http://127.0.0.1:17781/healthz
@@ -434,7 +444,7 @@ bash ./scripts/macos_proxy_on.sh --ready-url http://127.0.0.1:17781/healthz
 bash ./scripts/macos_proxy_off.sh
 ```
 
-Linux 透明代理接入：
+Linux 系统代理接入：
 
 ```bash
 bash ./scripts/linux_proxy_on.sh --ready-url http://127.0.0.1:17781/healthz
@@ -456,7 +466,7 @@ bash ./scripts/host_guard_exec.sh --session-id s-demo -- rm -rf ./tmp
 
 ## 12. Host-Guard 回滚方案（保留网关三通道）
 
-目标：只关闭 host-guard 与透明接入，不影响 `L-IPC/L-HTTP/C-HTTPS` 继续工作。
+目标：只关闭 host-guard，不影响 `L-IPC/L-HTTP/C-HTTPS` 继续工作。
 
 1. 关闭 host-guard（可热更新）：
    - `host_guard.enabled=false`
@@ -471,7 +481,7 @@ bash ./scripts/host_guard_exec.sh --session-id s-demo -- rm -rf ./tmp
    - `HOST-GUARD` 状态为 `disabled`
    - `L-IPC/L-HTTP/C-HTTPS` 状态仍为 `ready` 或 `starting`
 
-## 10. Cluster Active-Active Runbook
+## 13. Cluster Active-Active Runbook
 
 支持口径：
 

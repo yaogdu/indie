@@ -2,13 +2,13 @@
 
 This file tracks public-release level changes that are useful for GitHub releases, upgrade notes, and external readers.
 
-## 2026-04-22 Public Release Snapshot
+## 2026-04-22 Public Release Snapshot (`0.1.0`)
 
 GitHub Release draft: `docs/releases/2026-04-22-public-release.md`
 
 ### Highlights
 
-- Added three production-facing ingress modes in one product: `base_url`, `explicit_proxy`, and `transparent_interception`.
+- Added two production-facing ingress modes in one product: `base_url` and `explicit_proxy`.
 - Unified `L-IPC`, `L-HTTP`, `C-HTTPS`, and `HOST-GUARD` behind one governance, audit, cost, and Dashboard plane.
 - Added protocol-aware upstream routing with DB-backed upstream profiles, route rules, and default profile selection.
 - Added Dashboard-first runtime governance, including runtime documents stored in shared DB instead of long-lived multi-node YAML editing.
@@ -44,8 +44,6 @@ The planned scope for this release snapshot is complete, including:
 
 - Supported platforms: macOS and Linux.
 - Windows is currently out of scope.
-- `transparent_interception` is implemented, but should be treated as a controlled workstation or node-local rollout feature.
-- In clustered deployments, transparent redirect rules should target each node's local `C-HTTPS` listener rather than the shared load balancer.
 
 ### Recommended First Commands
 

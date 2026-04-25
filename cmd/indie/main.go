@@ -19,7 +19,7 @@ import (
 	"indie/internal/transparenthelper"
 )
 
-const version = "0.4.0-p0"
+const version = "0.1.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -189,8 +189,6 @@ Usage:
   indie policy validate [--file ./policy.default.yaml]
   indie policy test [--file ./policy.default.yaml] [--payload "rm -rf /tmp"]
   indie runtime migrate [--config ./indie.yaml] [--strip-yaml=true]
-  indie transparent-helper serve [--socket PATH] [--owner-uid UID] [--owner-gid GID] [--script PATH]
-  indie transparent-helper <status|validate|render|enable|disable> [--socket PATH] [--mode auto] [--listener 127.0.0.1:17781] [--targets host1,host2] [--json]
   indie version
 `)
 }
@@ -254,7 +252,7 @@ func runTransparentHelperServe(args []string) error {
 	socketPath := flagSet.String("socket", transparenthelper.DefaultSocketPath(), "unix socket path")
 	ownerUID := flagSet.Int("owner-uid", os.Getuid(), "uid that should own the socket")
 	ownerGID := flagSet.Int("owner-gid", os.Getgid(), "gid that should own the socket")
-	scriptPath := flagSet.String("script", transparenthelper.DefaultScriptPath(), "transparent interception script path")
+	scriptPath := flagSet.String("script", transparenthelper.DefaultScriptPath(), "deprecated compatibility script path")
 	if err := flagSet.Parse(args); err != nil {
 		return err
 	}

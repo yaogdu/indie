@@ -266,7 +266,7 @@ func (s *Service) runScriptAction(ctx context.Context, action string, req Reques
 		return Result{OK: false, Action: action, Message: "helper_script_empty_output"}, errors.New("transparent helper script returned empty output")
 	}
 	var result Result
-	if decodeErr := json.Unmarshal([]byte(trimmed), &result); decodeErr != nil {
+	if decodeErr := decodeResult(trimmed, &result); decodeErr != nil {
 		if err != nil {
 			return Result{OK: false, Action: action, Message: strings.TrimSpace(trimmed)}, fmt.Errorf("decode helper script output: %w", err)
 		}
@@ -302,6 +302,17 @@ func RenderOutput(w io.Writer, action string, jsonMode bool, result Result) erro
 		return err
 	}
 	return nil
+}
+
+func decodeResult(raw string, result *Result) error {
+	trimmed := strings.TrimSpace(raw)
+	if err := json.Unmarshal([]byte(trimmed), result); err == nil {
+		return nil
+	}
+	if idx := strings.LastIndex(trimmed, "\n{"); idx >= 0 {
+		return json.Unmarshal([]byte(strings.TrimSpace(trimmed[idx+1:])), result)
+	}
+	return json.Unmarshal([]byte(trimmed), result)
 }
 
 func ParseTargetsCSV(raw string) []string {

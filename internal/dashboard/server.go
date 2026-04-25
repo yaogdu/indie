@@ -2077,7 +2077,6 @@ func defaultUISchema() uiSchema {
 			"config_versions":          "/api/config/versions",
 			"runtime_baseline":         "/api/runtime/baseline",
 			"upstream_governance":      "/api/upstream/governance",
-			"transparent_interception": "/api/transparent/interception",
 			"config_rollback":          "/api/config/rollback",
 			"policy_suggestions":       "/api/policy/suggestions",
 			"policy_promote":           "/api/policy/suggestions/promote",

@@ -233,7 +233,7 @@ bash ./scripts/check_cluster_support.sh \
 
 - 若 `routing.upstream_governance.enabled=true`，single-entry 优先按命名 profile / route rules / client bindings 决策上游。
 - 若 governance 未启用，才回退到兼容层 `channels.single_entry.protocol_routes`。
-- 团队建议在 Dashboard `Settings -> Upstream Governance` 里集中编辑，而不是分散修改 worker YAML。
+- 团队建议在 Dashboard `Upstream Governance` 页面集中编辑，而不是分散修改 worker YAML。
 
 ### 5.2 Claude Code / C-HTTPS 代理接入
 
@@ -250,18 +250,7 @@ bash ./scripts/check_cluster_support.sh \
 - 代理 / MITM 流量现在会沿用同一套 upstream governance 规则，而不再只依赖 CONNECT 原目标。
 - Dashboard 的 `Traffic Logs / Audit Timeline` 会保留 `ingress_mode=explicit_proxy`、原目标、命中的 upstream profile 与 route source。
 
-### 5.3 Transparent Interception（集群 rollout 边界）
-
-cluster runtime 已包含 `onboarding.transparent_interception` 的 DB 文档、Dashboard 状态面板、版本历史、平台 helper、真实透明 TLS 数据面与 readiness 评估。
-
-在集群场景下，仍有这些边界需要明确：
-
-- 仅支持 macOS / Linux，Windows 不在范围内。
-- 透明接入规则应落在各节点本机，并指向该节点自身的 `C-HTTPS` 监听地址，而不是 LB 地址。
-- 更适合作为受控 rollout 能力逐步启用，而不是一开始对所有目标域名全量开启。
-- `fail_open_policy` 建议结合节点健康检查一起使用，避免把流量卡在异常 listener 前。
-
-### 5.4 Dashboard 观测
+### 5.3 Dashboard 观测
 
 任一 worker dashboard 中应可看到：
 

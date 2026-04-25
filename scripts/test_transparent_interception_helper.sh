@@ -63,7 +63,17 @@ fi
 exit 0
 '
 
+write_stub "lsof" '
+if [[ "${1:-}" == "-nP" ]]; then
+  echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"
+  echo "indie 123 user 60u IPv4 0 0 TCP 127.0.0.1:17781 (LISTEN)"
+  exit 0
+fi
+exit 1
+'
+
 export PATH="${BIN_DIR}:${PATH}"
+export INDIE_TRANSPARENT_HELPER_DISABLE=1
 
 bash -n "${SCRIPT}"
 
@@ -86,7 +96,14 @@ assert_contains "${out}" 'redirect to :17781'
 
 out="$(bash "${SCRIPT}" render --mode macos_pf "${common_args[@]}")"
 assert_contains "${out}" '"mode":"macos_pf"'
-assert_contains "${out}" 'pfctl -a com.indie.transparent -f'
+assert_contains "${out}" 'pfctl -q -a com.apple/indie.transparent -f'
+pf_anchor="$(cat "${STATE_DIR}/transparent_interception.pf.conf")"
+assert_contains "${pf_anchor}" 'route-to (lo0 127.0.0.1)'
+
+out="$(bash "${SCRIPT}" status --mode macos_pf --listener 127.0.0.1:17781 --targets 1.1.1.1 --json --dry-run --state-dir "${STATE_DIR}")"
+assert_contains "${out}" '"ok":true'
+assert_contains "${out}" '"health_result":"listening"'
+assert_contains "${out}" 'falling back to local listener check'
 
 set +e
 out="$(bash "${SCRIPT}" validate --mode linux_iptables --listener 127.0.0.1 --targets 1.1.1.1 --skip-health-check --json --dry-run --state-dir "${STATE_DIR}" 2>/dev/null)"

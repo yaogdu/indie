@@ -161,7 +161,16 @@ process_exists() {
 can_bind_port() {
   local host="$1"
   local port="$2"
-  python - "$host" "$port" <<'PY'
+  local python_bin=""
+  if command -v python >/dev/null 2>&1; then
+    python_bin="python"
+  elif command -v python3 >/dev/null 2>&1; then
+    python_bin="python3"
+  else
+    echo "ERR:python interpreter not found" 
+    return 0
+  fi
+  "$python_bin" - "$host" "$port" <<'PY'
 import socket, sys
 host = sys.argv[1]
 port = int(sys.argv[2])

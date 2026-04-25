@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# DEPRECATED: transparent interception is no longer a public indie onboarding path.
+# Kept only for compatibility and internal diagnostics.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,11 +13,36 @@ BUILD=0
 PID_FILE="${PID_FILE:-${ROOT_DIR}/.indie.transparent_helper.pid}"
 LOG_FILE="${LOG_FILE:-${ROOT_DIR}/.indie.transparent_helper.log}"
 SOCKET_PATH="${SOCKET_PATH:-}"
-OWNER_UID="$(id -u)"
-OWNER_GID="$(id -g)"
+
+resolve_owner_uid() {
+  if [[ -n "${SUDO_UID:-}" ]] && [[ "${SUDO_UID}" =~ ^[0-9]+$ ]]; then
+    printf '%s' "${SUDO_UID}"
+    return 0
+  fi
+  id -u
+}
+
+resolve_owner_gid() {
+  if [[ -n "${SUDO_GID:-}" ]] && [[ "${SUDO_GID}" =~ ^[0-9]+$ ]]; then
+    printf '%s' "${SUDO_GID}"
+    return 0
+  fi
+  id -g
+}
+
+default_socket_path() {
+  local uid="$1"
+  printf '/var/run/indie-transparent-helper-%s.sock' "$uid"
+}
+
+OWNER_UID="$(resolve_owner_uid)"
+OWNER_GID="$(resolve_owner_gid)"
 
 usage() {
   cat <<USAGE
+DEPRECATED: transparent helper is no longer a supported public entry path.
+Prefer stable `base_url` or explicit proxy onboarding instead.
+
 Usage:
   bash ./scripts/transparent_helper.sh <up|down|status> [--build] [--socket PATH]
 USAGE
@@ -48,7 +75,7 @@ if [[ ! -x "$BIN_PATH" || "$BUILD" == "1" ]]; then
 fi
 
 if [[ -z "$SOCKET_PATH" ]]; then
-  SOCKET_PATH="$($BIN_PATH transparent-helper socket-path)"
+  SOCKET_PATH="$(default_socket_path "$OWNER_UID")"
 fi
 
 case "$ACTION" in
@@ -58,6 +85,7 @@ case "$ACTION" in
       exit 0
     fi
     sudo /bin/sh -c "nohup '$BIN_PATH' transparent-helper serve --socket '$SOCKET_PATH' --owner-uid '$OWNER_UID' --owner-gid '$OWNER_GID' --script '$ROOT_DIR/scripts/transparent_interception.sh' >> '$LOG_FILE' 2>&1 & echo \$! > '$PID_FILE'"
+    sudo chown "$OWNER_UID:$OWNER_GID" "$PID_FILE" "$LOG_FILE" >/dev/null 2>&1 || true
     for _ in $(seq 1 50); do
       if [[ -S "$SOCKET_PATH" ]]; then
         echo "transparent helper started"

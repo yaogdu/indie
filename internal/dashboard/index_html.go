@@ -1352,9 +1352,6 @@ const indexHTML = `<!doctype html>
       upstreamGovernance: null,
       upstreamGovernanceText: '',
       upstreamGovernanceDirty: false,
-      transparentInterception: null,
-      transparentInterceptionText: '',
-      transparentInterceptionDirty: false,
       autoRefreshMs: 2000,
       timer: null,
       paused: false,
@@ -1529,20 +1526,6 @@ const indexHTML = `<!doctype html>
       'Upstream governance unavailable.': '上游路由治理不可用。',
       'Refresh Governance': '刷新治理配置',
       'Save Governance': '保存治理配置',
-      'Transparent Interception': '透明接入',
-      'Track transparent redirection readiness, helper health, and target scope.': '跟踪透明重定向就绪性、helper 健康状态与目标范围。',
-      'Loading transparent interception...': '正在加载透明接入状态...',
-      'Transparent interception unavailable.': '透明接入不可用。',
-      'Refresh Transparent': '刷新透明接入',
-      'Save Transparent': '保存透明接入',
-      'Transparent saved.': '透明接入配置已保存。',
-      'Transparent validation failed: ': '透明接入校验失败：',
-      'Transparent save failed: ': '透明接入保存失败：',
-      'Activation state': '激活状态',
-      'Platform support': '平台支持',
-      'Helper status': 'Helper 状态',
-      'Target host count': '目标 Host 数',
-      'Readiness reasons': '就绪性原因',
       'Copy JSON': '复制 JSON',
       'Document JSON': '文档 JSON',
       'Governance saved.': '治理配置已保存。',
@@ -2002,6 +1985,7 @@ const indexHTML = `<!doctype html>
       setPanelHead('panel_operations', 'Operations', 'Runtime internals + channel gateway controls: proxy/reverse-proxy open/close, pricing, egress, symbol maps, process/reload, SSE analyzer.');
       setPanelHead('panel_cost', 'Cost Analytics', 'Aggregated cost view by repo and API key. Only traffic that actually traversed indie is counted here.');
       setPanelHead('panel_policy', 'Policy Ops', 'Evidence-driven policy suggestions with validate, test, apply, dismiss, and rollback controls.');
+      setPanelHead('panel_upstream', 'Upstream Governance', 'Manage DB-backed api_key + model routing profiles.');
       setPanelHead('panel_access', 'Access Control', 'Manage console accounts, credentials, and ingress admission governance.');
       setPanelHead('panel_settings', 'Settings', 'Edit config, save to YAML, and apply hot-reloadable fields instantly.');
       setSequentialText('#panel_operations .ops-card h3', [
@@ -2279,7 +2263,7 @@ const indexHTML = `<!doctype html>
 
     function availablePanelIDs() {
       if (authIsAdmin()) {
-        return ['overview', 'operations', 'cost', 'approvals', 'audits', 'traffic', 'access', 'semantic', 'history', 'policy', 'settings'];
+        return ['overview', 'operations', 'cost', 'approvals', 'audits', 'traffic', 'access', 'semantic', 'history', 'policy', 'upstream', 'settings'];
       }
       return ['overview', 'cost', 'audits', 'traffic', 'access'];
     }
@@ -2297,6 +2281,7 @@ const indexHTML = `<!doctype html>
         semantic: bilingualLabel('Semantic Alerts'),
         history: bilingualLabel('Approval History'),
         policy: bilingualLabel('Policy Ops'),
+        upstream: bilingualLabel('Upstream Governance'),
         settings: bilingualLabel('Settings')
       };
       const items = availablePanelIDs().map(function(id) {
@@ -3057,6 +3042,16 @@ const indexHTML = `<!doctype html>
       '</span>';
     }
 
+    function includeIngressHotspot(item) {
+      return auditIngressMode(item) !== 'transparent_interception';
+    }
+
+    function includeUpstreamHotspot(item) {
+      if (auditIngressMode(item) === 'transparent_interception') return false;
+      if (auditRouteSource(item) === 'global_default_profile') return false;
+      return true;
+    }
+
     function renderTrafficHotspots(filtered) {
       const root = document.getElementById('traffic_hotspots');
       if (!root) return;
@@ -3080,11 +3075,13 @@ const indexHTML = `<!doctype html>
         function(item) { return auditModel(item); },
         function(item) { return inferAuditProvider(item) || inferAuditProtocol(item) || ''; },
         6);
-      const ingresses = trafficAggRows(filtered,
+      const ingressItems = (filtered || []).filter(includeIngressHotspot);
+      const ingresses = trafficAggRows(ingressItems,
         function(item) { return auditIngressMode(item); },
         function(item) { return auditRouteSource(item) || ''; },
         6);
-      const upstreams = trafficAggRows(filtered,
+      const upstreamItems = (filtered || []).filter(includeUpstreamHotspot);
+      const upstreams = trafficAggRows(upstreamItems,
         function(item) { return auditUpstreamProfile(item); },
         function(item) { return auditRouteSource(item) || auditIngressMode(item) || ''; },
         6);
@@ -4003,23 +4000,9 @@ const indexHTML = `<!doctype html>
       renderUpstreamGovernancePanel();
     }
 
-    async function refreshTransparentInterception() {
-      if (!state.schema) return;
-      const endpoint = getPath(state.schema, 'endpoints.transparent_interception') || '/api/transparent/interception';
-      state.transparentInterception = await fetchOptionalJSON(endpoint);
-      if (!state.transparentInterceptionDirty) state.transparentInterceptionText = '';
-      renderTransparentInterceptionPanel();
-    }
-
     function upstreamGovernanceDocumentText() {
       if (state.upstreamGovernanceDirty) return String(state.upstreamGovernanceText || '');
       const payload = state.upstreamGovernance || {};
-      return JSON.stringify(payload.document || {}, null, 2);
-    }
-
-    function transparentInterceptionDocumentText() {
-      if (state.transparentInterceptionDirty) return String(state.transparentInterceptionText || '');
-      const payload = state.transparentInterception || {};
       return JSON.stringify(payload.document || {}, null, 2);
     }
 
@@ -4114,120 +4097,6 @@ const indexHTML = `<!doctype html>
       if (editor) editor.oninput = function(e) {
         state.upstreamGovernanceDirty = true;
         state.upstreamGovernanceText = String((e && e.target && e.target.value) || '');
-      };
-    }
-
-
-    async function copyTransparentInterceptionJSON() {
-      const text = transparentInterceptionDocumentText();
-      if (!text) {
-        renderStatus(bilingualLabel('Transparent interception unavailable.'), 'warn');
-        return;
-      }
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(text);
-        } else {
-          throw new Error('clipboard unavailable');
-        }
-        renderStatus(bilingualLabel('Document JSON') + ' copied');
-      } catch (err) {
-        renderStatus((err && err.message) ? err.message : String(err), 'warn');
-      }
-    }
-
-    async function saveTransparentInterception() {
-      const endpoint = getPath(state.schema, 'endpoints.transparent_interception') || '/api/transparent/interception';
-      const editor = document.getElementById('transparent_interception_text');
-      const raw = String((editor && editor.value) || state.transparentInterceptionText || '').trim();
-      let documentPayload = {};
-      try {
-        documentPayload = raw ? JSON.parse(raw) : {};
-      } catch (err) {
-        renderStatus(bilingualLabel('Transparent validation failed: ') + ((err && err.message) ? err.message : err), 'warn');
-        return;
-      }
-      try {
-        const result = await fetchJSON(endpoint, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({document: documentPayload})
-        });
-        state.transparentInterception = result || null;
-        state.transparentInterceptionText = '';
-        state.transparentInterceptionDirty = false;
-        renderTransparentInterceptionPanel();
-        await refreshRuntimeBaseline();
-        renderStatus(bilingualLabel('Transparent saved.'));
-      } catch (err) {
-        renderStatus(bilingualLabel('Transparent save failed: ') + ((err && err.message) ? err.message : err), 'warn');
-      }
-    }
-
-    function renderTransparentInterceptionPanel() {
-      const root = document.getElementById('transparent_interception_panel');
-      if (!root) return;
-      const payload = state.transparentInterception;
-      if (!payload) {
-        root.innerHTML = '<h3>' + esc(bilingualLabel('Transparent Interception')) + '</h3><div class="baseline-meta">' + esc(bilingualLabel('Loading transparent interception...')) + '</div>';
-        return;
-      }
-      if (payload.unavailable) {
-        root.innerHTML = '<h3>' + esc(bilingualLabel('Transparent Interception')) + '</h3><div class="settings-result"><span class="warn">' + esc(payload.error || bilingualLabel('Transparent interception unavailable.')) + '</span></div>';
-        return;
-      }
-      const version = payload.version || {};
-      const status = payload.status || {};
-      const reasons = Array.isArray(status.reasons) && status.reasons.length ? status.reasons.join(', ') : '-';
-      const preview = transparentInterceptionDocumentText();
-      root.innerHTML =
-        '<h3>' + esc(bilingualLabel('Transparent Interception')) + '</h3>' +
-        '<p class="settings-help">' + esc(bilingualLabel('Track transparent redirection readiness, helper health, and target scope.')) + '</p>' +
-        '<div class="baseline-summary">' +
-          '<div class="baseline-card">' +
-            '<h4>' + esc(bilingualLabel('Activation state')) + '</h4>' +
-            '<div class="runtime-row"><span class="k">state</span><span class="v">' + esc(String(status.state || '-')) + '</span></div>' +
-            '<div class="runtime-row"><span class="k">listener</span><span class="v">' + esc(String(status.listener || '-')) + '</span></div>' +
-            '<div class="runtime-row"><span class="k">version</span><span class="v">' + esc(String(version.id || '-')) + '</span></div>' +
-          '</div>' +
-          '<div class="baseline-card">' +
-            '<h4>' + esc(bilingualLabel('Platform support')) + '</h4>' +
-            '<div class="runtime-row"><span class="k">platform</span><span class="v">' + esc(String(status.platform || '-')) + '</span></div>' +
-            '<div class="runtime-row"><span class="k">mode</span><span class="v">' + esc(String(status.platform_mode || '-')) + '</span></div>' +
-            '<div class="runtime-row"><span class="k">ready</span><span class="v">' + esc(String(status.activation_ready || false)) + '</span></div>' +
-          '</div>' +
-          '<div class="baseline-card">' +
-            '<h4>' + esc(bilingualLabel('Helper status')) + '</h4>' +
-            '<div class="runtime-row"><span class="k">helper</span><span class="v">' + esc(String(status.helper_present || false)) + '</span></div>' +
-            '<div class="runtime-row"><span class="k">rules_active</span><span class="v">' + esc(String(status.rules_active || false)) + '</span></div>' +
-            '<div class="runtime-row"><span class="k">health</span><span class="v">' + esc(String(status.last_health_result || '-')) + '</span></div>' +
-            '<div class="runtime-row"><span class="k">ca</span><span class="v">' + esc(String(status.ca_ready || false)) + '</span></div>' +
-            '<div class="runtime-row"><span class="k">targets</span><span class="v">' + esc(String((status.target_hosts || []).length || 0)) + '</span></div>' +
-          '</div>' +
-        '</div>' +
-        '<div class="settings-field">' +
-          '<div class="settings-label">' + esc(bilingualLabel('Readiness reasons')) + '</div>' +
-          '<pre class="policy-report">' + esc(reasons) + '</pre>' +
-        '</div>' +
-        '<div class="baseline-toolbar">' +
-          '<button id="btn_transparent_refresh">' + esc(bilingualLabel('Refresh Transparent')) + '</button>' +
-          '<button id="btn_transparent_copy">' + esc(bilingualLabel('Copy JSON')) + '</button>' +
-          '<button id="btn_transparent_save">' + esc(bilingualLabel('Save Transparent')) + '</button>' +
-        '</div>' +
-        '<div class="settings-field">' +
-          '<div class="settings-label">' + esc(bilingualLabel('Document JSON')) + '</div>' +
-          '<textarea id="transparent_interception_text" class="settings-textarea baseline-preview">' + esc(preview) + '</textarea>' +
-        '</div>';
-      const refreshBtn = document.getElementById('btn_transparent_refresh');
-      if (refreshBtn) refreshBtn.onclick = function() { refreshTransparentInterception(); };
-      const copyBtn = document.getElementById('btn_transparent_copy');
-      if (copyBtn) copyBtn.onclick = function() { copyTransparentInterceptionJSON(); };
-      const saveBtn = document.getElementById('btn_transparent_save');
-      if (saveBtn) saveBtn.onclick = function() { saveTransparentInterception(); };
-      const editor = document.getElementById('transparent_interception_text');
-      if (editor) editor.oninput = function(e) {
-        state.transparentInterceptionDirty = true;
-        state.transparentInterceptionText = String((e && e.target && e.target.value) || '');
       };
     }
 
@@ -4364,10 +4233,6 @@ const indexHTML = `<!doctype html>
       const chttpsSystem = channelSystem.c_https || {};
       const hostGuardSystem = channelSystem.host_guard || {};
       const hostSystem = getPath(state.overview, 'system.host_guard') || {};
-      const transparent = state.transparentInterception || {};
-      const transparentDoc = (transparent && typeof transparent.document === 'object') ? transparent.document : {};
-      const transparentStatus = (transparent && typeof transparent.status === 'object') ? transparent.status : {};
-      const transparentReasons = Array.isArray(transparentStatus.reasons) && transparentStatus.reasons.length ? transparentStatus.reasons.join(', ') : '-';
       const tail =
         '<div style="margin-top:6px;border-top:1px dashed var(--line);padding-top:6px;display:grid;gap:6px;">' +
           '<div class="ops-row"><span class="k">' + esc(bilingualLabel('L-IPC Control')) + '</span><span class="v">' + toggleButton('channels.l_ipc.enabled', lipcEnabled, 'L-IPC') + '</span></div>' +
@@ -4397,21 +4262,6 @@ const indexHTML = `<!doctype html>
         ['C-HTTPS status', String(chttpsSystem.runtime_status || '-')],
         ['C-HTTPS last_error', String(chttpsSystem.last_error || '-')],
         ['MITM enabled', mitmEnabled],
-        ['Transparent enabled', String(!!transparentDoc.enabled)],
-        ['Transparent state', String(transparentStatus.state || '-')],
-        ['Transparent platform', String(transparentStatus.platform || '-')],
-        ['Transparent mode', String(transparentStatus.platform_mode || '-')],
-        ['Transparent ready', String(transparentStatus.activation_ready || false)],
-        ['Transparent listener', String(transparentStatus.listener || '-')],
-        ['Transparent listener_ready', String(transparentStatus.listener_ready || false)],
-        ['Transparent helper', String(transparentStatus.helper_present || false)],
-        ['Transparent rules_active', String(transparentStatus.rules_active || false)],
-        ['Transparent health', String(transparentStatus.last_health_result || '-')],
-        ['Transparent helper_message', String(transparentStatus.helper_message || '-')],
-        ['Transparent CA', String(transparentStatus.ca_ready || false)],
-        ['Transparent fail_open', String(transparentDoc.fail_open_policy || '-')],
-        ['Transparent hint', String(transparentStatus.status_hint || transparentDoc.status_hint || '-')],
-        ['Transparent reasons', transparentReasons],
         ['Host Guard enabled', hostGuardEnabled],
         ['Host Guard mode', hostMode],
         ['Host Guard qps', formatValue(hostGuard.qps || 0, 'number:2')],
@@ -6152,8 +6002,7 @@ const indexHTML = `<!doctype html>
           admin ? fetchJSON(configVersionsURL) : Promise.resolve({items: []}),
           admin ? fetchJSON(policyVersionsURL) : Promise.resolve({items: []}),
           admin ? fetchOptionalJSON(state.schema.endpoints.runtime_baseline || '/api/runtime/baseline') : Promise.resolve(null),
-          admin ? fetchOptionalJSON(state.schema.endpoints.upstream_governance || '/api/upstream/governance') : Promise.resolve(null),
-          admin ? fetchOptionalJSON(state.schema.endpoints.transparent_interception || '/api/transparent/interception') : Promise.resolve(null)
+          admin ? fetchOptionalJSON(state.schema.endpoints.upstream_governance || '/api/upstream/governance') : Promise.resolve(null)
         ];
         const results = await Promise.all(requests);
         const overview = results[0];
@@ -6165,7 +6014,6 @@ const indexHTML = `<!doctype html>
         const policyVersions = results[6];
         const runtimeBaseline = results[7];
         const upstreamGovernance = results[8];
-        const transparentInterception = results[9];
 
         state.overview = overview || {};
         state.auditItems = Array.isArray(audits && audits.items) ? audits.items : [];
@@ -6175,7 +6023,6 @@ const indexHTML = `<!doctype html>
         state.policyVersions = Array.isArray(policyVersions && policyVersions.items) ? policyVersions.items : [];
         state.runtimeBaseline = runtimeBaseline || null;
         state.upstreamGovernance = upstreamGovernance || null;
-        state.transparentInterception = transparentInterception || null;
         ensureSelectedPolicySuggestion();
         if (admin && (!state.settingsDirty || force)) {
           state.settings = settings || {values: {}, fields: []};
@@ -6186,7 +6033,6 @@ const indexHTML = `<!doctype html>
         renderRuntimeSnapshot();
         renderRuntimeBaselinePanel();
         renderUpstreamGovernancePanel();
-        renderTransparentInterceptionPanel();
 
         updateCards();
         renderTables();
@@ -6746,6 +6592,14 @@ const indexHTML = `<!doctype html>
         </div>
       </section>
 
+      <section id="panel_upstream" class="panel">
+        <div class="panel-head">
+          <h2>Upstream Governance</h2>
+          <p class="hint">Manage DB-backed api_key + model routing profiles.</p>
+        </div>
+        <section id="upstream_governance_panel" class="settings-group baseline-panel"></section>
+      </section>
+
       <section id="panel_settings" class="panel">
         <div class="panel-head">
           <h2>Settings</h2>
@@ -6757,8 +6611,6 @@ const indexHTML = `<!doctype html>
           <div id="settings_dirty" class="status"></div>
         </div>
         <section id="runtime_baseline_panel" class="settings-group baseline-panel"></section>
-        <section id="upstream_governance_panel" class="settings-group baseline-panel"></section>
-        <section id="transparent_interception_panel" class="settings-group baseline-panel"></section>
         <div id="settings_result" class="settings-result"></div>
         <div id="settings_form" class="settings-grid"></div>
       </section>

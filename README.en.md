@@ -4,16 +4,17 @@
 
 ![Go 1.23](https://img.shields.io/badge/Go-1.23-00ADD8?logo=go&logoColor=white)
 ![Platforms macOS/Linux](https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux-1f6feb)
-![Ingress base_url-proxy-transparent](https://img.shields.io/badge/Ingress-base__url%20%7C%20proxy%20%7C%20transparent-0f766e)
+![Version 0.1.0](https://img.shields.io/badge/Version-0.1.0-111827)
+![Ingress base_url-proxy](https://img.shields.io/badge/Ingress-base__url%20%7C%20proxy-0f766e)
 ![Runtime DB-backed](https://img.shields.io/badge/Runtime-DB--backed-7c3aed)
 ![Cluster active-active](https://img.shields.io/badge/Cluster-active--active-b45309)
 
-indie is a traffic-governance gateway for Agent and LLM clients. It unifies `base_url`, explicit proxying, transparent interception, MCP subprocess flows, and host-side events into one policy, approval, audit, cost, and dashboard plane, and it scales from a single workstation to an active-active cluster backed by `Postgres + Redis`.
+indie `0.1.0` is a traffic-governance gateway for Agent and LLM clients. It unifies `base_url`, explicit proxying, MCP subprocess flows, and host-side events into one policy, approval, audit, cost, and dashboard plane, and it scales from a single workstation to an active-active cluster backed by `Postgres + Redis`.
 
 ## What indie is for
 
 - Governing Codex, Claude Code, MCP tools, and general LLM HTTP traffic through one control plane
-- Supporting `base_url`, `explicit_proxy`, and `transparent_interception` in the same product
+- Supporting `base_url` and `explicit_proxy` as the stable ingress surface
 - Moving runtime governance out of many YAML files and into Dashboard + shared DB
 - Starting with one local node and later growing into an active-active deployment
 - Managing users, roles, credential assets, ingress admission, audit, and cost visibility together
@@ -21,7 +22,7 @@ indie is a traffic-governance gateway for Agent and LLM clients. It unifies `bas
 ## Key capabilities
 
 - Multiple ingress channels: `L-IPC`, `L-HTTP`, `C-HTTPS`, `HOST-GUARD`
-- Multiple ingress modes: `base_url`, `explicit_proxy`, `transparent_interception`
+- Multiple ingress modes: `base_url`, `explicit_proxy`
 - Unified routing: protocol detection, upstream profiles, route rules, default profile
 - Unified governance: policy engine, HITL approvals, semantic-drift checks, fail strategies
 - Unified observability: Traffic Logs, Audit Timeline, Cost Analytics, Approvals, Operations
@@ -32,10 +33,8 @@ indie is a traffic-governance gateway for Agent and LLM clients. It unifies `bas
 
 ## Architecture
 
-![indie architecture preview](docs/rendered/indie-architecture-overview.en.preview.svg)
-
+- docs overview: [docs/DOCS.en.md](docs/DOCS.en.md)
 - Architecture guide: [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
-- SVG source: [docs/indie-architecture-overview.en.svg](docs/indie-architecture-overview.en.svg)
 - Chinese version: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ## Quick start
@@ -102,19 +101,17 @@ make cluster-local-status
 Deployment guidance:
 - single-node: `Redis` optional, `Postgres` optional
 - cluster: `Postgres + Redis` strongly recommended
-- transparent interception rules are node-local and should not be pushed through a shared LB endpoint
 
-## Three ingress modes
+## Supported ingress modes
 
 | Mode | Best for | Entry point | Notes |
 | --- | --- | --- | --- |
 | `base_url` | OpenAI-compatible clients, single-entry routing | `L-HTTP` | simplest and most stable, recommended first |
 | `explicit_proxy` | Codex, Claude Code, general HTTPS traffic | `C-HTTPS` | preserves existing provider semantics on the client side |
-| `transparent_interception` | least-intrusive local-host interception | node-local redirect rules + `C-HTTPS` | highest operator requirements |
 
 ### `base_url`
 
-Point the client `base_url` to indie `L-HTTP`, then let `routing.upstream_governance` choose the real upstream.
+Point the client `base_url` to indie `L-HTTP`. By default the real upstream comes from `single_entry.protocol_routes`; add `routing.upstream_governance` only when you need multi-upstream routing governance.
 
 ### `explicit_proxy`
 
@@ -123,28 +120,21 @@ Point the client proxy to indie `C-HTTPS`, and let indie handle CONNECT, MITM, u
 For Codex CLI, a wrapper is already included:
 
 ```bash
-bash ./scripts/codex_via_indie.sh
+bash ./scripts/codex_via_indie.sh --bootstrap
 ```
 
-### `transparent_interception`
+It syncs the current Codex provider `base_url` into indie `single_entry openai_compatible`, then temporarily points only that Codex process at `http://127.0.0.1:17780` instead of exporting global `HTTP_PROXY/HTTPS_PROXY`. If a stale transparent-era `upstream_governance` document is still present, the wrapper disables it by default to avoid `api_key route not found` denials.
 
-transparent interception is implemented, but it is best treated as a controlled workstation or node-local rollout feature.
-
-Recommended flow:
-1. configure it in `Settings -> Transparent Interception`
-2. validate helper readiness first
-3. render rules in dry-run mode
-4. enable for real only after validation
-5. confirm traffic lands in `Traffic Logs`
-
-Example:
+If you only want to start indie first and launch Codex later:
 
 ```bash
-bash ./scripts/transparent_interception.sh validate \
-  --mode auto \
-  --listener 127.0.0.1:17781 \
-  --targets api.openai.com,api.anthropic.com \
-  --json
+bash ./scripts/codex_via_indie.sh --bootstrap-only
+```
+
+To continue an existing Codex session:
+
+```bash
+bash ./scripts/codex_via_indie.sh resume --last
 ```
 
 ## Dashboard-first governance
@@ -153,7 +143,8 @@ The recommended operating model is Dashboard first, not YAML first.
 
 Primary surfaces:
 - `Access Control`: users, roles, credential assets, ingress admission governance
-- `Settings`: runtime docs, upstream governance, transparent interception, `policy.active`
+- `Upstream Governance`: upstream profiles, route rules, default profile
+- `Settings`: runtime docs, `policy.active`, and general runtime settings
 - `Runtime Baseline`: export the current shared governance state as a reusable SQL bundle
 - `Operations`: cluster support, coordination, node inventory, version status
 
@@ -183,7 +174,7 @@ Credential assets can also be tied to real upstream ownership, for example:
 
 ## Upstream governance
 
-`Settings -> Upstream Governance` is the shared routing layer across all ingress modes.
+The `Upstream Governance` page is the shared routing layer across ingress modes.
 
 Recommended sequence:
 1. create upstream profiles
@@ -194,7 +185,8 @@ Recommended sequence:
 Common starting points:
 - `api_key + model -> profile`
 - `repo + provider -> profile`
-- use `default_profile` first when the setup is still simple
+- for simple single-upstream setups, start with `single_entry.protocol_routes`
+- introduce `default_profile` only after you have actually moved into multi-upstream governance
 
 ## Runtime migration and release artifacts
 
@@ -240,9 +232,10 @@ make walkthrough-cluster-local
 
 ## Documentation map
 
-The README covers the main product path. Use the documents below for deeper reference.
+The README covers the main product path. Use the documents below as `overview -> usage -> design -> operations`.
 
-- day-to-day usage and validation: [USAGE.md](USAGE.md)
+- docs overview: [docs/DOCS.en.md](docs/DOCS.en.md)
+- day-to-day usage and validation: [USAGE.en.md](USAGE.en.md)
 - release notes: [CHANGELOG.md](CHANGELOG.md)
 - architecture guide: [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
 - cluster deployment: [docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md](docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md)
@@ -258,11 +251,9 @@ For public repository readiness, this repo now follows these rules:
 - documentation uses placeholders instead of real endpoints, keys, or tokens
 - the Dashboard should be operated through local console auth first; query-token login is compatibility only
 - generated artifacts should not be committed, including `bin/`, `audit.db*`, `.indie_dashboard_token`, and local CA cert/key material
-- transparent interception is a privileged capability and should only be enabled after host validation and certificate trust are confirmed
 
 ## Current boundaries
 
 - supported platforms: macOS and Linux
 - Windows is currently out of scope
-- transparent interception is best treated as a workstation or controlled node capability, not a shared LB feature
 - `L-IPC` and `HOST-GUARD` remain node-local channels

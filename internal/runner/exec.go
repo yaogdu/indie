@@ -1759,18 +1759,22 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	}
 	defer channelCleanup()
 
-	helperCtx, cancelTransparentHelper := context.WithTimeout(context.Background(), 5*time.Second)
-	if _, helperErr := reconcileTransparentInterceptionHelper(helperCtx, state.Config(), transparentSnapshot); helperErr != nil {
-		ulog.Warn("transparent_helper_reconcile_failed", "error", helperErr.Error())
-	}
-	cancelTransparentHelper()
-
 	if err := writeManagedPIDFile(configPath, os.Getpid()); err != nil {
 		ulog.Warn("managed_pid_file_write_failed", "error", err.Error())
 	}
 	if err := clusterRuntime.MarkReady(); err != nil {
 		return fmt.Errorf("mark cluster node ready: %w", err)
 	}
+
+	// Transparent helper probes the C-HTTPS listener /healthz endpoint.
+	// Mark the node ready before reconciling so the probe does not race the
+	// startup-ready gate and fail with listener_unhealthy.
+	helperCtx, cancelTransparentHelper := context.WithTimeout(context.Background(), 5*time.Second)
+	if _, helperErr := reconcileTransparentInterceptionHelper(helperCtx, state.Config(), transparentSnapshot); helperErr != nil {
+		ulog.Warn("transparent_helper_reconcile_failed", "error", helperErr.Error())
+	}
+	cancelTransparentHelper()
+
 	publishClusterRolloutSignal(ctx, coordination, state.Config(), clusterstate.NodeStateReady, "startup_ready")
 	if err := signalGracefulRestartReadyFromEnv(os.Getpid()); err != nil {
 		return fmt.Errorf("restart readiness signal: %w", err)
