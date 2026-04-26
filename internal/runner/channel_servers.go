@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,7 @@ const (
 	defaultLHTTPMaxBodyBytes       = 8 << 20
 	defaultSingleEntryMaxBodyBytes = 8 << 20
 	defaultMITMMaxBodyBytes        = 2 << 20
+	singleEntryRepoPathPrefix      = "/__indie/repo/"
 )
 
 type ingressServer interface {
@@ -1247,9 +1249,13 @@ func handleSingleEntryProxyRequest(
 		return fmt.Errorf("read single-entry request body: %w", err)
 	}
 
+	repoHint := strings.TrimSpace(repoRoot)
+	if pathRepo := rewriteSingleEntryRepoHintPath(r); pathRepo != "" {
+		repoHint = pathRepo
+	}
 	classification := classifySingleEntryRequest(cfg, r, body)
 	reqID := requestIDFromHTTP(r)
-	sessionID := sessionIDFromSingleEntryRequest(r, body, "", repoRoot)
+	sessionID := sessionIDFromSingleEntryRequest(r, body, "", repoHint)
 	if sessionID == "" {
 		sessionID = "default"
 	}
@@ -1262,7 +1268,7 @@ func handleSingleEntryProxyRequest(
 			call.Identity[key] = strings.TrimSpace(value)
 		}
 	}
-	ensureRepoIdentity(call, repoRoot)
+	ensureRepoIdentity(call, repoHint)
 	attachProviderAndAPIKey(call, r.Header, "")
 	if call.Provider == "" {
 		call.Provider = classification.Provider
@@ -2700,6 +2706,36 @@ func repoIdentityHintFromSingleEntryRequest(r *http.Request, body []byte) (strin
 		return key, strings.TrimSpace(value)
 	}
 	return repoIdentityHintFromPayload(body)
+}
+
+func rewriteSingleEntryRepoHintPath(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return ""
+	}
+	rawPath := strings.TrimSpace(r.URL.Path)
+	if !strings.HasPrefix(rawPath, singleEntryRepoPathPrefix) {
+		return ""
+	}
+	rest := strings.TrimPrefix(rawPath, singleEntryRepoPathPrefix)
+	encoded, suffix, ok := strings.Cut(rest, "/")
+	if !ok || strings.TrimSpace(encoded) == "" {
+		return ""
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(encoded))
+	if err != nil {
+		return ""
+	}
+	repoPath := strings.TrimSpace(string(decoded))
+	if repoPath == "" {
+		return ""
+	}
+	rewritten := "/" + strings.TrimLeft(suffix, "/")
+	if rewritten == "/" {
+		return ""
+	}
+	r.URL.Path = rewritten
+	r.URL.RawPath = rewritten
+	return repoPath
 }
 
 func repoIdentityHintFromHeaders(header http.Header) (string, string) {

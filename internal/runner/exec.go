@@ -956,7 +956,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 	}()
 
 	if strings.TrimSpace(configPath) != "" {
-		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, "startup", "startup config snapshot", nil, nil, nil, 0); err != nil {
+		if _, err := recordRuntimeVersionWithConfigPath(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, configPath, "startup", "startup config snapshot", nil, nil, nil, 0); err != nil {
 			return fmt.Errorf("record startup config version: %w", err)
 		}
 	}
@@ -996,7 +996,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		}
 	}
 	if strings.TrimSpace(policySource) != "" {
-		if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopePolicy, policySource, "startup", "startup policy snapshot", nil, nil, nil, 0); err != nil {
+		if _, err := recordRuntimeVersionWithConfigPath(runtimeConfigStore, runtimeconfig.ScopePolicy, policySource, configPath, "startup", "startup policy snapshot", nil, nil, nil, 0); err != nil {
 			return fmt.Errorf("record startup policy version: %w", err)
 		}
 	}
@@ -1517,7 +1517,7 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 			singleEntryRuntimeVersionID := int64(0)
 			if runtimeConfigStore != nil {
 				if len(result.FileChangedFields) > 0 {
-					version, versionErr := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, result.ConfigPath, "dashboard_settings_api", fmt.Sprintf("dashboard settings update (%d file fields)", len(result.FileChangedFields)), result.FileChangedFields, nil, nil, 0)
+					version, versionErr := recordRuntimeVersionWithConfigPath(runtimeConfigStore, runtimeconfig.ScopeConfig, result.ConfigPath, result.ConfigPath, "dashboard_settings_api", fmt.Sprintf("dashboard settings update (%d file fields)", len(result.FileChangedFields)), result.FileChangedFields, nil, nil, 0)
 					if versionErr != nil {
 						return nil, versionErr
 					}
@@ -1635,12 +1635,12 @@ func RunExec(ctx context.Context, configPath string, cfg config.Config, childCmd
 		}
 		if runtimeConfigStore != nil {
 			if strings.TrimSpace(configPath) != "" {
-				if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, source, "runtime config reload", nil, nil, nil, 0); err != nil {
+				if _, err := recordRuntimeVersionWithConfigPath(runtimeConfigStore, runtimeconfig.ScopeConfig, configPath, configPath, source, "runtime config reload", nil, nil, nil, 0); err != nil {
 					ulog.Warn("runtime_config_version_store_failed", "scope", runtimeconfig.ScopeConfig, "source", source, "error", err.Error())
 				}
 			}
 			if strings.TrimSpace(outcome.PolicyVersionPath) != "" {
-				if _, err := recordRuntimeVersion(runtimeConfigStore, runtimeconfig.ScopePolicy, outcome.PolicyVersionPath, source, "runtime policy reload", nil, policyVersionChangedFields(outcome.PolicyVersionPath), nil, 0); err != nil {
+				if _, err := recordRuntimeVersionWithConfigPath(runtimeConfigStore, runtimeconfig.ScopePolicy, outcome.PolicyVersionPath, configPath, source, "runtime policy reload", nil, policyVersionChangedFields(outcome.PolicyVersionPath), nil, 0); err != nil {
 					ulog.Warn("runtime_config_version_store_failed", "scope", runtimeconfig.ScopePolicy, "source", source, "error", err.Error())
 				}
 			}
@@ -2163,14 +2163,17 @@ func writeGeneratedTokenFile(configPath, token string) (string, error) {
 }
 
 type dashboardSettingField struct {
-	Key         string   `json:"key"`
-	Group       string   `json:"group"`
-	Label       string   `json:"label"`
-	Type        string   `json:"type"`
-	Help        string   `json:"help"`
-	Reload      string   `json:"reload"`
-	Options     []string `json:"options,omitempty"`
-	Placeholder string   `json:"placeholder,omitempty"`
+	Key           string   `json:"key"`
+	Group         string   `json:"group"`
+	Label         string   `json:"label"`
+	LabelZH       string   `json:"label_zh,omitempty"`
+	Type          string   `json:"type"`
+	Help          string   `json:"help"`
+	HelpZH        string   `json:"help_zh,omitempty"`
+	Reload        string   `json:"reload"`
+	Options       []string `json:"options,omitempty"`
+	Placeholder   string   `json:"placeholder,omitempty"`
+	PlaceholderZH string   `json:"placeholder_zh,omitempty"`
 }
 
 type dashboardConfigWriteResult struct {
@@ -2328,13 +2331,13 @@ func dashboardSettingsFields() []dashboardSettingField {
 		{Key: "console.listen", Group: "Storage & Console", Label: "Dashboard Listen", Type: "string", Help: "Dashboard bind address.", Reload: "restart", Placeholder: "127.0.0.1:17800"},
 		{Key: "console.access_token", Group: "Storage & Console", Label: "Dashboard Token", Type: "password", Help: "Access token for dashboard login (stored in config).", Reload: "hot"},
 		{Key: "console.auto_generate_token", Group: "Storage & Console", Label: "Auto Generate Token", Type: "bool", Help: "Generate token automatically when empty.", Reload: "hot"},
-		{Key: "pricing.file", Group: "Pricing Feed", Label: "Pricing File", Type: "string", Help: "Fallback pricing table path.", Reload: "restart", Placeholder: "./pricing.json"},
-		{Key: "pricing.max_stale_days", Group: "Pricing Feed", Label: "Pricing Max Stale (days)", Type: "int", Help: "Max age before pricing feed is considered stale.", Reload: "restart"},
-		{Key: "pricing.remote_url", Group: "Pricing Feed", Label: "Pricing Remote URL", Type: "string", Help: "Remote pricing source URL.", Reload: "restart"},
-		{Key: "pricing.refresh_seconds", Group: "Pricing Feed", Label: "Pricing Refresh (s)", Type: "int", Help: "Remote pricing refresh interval.", Reload: "restart"},
-		{Key: "pricing.request_timeout_seconds", Group: "Pricing Feed", Label: "Pricing Request Timeout (s)", Type: "int", Help: "HTTP timeout for pricing requests.", Reload: "restart"},
-		{Key: "pricing.signature_header", Group: "Pricing Feed", Label: "Pricing Signature Header", Type: "string", Help: "Header name carrying pricing signature.", Reload: "restart"},
-		{Key: "pricing.signature_hmac_key", Group: "Pricing Feed", Label: "Pricing Signature Key", Type: "password", Help: "HMAC key for pricing signature verification.", Reload: "restart"},
+		{Key: "pricing.file", Group: "Pricing Feed", Label: "Pricing File", LabelZH: "定价文件", Type: "string", Help: "Fallback pricing table path.", HelpZH: "当远程定价不可用时使用的本地定价表路径。", Reload: "restart", Placeholder: "./pricing.json", PlaceholderZH: "./pricing.json"},
+		{Key: "pricing.max_stale_days", Group: "Pricing Feed", Label: "Pricing Max Stale (days)", LabelZH: "定价最大陈旧天数", Type: "int", Help: "Max age before pricing feed is considered stale.", HelpZH: "定价源超过这个时间后会被视为过期。", Reload: "restart"},
+		{Key: "pricing.remote_url", Group: "Pricing Feed", Label: "Pricing Remote URL", LabelZH: "远程定价 URL", Type: "string", Help: "Remote pricing source URL.", HelpZH: "远程定价源地址。", Reload: "restart"},
+		{Key: "pricing.refresh_seconds", Group: "Pricing Feed", Label: "Pricing Refresh (s)", LabelZH: "定价刷新间隔（秒）", Type: "int", Help: "Remote pricing refresh interval.", HelpZH: "拉取远程定价源的刷新间隔。", Reload: "restart"},
+		{Key: "pricing.request_timeout_seconds", Group: "Pricing Feed", Label: "Pricing Request Timeout (s)", LabelZH: "定价请求超时（秒）", Type: "int", Help: "HTTP timeout for pricing requests.", HelpZH: "远程定价请求的 HTTP 超时时间。", Reload: "restart"},
+		{Key: "pricing.signature_header", Group: "Pricing Feed", Label: "Pricing Signature Header", LabelZH: "定价签名请求头", Type: "string", Help: "Header name carrying pricing signature.", HelpZH: "携带定价签名的请求头名称。", Reload: "restart"},
+		{Key: "pricing.signature_hmac_key", Group: "Pricing Feed", Label: "Pricing Signature Key", LabelZH: "定价签名密钥", Type: "password", Help: "HMAC key for pricing signature verification.", HelpZH: "用于校验定价签名的 HMAC 密钥。", Reload: "restart"},
 	}
 }
 

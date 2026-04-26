@@ -61,13 +61,13 @@ func savePolicyRuntimeSnapshot(store *runtimeconfig.Store, policyYAML string) er
 	return err
 }
 
-func currentPolicyVersionPath(cfg config.Config, store *runtimeconfig.Store) (string, error) {
+func currentPolicyVersionPath(cfg config.Config, store *runtimeconfig.Store, configPath string) (string, error) {
 	if _, ok, err := loadPolicyRuntimeSnapshot(store); err != nil {
 		return "", err
 	} else if ok {
 		return policyRuntimeVersionPath, nil
 	}
-	return normalizeVersionPath(cfg.PolicyFile)
+	return runtimeconfig.NormalizeVersionStoragePath(cfg.PolicyFile, configPath)
 }
 
 func loadEffectivePolicySnapshot(cfg config.Config, store *runtimeconfig.Store) ([]byte, string, bool, error) {

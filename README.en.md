@@ -37,6 +37,13 @@ indie `0.1.0` is a traffic-governance gateway for Agent and LLM clients. It unif
 - Architecture guide: [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
 - Chinese version: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
+## Project Policy
+
+- License: [Apache-2.0](LICENSE)
+- Security reporting: [SECURITY.md](SECURITY.md)
+- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Community conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+
 ## Quick start
 
 ### 1. Start a single node
@@ -113,17 +120,25 @@ Deployment guidance:
 
 Point the client `base_url` to indie `L-HTTP`. By default the real upstream comes from `single_entry.protocol_routes`; add `routing.upstream_governance` only when you need multi-upstream routing governance.
 
-### `explicit_proxy`
-
-Point the client proxy to indie `C-HTTPS`, and let indie handle CONNECT, MITM, upstream routing, and audit.
-
-For Codex CLI, a wrapper is already included:
+For Codex CLI, this is also the default recommended stable path:
 
 ```bash
 bash ./scripts/codex_via_indie.sh --bootstrap
 ```
 
 It syncs the current Codex provider `base_url` into indie `single_entry openai_compatible`, then temporarily points only that Codex process at `http://127.0.0.1:17780` instead of exporting global `HTTP_PROXY/HTTPS_PROXY`. If a stale transparent-era `upstream_governance` document is still present, the wrapper disables it by default to avoid `api_key route not found` denials.
+
+### `explicit_proxy`
+
+Point the client proxy to indie `C-HTTPS`, and let indie handle CONNECT, MITM, upstream routing, and audit.
+
+If you explicitly want Codex to use proxy mode, run:
+
+```bash
+bash ./scripts/codex_via_indie.sh --via-proxy
+```
+
+The next two wrapper commands are generic and still default to `L-HTTP base_url override`:
 
 If you only want to start indie first and launch Codex later:
 
@@ -241,7 +256,6 @@ The README covers the main product path. Use the documents below as `overview ->
 - cluster deployment: [docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md](docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md)
 - operations manual: [docs/OPERATIONS.md](docs/OPERATIONS.md)
 - FAQ: [docs/FAQ.en.md](docs/FAQ.en.md)
-- interception and observability matrix: [docs/INTERCEPTION_OBSERVABILITY_MATRIX.md](docs/INTERCEPTION_OBSERVABILITY_MATRIX.md)
 - performance baseline: [docs/PERFORMANCE_BASELINE.md](docs/PERFORMANCE_BASELINE.md)
 
 ## Open-source release notes

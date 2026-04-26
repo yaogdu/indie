@@ -131,7 +131,7 @@
 
 ## 4. 典型使用场景
 
-### 场景 A：本机用 Codex，经由 `cc.aihezu.dev/openai`
+### 场景 A：本机用 Codex，经由自定义 OpenAI-compatible 上游
 
 推荐：
 

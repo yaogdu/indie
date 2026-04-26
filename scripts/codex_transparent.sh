@@ -97,7 +97,7 @@ Usage:
   bash ./scripts/codex_transparent.sh <apply|status|bootstrap|run|bootstrap-run> [options] [-- <codex args...>]
 
 Commands:
-  apply          [deprecated] enable transparent interception for api.openai.com and route upstream to cc.aihezu.dev/openai
+  apply          [deprecated] enable transparent interception for api.openai.com and route upstream to a custom OpenAI-compatible endpoint
   status         [deprecated] print current upstream governance and transparent interception documents
   bootstrap      [deprecated] build indie, restart helper + indie, apply runtime config, and reload PF rules
   run            [deprecated] launch codex with a temporary transparent-friendly base_url
@@ -111,8 +111,8 @@ Options:
   --provider <id>           codex provider id to override (default: current model_provider)
   --intercept-host <host>   transparent target host (default: api.openai.com)
   --mitm-base-url <url>     temporary codex base_url for transparent mode (default: https://api.openai.com/v1)
-  --upstream-base-url <url> real upstream chosen by governance (default: https://cc.aihezu.dev/openai)
-  --profile-id <id>         upstream governance profile id (default: cc-aihezu-openai)
+  --upstream-base-url <url> real upstream chosen by governance (default: https://example.com/openai)
+  --profile-id <id>         upstream governance profile id (default: custom-openai)
   --no-helper-up            do not auto-start transparent helper on apply
   --no-ipv4first            do not inject NODE_OPTIONS=--dns-result-order=ipv4first on run
   -h, --help                show help
@@ -140,8 +140,8 @@ TOKEN_FILE="${TOKEN_FILE:-${ROOT_DIR}/.indie_dashboard_token}"
 PROVIDER_ID="${PROVIDER_ID:-}"
 INTERCEPT_HOST="${INTERCEPT_HOST:-api.openai.com}"
 MITM_BASE_URL="${MITM_BASE_URL:-https://api.openai.com/v1}"
-UPSTREAM_BASE_URL="${UPSTREAM_BASE_URL:-https://cc.aihezu.dev/openai}"
-PROFILE_ID="${PROFILE_ID:-cc-aihezu-openai}"
+UPSTREAM_BASE_URL="${UPSTREAM_BASE_URL:-https://example.com/openai}"
+PROFILE_ID="${PROFILE_ID:-custom-openai}"
 AUTO_HELPER_UP=1
 FORCE_IPV4FIRST=1
 EXTRA_ARGS=()

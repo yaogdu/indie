@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KEEP_LOGS="${KEEP_LOGS:-0}"
 SKIP_CLUSTER=0
 SKIP_PERF=0
+ALLOW_DIRTY=0
 SCENARIO_ARGS=()
 CLUSTER_MODE="auto"
 CLUSTER_SHARED_POSTGRES_DSN="${CLUSTER_SHARED_POSTGRES_DSN:-${INDIE_CLUSTER_POSTGRES_DSN:-}}"
@@ -27,6 +28,7 @@ Options:
   --skip-cluster-docker    Deprecated alias for --skip-cluster.
   --skip-perf              Skip perf-baseline-test.
   --quick-scenarios        Run check_all_scenarios.sh --quick instead of full matrix.
+  --allow-dirty            Skip clean-worktree enforcement.
   --keep-logs              Preserve the release-check temp directory.
   -h, --help               Show help.
 USAGE
@@ -56,6 +58,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --quick-scenarios)
       SCENARIO_ARGS+=(--quick)
+      shift
+      ;;
+    --allow-dirty)
+      ALLOW_DIRTY=1
       shift
       ;;
     --keep-logs)
@@ -90,6 +96,97 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+check_required_repo_files() {
+  local required=(
+    LICENSE
+    README.md
+    README.en.md
+    USAGE.md
+    USAGE.en.md
+    SECURITY.md
+    CONTRIBUTING.md
+    CODE_OF_CONDUCT.md
+  )
+  local missing=()
+  local file=""
+  for file in "${required[@]}"; do
+    if [[ ! -f "${ROOT_DIR}/${file}" ]]; then
+      missing+=("${file}")
+    fi
+  done
+  if ((${#missing[@]} > 0)); then
+    printf 'missing required repository files:\n'
+    printf '  - %s\n' "${missing[@]}"
+    return 1
+  fi
+}
+
+check_clean_worktree() {
+  if [[ "${ALLOW_DIRTY}" == "1" ]]; then
+    echo "skip clean worktree check (--allow-dirty)"
+    return 0
+  fi
+  local status
+  status="$(git -C "${ROOT_DIR}" status --short)"
+  if [[ -n "${status}" ]]; then
+    echo "git worktree is not clean:"
+    printf '%s\n' "${status}"
+    return 1
+  fi
+}
+
+check_tracked_runtime_artifacts() {
+  local tracked
+  tracked="$(git -C "${ROOT_DIR}" ls-files | rg '(^\.indie|\.pid$|\.log$|^audit\.db($|-|\.))' || true)"
+  if [[ -n "${tracked}" ]]; then
+    echo "tracked runtime artifacts are not allowed:"
+    printf '%s\n' "${tracked}"
+    return 1
+  fi
+}
+
+check_local_path_residue() {
+  local tracked_files=()
+  local tracked=""
+  while IFS= read -r tracked; do
+    tracked_files+=("${tracked}")
+  done < <(git -C "${ROOT_DIR}" ls-files)
+  if ((${#tracked_files[@]} == 0)); then
+    return 0
+  fi
+  local scan_files=()
+  for tracked in "${tracked_files[@]}"; do
+    if [[ "${tracked}" == "scripts/check_release.sh" ]]; then
+      continue
+    fi
+    scan_files+=("${tracked}")
+  done
+  if ((${#scan_files[@]} == 0)); then
+    return 0
+  fi
+  local patterns=(
+    '/Users/[^/[:space:]]+/'
+    '/home/[^/[:space:]]+/'
+    '[A-Za-z]:\\\\Users\\\\[^\\\\[:space:]]+\\\\'
+  )
+  local matches=""
+  local pattern=""
+  for pattern in "${patterns[@]}"; do
+    local out=""
+    if out="$(cd "${ROOT_DIR}" && rg -n -I -e "${pattern}" "${scan_files[@]}" 2>/dev/null || true)"; then
+      :
+    fi
+    if [[ -n "${out}" ]]; then
+      matches+="${out}"$'\n'
+    fi
+  done
+  if [[ -n "${matches}" ]]; then
+    echo "tracked files still contain local absolute-path residue:"
+    printf '%s' "${matches}"
+    return 1
+  fi
+}
 
 run_step() {
   local idx="$1"
@@ -166,8 +263,16 @@ if [[ "${SKIP_CLUSTER}" != "1" ]]; then
   echo "selected cluster mode: ${SELECTED_CLUSTER_MODE}"
 fi
 
-TOTAL=4
+TOTAL=8
 i=1
+run_step "$i" "$TOTAL" "required_repo_files" check_required_repo_files
+i=$((i + 1))
+run_step "$i" "$TOTAL" "clean_worktree" check_clean_worktree
+i=$((i + 1))
+run_step "$i" "$TOTAL" "tracked_runtime_artifacts" check_tracked_runtime_artifacts
+i=$((i + 1))
+run_step "$i" "$TOTAL" "local_path_residue" check_local_path_residue
+i=$((i + 1))
 scenario_cmd=(bash "${ROOT_DIR}/scripts/check_all_scenarios.sh")
 if ((${#SCENARIO_ARGS[@]} > 0)); then
   scenario_cmd+=("${SCENARIO_ARGS[@]}")

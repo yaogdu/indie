@@ -115,7 +115,7 @@ For a single-upstream setup, the first one is usually enough.
 
 ## 4. Typical Scenarios
 
-### Scenario A: Codex on a workstation via `cc.aihezu.dev/openai`
+### Scenario A: Codex on a workstation via a custom OpenAI-compatible upstream
 
 Use:
 

@@ -60,8 +60,8 @@
     <text x="917" y="304" text-anchor="middle" class="card-sub">explicit proxy, CONNECT, MITM</text>
 
     <rect x="1072" y="242" width="300" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
-    <text x="1222" y="278" text-anchor="middle" class="card-title">Transparent Interception</text>
-    <text x="1222" y="304" text-anchor="middle" class="card-sub">node-local redirect into C-HTTPS</text>
+    <text x="1222" y="278" text-anchor="middle" class="card-title">Legacy Interception Helper</text>
+    <text x="1222" y="304" text-anchor="middle" class="card-sub">deprecated node-local redirect into C-HTTPS</text>
 
     <rect x="1402" y="242" width="250" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
     <text x="1527" y="278" text-anchor="middle" class="card-title">L-IPC / HOST-GUARD</text>
@@ -109,7 +109,7 @@
 
     <rect x="542" y="822" width="320" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
     <text x="702" y="856" text-anchor="middle" class="card-title">DB-backed Runtime Docs</text>
-    <text x="702" y="880" text-anchor="middle" class="card-sub">runtime_settings, routing, transparent, policy.active</text>
+    <text x="702" y="880" text-anchor="middle" class="card-sub">runtime_settings, routing, access, policy.active</text>
 
     <rect x="892" y="822" width="290" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
     <text x="1037" y="856" text-anchor="middle" class="card-title">Shared State</text>
@@ -152,19 +152,19 @@
 
   <rect x="206" y="1200" width="1766" height="150" rx="24" fill="#FCF2E6" stroke="#E6C7A3"/>
   <text x="238" y="1244" class="band-title">Deployment Shapes and Current Boundaries</text>
-  <text x="238" y="1274" class="band-sub">Single-node and clustered deployments share one governance model, but transparent interception stays node-local</text>
+  <text x="238" y="1274" class="band-sub">Single-node and clustered deployments share one governance model; deprecated local interception helpers remain node-local</text>
 
   <g filter="url(#shadow)">
     <rect x="232" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
     <text x="428" y="1312" text-anchor="middle" class="note-title">Single-node Workstation</text>
-    <text x="428" y="1338" text-anchor="middle" class="note-sub">best for base_url, explicit proxy, transparent mode, local audit</text>
+    <text x="428" y="1338" text-anchor="middle" class="note-sub">best for base_url, explicit proxy, local audit</text>
 
     <rect x="654" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
     <text x="850" y="1312" text-anchor="middle" class="note-title">Active-active Cluster</text>
     <text x="850" y="1338" text-anchor="middle" class="note-sub">LB plus Postgres plus Redis with shared governance views</text>
 
     <rect x="1076" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
-    <text x="1272" y="1312" text-anchor="middle" class="note-title">Transparent Boundary</text>
+    <text x="1272" y="1312" text-anchor="middle" class="note-title">Legacy Helper Boundary</text>
     <text x="1272" y="1338" text-anchor="middle" class="note-sub">rules belong on each node, not directly behind the shared LB</text>
 
     <rect x="1498" y="1276" width="446" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>

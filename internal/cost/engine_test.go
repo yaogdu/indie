@@ -352,6 +352,73 @@ func TestSnapshotIncludesRepoAggregation(t *testing.T) {
 	}
 }
 
+func TestSnapshotSplitsSingleSessionAcrossMultipleRepos(t *testing.T) {
+	e := NewEngine(Options{
+		Config: Config{
+			Enabled:       true,
+			TaskBudgetUSD: 100,
+		},
+		SessionTTL:  5 * time.Minute,
+		MaxSessions: 100,
+		Rates: pricing.Rates{
+			Default: pricing.ModelRate{
+				InputPer1KUSD:  0.01,
+				OutputPer1KUSD: 0.01,
+			},
+			Models: map[string]pricing.ModelRate{},
+		},
+	})
+	defer e.Close()
+
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-multi-repo",
+		Method:    "tools/call",
+		Channel:   model.ChannelLIPC,
+		Identity:  map[string]string{"repo_path": "/repo/a"},
+		Params:    mustJSON(map[string]any{"model": "gpt-5.4", "input_tokens": 100, "output_tokens": 10}),
+	})
+	_ = e.Observe(&model.ToolCall{
+		SessionID: "s-multi-repo",
+		Method:    "tools/call",
+		Channel:   model.ChannelLIPC,
+		Identity:  map[string]string{"repo_path": "/repo/b"},
+		Params:    mustJSON(map[string]any{"model": "gpt-5.4", "input_tokens": 50, "output_tokens": 5}),
+	})
+
+	snap := e.Snapshot()
+	if snap.ActiveSessions != 1 {
+		t.Fatalf("expected one logical session, got %d", snap.ActiveSessions)
+	}
+	if snap.ActiveRepos != 2 {
+		t.Fatalf("expected two repo rows, got %d", snap.ActiveRepos)
+	}
+	if len(snap.Sessions) != 1 {
+		t.Fatalf("expected one session snapshot, got %d", len(snap.Sessions))
+	}
+	if len(snap.Sessions[0].RepoBreakdown) != 2 {
+		t.Fatalf("expected repo breakdown to retain both repos, got %#v", snap.Sessions[0].RepoBreakdown)
+	}
+	byRepo := map[string]RepoSnapshot{}
+	for _, item := range snap.Repos {
+		byRepo[item.RepoPath] = item
+	}
+	if got := byRepo["/repo/a"].Sessions; got != 1 {
+		t.Fatalf("expected /repo/a sessions=1, got %d", got)
+	}
+	if got := byRepo["/repo/b"].Sessions; got != 1 {
+		t.Fatalf("expected /repo/b sessions=1, got %d", got)
+	}
+	if got := byRepo["/repo/a"].Requests; got != 1 {
+		t.Fatalf("expected /repo/a requests=1, got %d", got)
+	}
+	if got := byRepo["/repo/b"].Requests; got != 1 {
+		t.Fatalf("expected /repo/b requests=1, got %d", got)
+	}
+	if len(snap.Models) != 1 || snap.Models[0].RepoCount != 2 {
+		t.Fatalf("expected model repo_count=2, got %#v", snap.Models)
+	}
+}
+
 func TestSkipConnectTransportCost(t *testing.T) {
 	e := NewEngine(Options{
 		Config: Config{

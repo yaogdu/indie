@@ -60,8 +60,8 @@
     <text x="917" y="304" text-anchor="middle" class="card-sub">显式代理、CONNECT、MITM</text>
 
     <rect x="1072" y="242" width="300" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
-    <text x="1222" y="278" text-anchor="middle" class="card-title">透明接入</text>
-    <text x="1222" y="304" text-anchor="middle" class="card-sub">节点本地重定向到 C-HTTPS</text>
+    <text x="1222" y="278" text-anchor="middle" class="card-title">兼容拦截辅助</text>
+    <text x="1222" y="304" text-anchor="middle" class="card-sub">已废弃的节点本地重定向到 C-HTTPS</text>
 
     <rect x="1402" y="242" width="250" height="98" rx="18" fill="#FFFFFF" stroke="#D7CCF0"/>
     <text x="1527" y="278" text-anchor="middle" class="card-title">L-IPC / HOST-GUARD</text>
@@ -109,7 +109,7 @@
 
     <rect x="542" y="822" width="320" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
     <text x="702" y="856" text-anchor="middle" class="card-title">DB-backed Runtime Docs</text>
-    <text x="702" y="880" text-anchor="middle" class="card-sub">runtime_settings、routing、transparent、policy.active</text>
+    <text x="702" y="880" text-anchor="middle" class="card-sub">runtime_settings、routing、access、policy.active</text>
 
     <rect x="892" y="822" width="290" height="92" rx="18" fill="#FFFFFF" stroke="#BEDCB9"/>
     <text x="1037" y="856" text-anchor="middle" class="card-title">共享状态</text>
@@ -152,19 +152,19 @@
 
   <rect x="206" y="1200" width="1766" height="150" rx="24" fill="#FCF2E6" stroke="#E6C7A3"/>
   <text x="238" y="1244" class="band-title">部署形态与当前边界</text>
-  <text x="238" y="1274" class="band-sub">单机和集群共用同一治理模型，但 transparent interception 仍是节点本地能力</text>
+  <text x="238" y="1274" class="band-sub">单机和集群共用同一治理模型，已废弃的本地拦截辅助能力仅保留在节点侧</text>
 
   <g filter="url(#shadow)">
     <rect x="232" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
     <text x="428" y="1312" text-anchor="middle" class="note-title">单机工作站</text>
-    <text x="428" y="1338" text-anchor="middle" class="note-sub">适合 base_url、显式代理、透明接入、本地审计</text>
+    <text x="428" y="1338" text-anchor="middle" class="note-sub">适合 base_url、显式代理、本地审计</text>
 
     <rect x="654" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
     <text x="850" y="1312" text-anchor="middle" class="note-title">Active-active 集群</text>
     <text x="850" y="1338" text-anchor="middle" class="note-sub">LB + Postgres + Redis，共享配置与治理视图</text>
 
     <rect x="1076" y="1276" width="392" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>
-    <text x="1272" y="1312" text-anchor="middle" class="note-title">透明接入边界</text>
+    <text x="1272" y="1312" text-anchor="middle" class="note-title">兼容辅助边界</text>
     <text x="1272" y="1338" text-anchor="middle" class="note-sub">规则落在节点本机，不应直接指向共享 LB</text>
 
     <rect x="1498" y="1276" width="446" height="96" rx="18" fill="#FFFFFF" stroke="#E6C7A3"/>

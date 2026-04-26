@@ -37,6 +37,13 @@ indie `0.1.0` 是一个面向 Agent / LLM 客户端的流量治理网关。它�
 - 架构说明页：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 英文版本：[docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
 
+## 仓库规范
+
+- 许可证：[Apache-2.0](LICENSE)
+- 安全报告：[SECURITY.md](SECURITY.md)
+- 贡献方式：[CONTRIBUTING.md](CONTRIBUTING.md)
+- 社区行为：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+
 ## 快速开始
 
 ### 1. 单机启动
@@ -113,17 +120,25 @@ make cluster-local-status
 
 把客户端 `base_url` 指向 indie 的 `L-HTTP`。默认由 `single_entry.protocol_routes` 决定真实上游；需要多上游治理时，再由 `routing.upstream_governance` 做覆盖。
 
-### `explicit_proxy`
-
-把客户端代理指向 indie 的 `C-HTTPS`，让 indie 负责 CONNECT、MITM、上游路由和审计。
-
-Codex CLI 可以直接用仓库自带包装脚本：
+Codex CLI 默认也推荐走这一条稳定路径，直接用仓库自带包装脚本即可：
 
 ```bash
 bash ./scripts/codex_via_indie.sh --bootstrap
 ```
 
 它会把当前 Codex provider 的 `base_url` 同步到 indie 的 `single_entry openai_compatible` 路由，并只对这次 Codex 进程临时改成 `http://127.0.0.1:17780`，不会再导出全局 `HTTP_PROXY/HTTPS_PROXY`。如果之前残留了透明拦截时代的 `upstream_governance` 配置，脚本也会默认关闭它，避免 `api_key route not found`。
+
+### `explicit_proxy`
+
+把客户端代理指向 indie 的 `C-HTTPS`，让 indie 负责 CONNECT、MITM、上游路由和审计。
+
+如果你明确要让 Codex 走显式代理模式，再用：
+
+```bash
+bash ./scripts/codex_via_indie.sh --via-proxy
+```
+
+下面两个命令对包装脚本通用，默认仍走 `L-HTTP base_url override`：
 
 只想先拉起服务、不立即进入 Codex 时，可用：
 
@@ -242,7 +257,6 @@ README 已覆盖主功能和主使用路径，以下文档按“总览 -> 使用
 - 集群部署：[docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md](docs/CLUSTER_ACTIVE_ACTIVE_DEPLOYMENT.md)
 - 运维手册：[docs/OPERATIONS.md](docs/OPERATIONS.md)
 - 常见问题：[docs/FAQ.md](docs/FAQ.md)
-- 拦截与观测矩阵：[docs/INTERCEPTION_OBSERVABILITY_MATRIX.md](docs/INTERCEPTION_OBSERVABILITY_MATRIX.md)
 - 性能基线：[docs/PERFORMANCE_BASELINE.md](docs/PERFORMANCE_BASELINE.md)
 
 ## 开源发布说明

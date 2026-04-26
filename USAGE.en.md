@@ -182,7 +182,7 @@ Use it when:
 Do not reach for it first when:
 
 - there is only one real upstream
-- you only want to forward Codex to `cc.aihezu.dev/openai`
+- you only want to forward Codex to one OpenAI-compatible upstream
 - you do not yet have clear multi-upstream routing rules
 
 A common failure mode is:
@@ -293,15 +293,6 @@ For single-upstream setups:
 
 - disable `upstream_governance`
 - keep only `single_entry.protocol_routes.openai_compatible`
-
-### Hotspot cards still show old `transparent_interception`
-
-That is historical data, not proof that transparent interception is still the active path.
-
-The public stable ingress paths remain:
-
-- `base_url`
-- `explicit_proxy`
 
 ## 12. Read Next
 

@@ -46,7 +46,7 @@ func TestLoadEffectivePolicySnapshotPrefersRuntimeDocument(t *testing.T) {
 	if !strings.Contains(string(effective), "SUG-TEST-1") {
 		t.Fatalf("expected effective policy snapshot to come from runtime document, got:\n%s", string(effective))
 	}
-	versionPath, err := currentPolicyVersionPath(cfg, store)
+	versionPath, err := currentPolicyVersionPath(cfg, store, filepath.Join(tmp, "indie.yaml"))
 	if err != nil {
 		t.Fatalf("current policy version path: %v", err)
 	}
@@ -59,6 +59,30 @@ func TestLoadEffectivePolicySnapshotPrefersRuntimeDocument(t *testing.T) {
 	}
 	if engineSource != policyRuntimeVersionPath {
 		t.Fatalf("expected engine source %q, got %q", policyRuntimeVersionPath, engineSource)
+	}
+}
+
+func TestCurrentPolicyVersionPathUsesRelativeStoragePath(t *testing.T) {
+	tmp := t.TempDir()
+	policyRaw := mustReadDefaultPolicy(t)
+	policyPath := filepath.Join(tmp, "policy.default.yaml")
+	if err := os.WriteFile(policyPath, policyRaw, 0o600); err != nil {
+		t.Fatalf("write policy file: %v", err)
+	}
+	configPath, cfg, _ := writeTestRuntimeConfig(t, tmp, policyPath)
+
+	store, err := runtimeconfig.NewStore(filepath.Join(tmp, "runtime.db"))
+	if err != nil {
+		t.Fatalf("new runtime store: %v", err)
+	}
+	defer store.Close()
+
+	versionPath, err := currentPolicyVersionPath(cfg, store, configPath)
+	if err != nil {
+		t.Fatalf("current policy version path: %v", err)
+	}
+	if versionPath != "policy.default.yaml" {
+		t.Fatalf("expected relative policy version path, got %q", versionPath)
 	}
 }
 

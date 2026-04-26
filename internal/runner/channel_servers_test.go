@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -271,6 +272,18 @@ func TestRepoIdentityHintFromSingleEntryRequestPrefersHeader(t *testing.T) {
 	key, value := repoIdentityHintFromSingleEntryRequest(req, body)
 	if key != "repo_path" || value != "/workspace/header-repo" {
 		t.Fatalf("expected header repo_path hint to win, got %q=%q", key, value)
+	}
+}
+
+func TestRewriteSingleEntryRepoHintPath(t *testing.T) {
+	encoded := base64.RawURLEncoding.EncodeToString([]byte("/workspace/demo-repo"))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17780"+singleEntryRepoPathPrefix+encoded+"/responses", nil)
+	repo := rewriteSingleEntryRepoHintPath(req)
+	if repo != "/workspace/demo-repo" {
+		t.Fatalf("expected repo hint from path, got %q", repo)
+	}
+	if req.URL.Path != "/responses" {
+		t.Fatalf("expected request path rewritten to /responses, got %q", req.URL.Path)
 	}
 }
 

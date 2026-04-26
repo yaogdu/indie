@@ -561,6 +561,7 @@ const indexHTML = `<!doctype html>
       display: flex;
       gap: 6px;
       align-items: center;
+      flex-wrap: wrap;
     }
 
     .btn-small {
@@ -590,6 +591,41 @@ const indexHTML = `<!doctype html>
       border-color: #e3c39a;
       background: #fff6ea;
       color: #a25d08;
+    }
+
+    .btn-small[disabled] {
+      opacity: 0.58;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      font: inherit;
+      font-size: 12px;
+      border: 1px solid var(--line);
+      background: #f6fbff;
+      border-radius: 10px;
+      padding: 9px 12px;
+      cursor: pointer;
+      font-weight: 700;
+      color: #16304c;
+    }
+
+    .btn-primary.allow {
+      border-color: #9ed1b5;
+      background: #ecf9f1;
+      color: #0a7047;
+    }
+
+    .btn-primary.warn {
+      border-color: #e0c08d;
+      background: #fff4e3;
+      color: #995a06;
+    }
+
+    .btn-primary.deny {
+      border-color: #d9acb5;
+      background: #fff1f4;
+      color: #a11f2d;
     }
 
     .modal-backdrop {
@@ -750,6 +786,85 @@ const indexHTML = `<!doctype html>
     .settings-grid {
       display: grid;
       gap: 12px;
+    }
+
+    .settings-tabbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: stretch;
+    }
+
+    .settings-tab {
+      min-width: 170px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #f6fafc;
+      padding: 10px 12px;
+      cursor: pointer;
+      display: grid;
+      gap: 4px;
+      text-align: left;
+      transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease, background .12s ease;
+    }
+
+    .settings-tab:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 8px 18px rgba(18, 46, 74, 0.08);
+      border-color: #b8cedf;
+      background: #fafdff;
+    }
+
+    .settings-tab.active {
+      border-color: #92bcdf;
+      background: linear-gradient(180deg, #eef7ff, #f8fbff);
+      box-shadow: 0 10px 22px rgba(15, 111, 184, 0.12);
+    }
+
+    .settings-tab-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: center;
+      color: #17304b;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .settings-tab-copy {
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+
+    .settings-tab-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 22px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #ffffff;
+      border: 1px solid #c8d8e5;
+      color: #255072;
+      font-size: 11px;
+      font-family: var(--mono);
+    }
+
+    .settings-tab-pane {
+      display: none;
+    }
+
+    .settings-tab-pane.active {
+      display: grid;
+      gap: 12px;
+    }
+
+    .settings-tab-groups {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+      align-items: start;
     }
 
     .settings-group {
@@ -913,7 +1028,21 @@ const indexHTML = `<!doctype html>
 
     .access-shell {
       display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(300px, 0.86fr);
       gap: 12px;
+      align-items: start;
+    }
+
+    .access-main,
+    .access-side {
+      display: grid;
+      gap: 12px;
+      align-content: start;
+    }
+
+    .access-side {
+      position: sticky;
+      top: 10px;
     }
 
     .access-card {
@@ -930,6 +1059,29 @@ const indexHTML = `<!doctype html>
       color: #1d3b57;
       font-size: 14px;
       letter-spacing: .01em;
+    }
+
+    .access-card-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .access-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid #c7d9e7;
+      background: #f4f9fd;
+      color: #204566;
+      font-size: 11px;
+      font-family: var(--mono);
+      font-weight: 700;
     }
 
     .access-note {
@@ -1022,6 +1174,9 @@ const indexHTML = `<!doctype html>
     .access-table-wrap {
       overflow: auto;
       max-width: 100%;
+      border: 1px solid #e4edf3;
+      border-radius: 10px;
+      background: #ffffff;
     }
 
     .access-table {
@@ -1039,70 +1194,407 @@ const indexHTML = `<!doctype html>
       color: #1d3b57;
     }
 
+    .policy-toolbar {
+      display: grid;
+      grid-template-columns: minmax(220px, auto) minmax(0, 1fr);
+      gap: 12px;
+      align-items: center;
+      padding: 12px 14px;
+      border: 1px solid #d9e7f1;
+      border-radius: 18px;
+      background: linear-gradient(135deg, #fcfeff 0%, #f1f7fc 100%);
+      box-shadow: 0 14px 28px rgba(17, 36, 56, 0.05);
+      margin: 10px 0 16px;
+    }
+
+    .policy-toolbar-copy {
+      display: grid;
+      gap: 4px;
+    }
+
+    .policy-toolbar-copy .title {
+      color: #15314d;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .policy-toolbar-copy .hint {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .policy-toolbar-controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+    }
+
     .policy-shell {
       display: grid;
-      grid-template-columns: 340px minmax(0, 1fr);
-      gap: 10px;
-      margin-top: 10px;
-      margin-bottom: 10px;
+      grid-template-columns: minmax(290px, 320px) minmax(0, 1fr);
+      gap: 16px;
+      margin-bottom: 12px;
+      align-items: start;
+    }
+
+    .policy-queue-column {
+      position: sticky;
+      top: 10px;
+      display: grid;
+      gap: 12px;
+      align-content: start;
+    }
+
+    .policy-main-column {
+      display: grid;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .policy-surface {
+      border: 1px solid #dbe8f2;
+      border-radius: 18px;
+      background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+      box-shadow: 0 14px 32px rgba(17, 36, 56, 0.05);
+      overflow: hidden;
+    }
+
+    .policy-surface-head {
+      padding: 14px 16px;
+      border-bottom: 1px solid #e5eef5;
+      background: linear-gradient(180deg, #fbfdff 0%, #f3f8fc 100%);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: start;
+    }
+
+    .policy-surface-title {
+      color: #16304c;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .policy-surface-copy {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+      max-width: 64ch;
     }
 
     .policy-list {
-      padding: 10px;
+      padding: 12px;
       display: grid;
-      gap: 8px;
-      max-height: 640px;
+      gap: 10px;
+      max-height: calc(100vh - 270px);
       overflow: auto;
     }
 
     .policy-item {
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: #ffffff;
-      padding: 10px;
+      position: relative;
+      border: 1px solid #ddeaf3;
+      border-radius: 16px;
+      background: linear-gradient(180deg, #ffffff 0%, #f8fbfe 100%);
+      padding: 12px;
       display: grid;
-      gap: 6px;
+      gap: 8px;
       cursor: pointer;
-      transition: border-color .12s ease, box-shadow .12s ease, transform .12s ease;
+      transition: border-color .12s ease, box-shadow .12s ease, transform .12s ease, background .12s ease;
+      box-shadow: 0 8px 18px rgba(16, 35, 56, 0.04);
+    }
+
+    .policy-item::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 10px;
+      bottom: 10px;
+      width: 4px;
+      border-radius: 999px;
+      background: transparent;
+      transition: background .12s ease;
     }
 
     .policy-item:hover {
       transform: translateY(-1px);
-      box-shadow: 0 6px 16px rgba(18, 38, 58, 0.08);
+      box-shadow: 0 14px 24px rgba(18, 38, 58, 0.08);
       border-color: #b6ccdf;
     }
 
     .policy-item.active {
-      border-color: #90bcdf;
-      background: #eef7ff;
+      border-color: #8fbcdc;
+      background: linear-gradient(180deg, #f6fbff 0%, #edf6ff 100%);
+      box-shadow: 0 18px 28px rgba(15, 111, 184, 0.12);
     }
 
-    .policy-item .title {
-      font-size: 13px;
-      font-weight: 700;
-      color: #14304d;
+    .policy-item.active::before {
+      background: linear-gradient(180deg, #5da0d7 0%, #1f7ac5 100%);
     }
 
-    .policy-item .meta {
+    .policy-item-top,
+    .policy-item-foot {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .policy-item-time {
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--mono);
+      white-space: nowrap;
+    }
+
+    .policy-item-pills {
       display: flex;
       gap: 6px;
       flex-wrap: wrap;
       align-items: center;
-      font-family: var(--mono);
+    }
+
+    .policy-item-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid #d8e5ee;
+      background: #f8fbfd;
+      color: #496579;
       font-size: 11px;
-      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    .policy-item .title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #14304d;
+      line-height: 1.35;
     }
 
     .policy-item .summary {
       font-size: 12px;
       color: #31485f;
-      line-height: 1.45;
+      line-height: 1.55;
     }
 
     .policy-editor {
-      padding: 10px;
+      padding: 16px;
+      display: grid;
+      gap: 16px;
+      background:
+        radial-gradient(circle at top right, rgba(133, 187, 230, 0.10), transparent 30%),
+        linear-gradient(180deg, #fbfdff 0%, #f8fbfe 100%);
+    }
+
+    .policy-editor-shell {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.9fr);
+      gap: 12px;
+      align-items: start;
+    }
+
+    .policy-editor-main,
+    .policy-editor-side {
+      display: grid;
+      gap: 12px;
+      align-content: start;
+    }
+
+    .policy-editor-card {
+      border: 1px solid #ddeaf3;
+      border-radius: 16px;
+      background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+      padding: 14px;
       display: grid;
       gap: 10px;
+      box-shadow: 0 10px 22px rgba(16, 35, 56, 0.04);
+    }
+
+    .policy-editor-card.soft {
+      background: linear-gradient(180deg, #f8fbfe 0%, #f3f8fc 100%);
+    }
+
+    .policy-editor-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: start;
+      flex-wrap: wrap;
+    }
+
+    .policy-editor-title {
+      display: grid;
+      gap: 4px;
+    }
+
+    .policy-editor-title .title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #14304d;
+    }
+
+    .policy-editor-copy {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .policy-badge-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .policy-guide-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(300px, 0.88fr);
+      gap: 14px;
+    }
+
+    .policy-guide-card,
+    .policy-next-card {
+      border: 1px solid #ddeaf3;
+      border-radius: 18px;
+      padding: 14px;
+      display: grid;
+      gap: 12px;
+      box-shadow: 0 12px 24px rgba(16, 35, 56, 0.04);
+    }
+
+    .policy-guide-card {
+      background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+    }
+
+    .policy-next-card {
+      background: linear-gradient(180deg, #f8fbff 0%, #edf6ff 100%);
+      border-color: #bfd6e8;
+    }
+
+    .policy-next-kicker {
+      color: #486987;
+      font-size: 11px;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: .05em;
+    }
+
+    .policy-next-title {
+      color: #14304d;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .policy-next-copy {
+      color: #35506a;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .policy-action-stack {
+      display: grid;
+      gap: 8px;
+    }
+
+    .policy-action-note {
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+
+    .policy-workflow-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+      gap: 10px;
+    }
+
+    .policy-workflow-step {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+      align-items: start;
+      padding: 12px;
+      border: 1px solid #ddeaf3;
+      border-radius: 14px;
+      background: linear-gradient(180deg, #ffffff 0%, #f8fbfe 100%);
+      min-height: 150px;
+    }
+
+    .policy-workflow-step.done {
+      border-color: #b9dcc8;
+      background: #f3fbf6;
+    }
+
+    .policy-workflow-step.current {
+      border-color: #95bedf;
+      background: linear-gradient(180deg, #f5fbff 0%, #eaf4ff 100%);
+      box-shadow: 0 8px 20px rgba(15, 111, 184, 0.08);
+    }
+
+    .policy-workflow-index {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      border: 1px solid #c6d8e7;
+      background: #ffffff;
+      color: #285272;
+      font-size: 11px;
+      font-family: var(--mono);
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .policy-workflow-step.done .policy-workflow-index {
+      border-color: #9fd0b2;
+      background: #ebf8f0;
+      color: #0a7047;
+    }
+
+    .policy-workflow-step.current .policy-workflow-index {
+      border-color: #95bedf;
+      background: #ffffff;
+      color: #0b5f9d;
+    }
+
+    .policy-workflow-body {
+      display: grid;
+      gap: 4px;
+      align-content: start;
+    }
+
+    .policy-workflow-title {
+      color: #14304d;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .policy-workflow-copy {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    .policy-queue-next {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid #bcd6e8;
+      background: linear-gradient(180deg, #f7fbff 0%, #edf6ff 100%);
+      color: #204566;
+      font-size: 11px;
+      font-family: var(--mono);
+      font-weight: 700;
     }
 
     .policy-empty {
@@ -1194,11 +1686,175 @@ const indexHTML = `<!doctype html>
       word-break: break-word;
     }
 
-    .policy-version-grid {
+    .version-workspace {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
+      gap: 12px;
       margin-top: 10px;
+    }
+
+    .version-overview {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 8px;
+    }
+
+    .version-metric {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fcfeff;
+      padding: 10px 12px;
+      display: grid;
+      gap: 5px;
+    }
+
+    .version-metric .k {
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+
+    .version-metric .v {
+      color: #14304d;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .version-tabbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: stretch;
+    }
+
+    .version-tab {
+      min-width: 200px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #f6fafc;
+      padding: 10px 12px;
+      cursor: pointer;
+      display: grid;
+      gap: 4px;
+      text-align: left;
+      transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease, background .12s ease;
+    }
+
+    .version-tab:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 8px 18px rgba(18, 46, 74, 0.08);
+      border-color: #b8cedf;
+      background: #fafdff;
+    }
+
+    .version-tab.active {
+      border-color: #92bcdf;
+      background: linear-gradient(180deg, #eef7ff, #f8fbff);
+      box-shadow: 0 10px 22px rgba(15, 111, 184, 0.12);
+    }
+
+    .version-tab-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: center;
+      color: #17304b;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .version-tab-copy {
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+
+    .version-pane {
+      display: none;
+    }
+
+    .version-pane.active {
+      display: grid;
+      gap: 10px;
+    }
+
+    .version-card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #ffffff;
+      overflow: hidden;
+    }
+
+    .version-card-head {
+      padding: 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      align-items: start;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--line);
+      background: #f8fbfe;
+    }
+
+    .version-card-title {
+      display: grid;
+      gap: 4px;
+    }
+
+    .version-card-title .title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #14304d;
+    }
+
+    .version-card-copy {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .version-table {
+      min-width: 960px;
+    }
+
+    .version-table td {
+      white-space: normal;
+    }
+
+    .version-primary {
+      color: #17304b;
+      font-weight: 700;
+    }
+
+    .version-secondary {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 11px;
+      word-break: break-word;
+    }
+
+    .version-fields {
+      display: grid;
+      gap: 8px;
+      min-width: 260px;
+    }
+
+    .version-field-line {
+      display: grid;
+      gap: 4px;
+    }
+
+    .version-field-line .list {
+      color: #17304b;
+      font-size: 11px;
+      font-family: var(--mono);
+      line-height: 1.45;
+      word-break: break-word;
+    }
+
+    .version-action-cell {
+      white-space: nowrap;
     }
 
     .login-gate {
@@ -1287,7 +1943,11 @@ const indexHTML = `<!doctype html>
     @media (max-width: 1260px) {
       .cards { grid-template-columns: repeat(3, minmax(120px, 1fr)); }
       .policy-shell,
-      .policy-version-grid { grid-template-columns: 1fr; }
+      .policy-guide-grid,
+      .policy-editor-shell,
+      .access-shell { grid-template-columns: 1fr; }
+      .policy-queue-column { position: static; }
+      .access-side { position: static; }
     }
 
     @media (max-width: 920px) {
@@ -1335,6 +1995,36 @@ const indexHTML = `<!doctype html>
         width: 100%;
       }
       .ops-grid {
+        grid-template-columns: 1fr;
+      }
+      .policy-toolbar {
+        grid-template-columns: 1fr;
+      }
+      .policy-toolbar-controls {
+        justify-content: stretch;
+      }
+      .policy-toolbar-controls button,
+      .policy-toolbar-controls select,
+      .policy-toolbar-controls .status {
+        width: 100%;
+      }
+      .settings-tabbar {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .version-tabbar {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .settings-tab {
+        min-width: 0;
+      }
+      .version-tab {
+        min-width: 0;
+      }
+      .policy-workflow-list,
+      .settings-tab-groups,
+      .access-form-grid {
         grid-template-columns: 1fr;
       }
       .login-row {
@@ -1423,9 +2113,11 @@ const indexHTML = `<!doctype html>
       loginControlsBound: false,
       settingsDirty: false,
       settingsSaving: false,
+      settingsTab: 'core',
       policySuggestions: [],
       policySuggestionStatus: 'ALL',
       selectedPolicySuggestionID: 0,
+      policyVersionTab: 'config',
       policyVersions: [],
       configVersions: [],
       policyBusy: false,
@@ -1609,6 +2301,7 @@ const indexHTML = `<!doctype html>
       'Runtime internals + channel gateway controls: proxy/reverse-proxy open/close, pricing, egress, symbol maps, process/reload, SSE analyzer.': '运行时内部状态与通道网关控制：代理/反向代理开关、定价、外连、符号映射、进程/重载、SSE 分析器。',
       'Aggregated cost view by repo and API key. Only traffic that actually traversed indie is counted here.': '按仓库与 API Key 聚合的成本视图。这里只统计真正经过 indie 的流量。',
       'Evidence-driven policy suggestions with validate, test, apply, dismiss, and rollback controls.': '基于证据的策略建议，支持校验、测试、应用、忽略与回滚。',
+      'Review evidence, edit draft, validate, test, then apply or dismiss.': '先审查证据，再编辑草稿、校验、测试，最后应用或忽略。',
       'Edit config, save to YAML, and apply hot-reloadable fields instantly.': '编辑配置、保存到 YAML，并即时应用支持热更新的字段。',
       'Gateway Channels': '网关通道',
       'Cost Sessions': '成本会话',
@@ -1626,6 +2319,8 @@ const indexHTML = `<!doctype html>
       'By Model': '按模型',
       'Suggestions': '建议列表',
       'Draft Editor': '草稿编辑器',
+      'Evidence Queue': '证据队列',
+      'Review Workflow': '审核工作流',
       'Config Versions': '配置版本',
       'Policy Versions': '策略版本',
       'Dashboard Login': '控制台登录',
@@ -1725,6 +2420,191 @@ const indexHTML = `<!doctype html>
       'All changes saved': '所有改动已保存',
       'Applied live:': '已热更新：',
       'Need restart:': '需要重启：',
+      'Runtime Guard': '核心运行时',
+      'Deployment': '部署',
+      'Cost Guard': '分析与成本',
+      'Semantic Engine': '语义分析',
+      'Streaming Analyzer': '流式分析',
+      'Protocol & Gateway': '入口与网关',
+      'Storage & Console': '存储与控制台',
+      'Pricing Feed': '定价源',
+      'strict': '严格拦截',
+      'observation': '观察模式',
+      'manual_approval': '人工审批',
+      'single-node': '单机',
+      'clustered-active-active': '双活集群',
+      'fail_closed': '失败即关闭',
+      'fail_open': '失败即放行',
+      'auto': '自动',
+      'openai_compatible': 'OpenAI 兼容',
+      'claude_code': 'Claude Code',
+      'enforce': '强制执行',
+      'observe_only': '仅观察',
+      'tier_a': 'A 级',
+      'tier_b': 'B 级',
+      'sqlite': 'SQLite',
+      'postgres': 'Postgres',
+      'memory': '内存',
+      'redis': 'Redis',
+      'worker-a': 'worker-a',
+      'Mode': '运行模式',
+      'strict blocks by policy, observation only audits, manual_approval prefers HITL.': 'strict 按策略直接拦截，observation 仅审计不拦截，manual_approval 更偏向人工介入审批。',
+      'Deployment Mode': '部署模式',
+      'single-node keeps local semantics; clustered-active-active enables cluster runtime contracts.': 'single-node 保持本地单机语义；clustered-active-active 启用集群运行时协同约束。',
+      'Node ID': '节点 ID',
+      'Stable worker identity; defaults to hostname when empty.': '稳定的工作节点标识；留空时默认使用主机名。',
+      'Cluster ID': '集群 ID',
+      'Cluster identifier required for clustered-active-active mode.': '启用 clustered-active-active 模式时必须配置的集群标识。',
+      'Fail Strategy': '失败策略',
+      'fail_closed is safer; fail_open prioritizes availability.': 'fail_closed 更安全；fail_open 更侧重可用性。',
+      'Approval Timeout (s)': '审批超时（秒）',
+      'How long HITL requests can wait before timeout.': 'HITL 审批请求在超时前允许等待的时长。',
+      'Approval Feishu Webhook URL': '审批飞书 Webhook URL',
+      'When set, pending HITL approvals trigger Feishu webhook notifications.': '设置后，待处理的 HITL 审批会触发飞书 Webhook 通知。',
+      'Webhook Timeout (s)': 'Webhook 超时（秒）',
+      'Timeout for approval webhook delivery requests.': '审批 Webhook 投递请求的超时时间。',
+      'Policy File': '策略文件',
+      'Bootstrap fallback/import source used when no runtime policy document exists.': '当运行时策略文档不存在时使用的引导回退/导入源。',
+      'Enable Cost Breaker': '启用成本断路器',
+      'Enable per-task cost breaker.': '为每个任务启用成本断路保护。',
+      'Task Budget (USD)': '任务预算（USD）',
+      'Budget limit per task/session chain.': '单个任务/会话链的预算上限。',
+      'Terminate Child On Exceed': '超预算终止子进程',
+      'Terminate downstream process when over budget.': '当超过预算时终止下游进程。',
+      'Input Cost / 1K': '输入成本 / 1K',
+      'Fallback input token rate if pricing feed fails.': '当定价源失败时使用的输入 token 默认费率。',
+      'Output Cost / 1K': '输出成本 / 1K',
+      'Fallback output token rate if pricing feed fails.': '当定价源失败时使用的输出 token 默认费率。',
+      'Enable Semantic Drift': '启用语义漂移检测',
+      'Enable async semantic drift detection.': '启用异步语义漂移检测。',
+      'Semantic Queue Size': '语义队列大小',
+      'Buffered queue size for semantic analyzer jobs.': '语义分析任务的缓冲队列大小。',
+      'Semantic Workers': '语义工作线程数',
+      'Worker pool size for semantic analyzer processing.': '语义分析处理的工作线程池大小。',
+      'Risk Window (s)': '风险窗口（秒）',
+      'Sliding window for semantic risk accumulation.': '用于累计语义风险的滑动时间窗口。',
+      'Risk Threshold': '风险阈值',
+      'Block session when cumulative semantic score exceeds threshold.': '当累计语义风险分数超过阈值时阻断会话。',
+      'Risky Burst': '风险突发阈值',
+      'Burst count threshold for quick escalation.': '用于快速升级处理的突发次数阈值。',
+      'Enable Local SLM/LLM Assist': '启用本地 SLM/LLM 辅助',
+      'Use local model endpoint to enrich semantic judgement.': '使用本地模型端点增强语义判断。',
+      'SLM Endpoint': 'SLM 端点',
+      'Endpoint for semantic LLM scoring.': '用于语义评分的 LLM 服务端点。',
+      'SLM Model': 'SLM 模型',
+      'Model name passed to local LLM endpoint.': '传递给本地 LLM 端点的模型名称。',
+      'SLM API Key': 'SLM API Key',
+      'Optional API key used for semantic LLM scoring.': '用于语义 LLM 评分的可选 API Key。',
+      'SLM Timeout (ms)': 'SLM 超时（毫秒）',
+      'Timeout for semantic model request.': '语义模型请求的超时时间。',
+      'LLM Trigger Min Score': 'LLM 触发最低分',
+      'Only call LLM when heuristic score reaches this value.': '只有当启发式分数达到该值时才调用 LLM。',
+      'LLM Score Weight': 'LLM 分数权重',
+      'Weight multiplier for model-provided score.': '模型返回分数的权重倍数。',
+      'Enable SSE Analyzer': '启用 SSE 分析器',
+      'Analyze streaming responses for risky patterns.': '分析流式响应中的风险模式。',
+      'SSE Queue Size': 'SSE 队列大小',
+      'Buffered queue size for streaming analyzer jobs.': '流式分析任务的缓冲队列大小。',
+      'SSE Workers': 'SSE 工作线程数',
+      'Worker pool size for streaming analyzer processing.': '流式分析处理的工作线程池大小。',
+      'SSE Threshold Bytes': 'SSE 触发字节阈值',
+      'Chunk threshold before analyzer triggers.': '分析器开始处理前需要累计的分片字节阈值。',
+      'SSE Max Buffer Bytes': 'SSE 最大缓冲字节数',
+      'Upper buffer cap for analyzer.': '分析器允许使用的最大缓冲区上限。',
+      'SSE Analyzer Timeout (ms)': 'SSE 分析超时（毫秒）',
+      'Timeout for SSE analyzer loop.': 'SSE 分析循环的超时时间。',
+      'SSE Fail Strategy': 'SSE 失败策略',
+      'Behavior when analyzer fails.': '分析器失败时的处理方式。',
+      'Wire Protocol': '线协议',
+      'auto supports mixed OpenAI-compatible and Claude Code stdio payloads in one instance.': 'auto 模式支持在同一个实例中同时处理 OpenAI 兼容和 Claude Code 的 stdio 负载。',
+      'Enable L-IPC (MCP stdio)': '启用 L-IPC（MCP stdio）',
+      'Enable local stdio MCP interception path.': '启用本地 stdio MCP 拦截路径。',
+      'L-IPC Fail Strategy': 'L-IPC 失败策略',
+      'Fail behavior for MCP stdio decode/eval failures.': 'MCP stdio 解码/评估失败时的处理方式。',
+      'Enable L-HTTP': '启用 L-HTTP',
+      'Expose HTTP ingress for intercepted tool calls.': '为拦截到的工具调用暴露 HTTP 入口。',
+      'L-HTTP Fail Strategy': 'L-HTTP 失败策略',
+      'Fail behavior for L-HTTP decode/eval failures.': 'L-HTTP 解码/评估失败时的处理方式。',
+      'L-HTTP Listen': 'L-HTTP 监听地址',
+      'Bind address for L-HTTP ingress.': 'L-HTTP 入口的监听地址。',
+      'L-HTTP Max Body': 'L-HTTP 最大请求体',
+      'Maximum HTTP body bytes for ingress parser.': '入口解析器允许的最大 HTTP 请求体字节数。',
+      'Enable Single Entry Auto Routing': '启用单入口自动路由',
+      'Use L-HTTP as a single-entry reverse gateway with protocol auto classification.': '将 L-HTTP 用作带协议自动识别的单入口反向网关。',
+      'Single Entry Max Body': '单入口最大请求体',
+      'Maximum request body bytes used for classification/proxy.': '用于分类和代理的最大请求体字节数。',
+      'Single Entry OpenAI Upstream': '单入口 OpenAI 上游',
+      'Upstream base URL for openai_compatible traffic.': 'openai_compatible 流量使用的上游基础 URL。',
+      'Single Entry Claude Upstream': '单入口 Claude 上游',
+      'Upstream base URL for claude_code traffic.': 'claude_code 流量使用的上游基础 URL。',
+      'Single Entry Default Upstream': '单入口默认上游',
+      'Fallback upstream base URL when protocol route is missing.': '当协议路由缺失时使用的默认上游基础 URL。',
+      'Single Entry Provider Aliases': '单入口提供方别名',
+      'Alias-to-provider mappings applied before upstream routing. Use one alias=provider pair per line.': '在上游路由前应用的别名到提供方映射。每行使用一个 alias=provider。',
+      'Single Entry Model Aliases': '单入口模型别名',
+      'Model-name aliases mapped to a provider. Use one alias=provider pair per line.': '映射到提供方的模型名称别名。每行使用一个 alias=provider。',
+      'Enable C-HTTPS': '启用 C-HTTPS',
+      'Expose CONNECT interception gateway.': '暴露 CONNECT 拦截网关。',
+      'C-HTTPS Listen': 'C-HTTPS 监听地址',
+      'Bind address for C-HTTPS ingress.': 'C-HTTPS 入口的监听地址。',
+      'Enable MITM Body Inspection': '启用 MITM 包体检查',
+      'Decrypt HTTPS body for policy/DLP evaluation.': '解密 HTTPS 包体以进行策略/DLP 检查。',
+      'Skip Upstream TLS Verify': '跳过上游 TLS 校验',
+      'Development-only; bypass upstream cert verification.': '仅用于开发环境；跳过上游证书校验。',
+      'C-HTTPS Max Body': 'C-HTTPS 最大请求体',
+      'Maximum decrypted HTTP body bytes inspected by MITM.': 'MITM 检查时允许解密的最大 HTTP 请求体字节数。',
+      'C-HTTPS Allowlist': 'C-HTTPS 允许列表',
+      'Allowed destination hosts for outbound CONNECT.': '允许出站 CONNECT 访问的目标主机列表。',
+      'C-HTTPS Allowlist YAML': 'C-HTTPS 允许列表 YAML',
+      'Optional external allowlist file path.': '可选的外部允许列表文件路径。',
+      'MITM CA Cert Path': 'MITM CA 证书路径',
+      'Root certificate path used for CONNECT MITM.': 'CONNECT MITM 使用的根证书路径。',
+      'MITM CA Key Path': 'MITM CA 私钥路径',
+      'Private key path used for CONNECT MITM leaf certs.': 'CONNECT MITM 叶子证书使用的私钥路径。',
+      'MITM Leaf TTL (s)': 'MITM 叶子证书 TTL（秒）',
+      'Generated leaf certificate TTL.': '生成叶子证书的有效期。',
+      'Enable Host Guard': '启用主机防护',
+      'Enable host-level local operation interception channel.': '启用主机级本地操作拦截通道。',
+      'Host Guard Listen': '主机防护监听地址',
+      'Bind address for host guard event ingress.': '主机防护事件入口的监听地址。',
+      'Host Guard Mode': '主机防护模式',
+      'enforce returns block decisions; observe_only focuses on telemetry.': 'enforce 会返回阻断决策；observe_only 仅关注遥测数据。',
+      'Host Guard Tier': '主机防护层级',
+      'auto/tier_a/tier_b collector mode selection.': '选择 auto/tier_a/tier_b 采集模式。',
+      'Host Guard Probe Backend': '主机防护探测后端',
+      'Tier-B backend hint (e.g. auditd/ebpf/noop).': 'Tier-B 后端提示（例如 auditd/ebpf/noop）。',
+      'Host Guard Poll Interval (s)': '主机防护轮询间隔（秒）',
+      'Polling interval for user-space collector loops.': '用户态采集循环的轮询间隔。',
+      'Host Guard Fail Strategy': '主机防护失败策略',
+      'Fail behavior for host-guard parse/eval failures.': '主机防护解析/评估失败时的处理方式。',
+      'Audit SQLite Path': '审计 SQLite 路径',
+      'Local SQLite path for audit ledger.': '用于审计账本的本地 SQLite 路径。',
+      'Audit Retention (days)': '审计保留时长（天）',
+      'Retention window for audit data.': '审计数据的保留时间窗口。',
+      'Audit Max Size (GB)': '审计最大容量（GB）',
+      'Storage cap before pruning.': '在开始清理前允许的存储上限。',
+      'Audit Async Buffer': '审计异步缓冲区',
+      'Buffered channel size for async audit writer.': '异步审计写入器的缓冲通道大小。',
+      'Shared State Driver': '共享状态驱动',
+      'Choose sqlite for local persistence or postgres for cluster-authoritative shared state.': '选择 sqlite 用于本地持久化，或选择 postgres 作为集群权威共享状态后端。',
+      'Shared State SQLite Path': '共享状态 SQLite 路径',
+      'Optional dedicated SQLite file for shared-state foundations; falls back to audit.sqlite_path when empty.': '可选的独立 SQLite 文件路径；留空时回退到 audit.sqlite_path。',
+      'Shared State Postgres DSN': '共享状态 Postgres DSN',
+      'Cluster-authoritative Postgres connection string used when shared-state driver=postgres.': '当共享状态驱动为 postgres 时使用的集群权威 Postgres 连接串。',
+      'Coordination Driver': '协调驱动',
+      'memory keeps single-node coordination local; redis enables shared cluster fanout and locks.': 'memory 保持单机本地协调；redis 启用集群共享广播和锁。',
+      'Coordination Redis URL': '协调 Redis URL',
+      'Redis connection string used when coordination driver=redis.': '当协调驱动为 redis 时使用的 Redis 连接串。',
+      'Coordination Prefix': '协调前缀',
+      'Redis key/pubsub prefix for cluster coordination primitives.': '集群协调原语使用的 Redis key/pubsub 前缀。',
+      'Coordination Lock TTL (s)': '协调锁 TTL（秒）',
+      'Default TTL for short-lived distributed locks.': '短期分布式锁的默认 TTL。',
+      'Dashboard Listen': '控制台监听地址',
+      'Dashboard bind address.': '控制台服务监听地址。',
+      'Dashboard Token': '控制台令牌',
+      'Access token for dashboard login (stored in config).': '用于控制台登录的访问令牌（保存在配置中）。',
+      'Auto Generate Token': '自动生成令牌',
+      'Generate token automatically when empty.': '留空时自动生成令牌。',
       'No policy suggestions yet. Use GUARD or RELAX from Audit Timeline or Traffic Logs to create one.': '当前没有策略建议。可在 Audit Timeline 或 Traffic Logs 中使用 GUARD 或 RELAX 创建。',
       'No validation report yet.': '当前没有校验报告。',
       'No test report yet.': '当前没有测试报告。',
@@ -1929,6 +2809,12 @@ const indexHTML = `<!doctype html>
       setNodeText('btn_policy_refresh', bilingualLabel('Refresh Now'));
       setNodeText('btn_save_settings', bilingualLabel('Save Settings'));
       setNodeText('btn_discard_settings', bilingualLabel('Discard Edits'));
+      setNodeText('policy_toolbar_title', bi('Operator Queue', '操作队列'));
+      setNodeText('policy_toolbar_copy', bi('Pick one suggestion and follow the recommended next step.', '选一条建议，然后按推荐下一步处理。'));
+      setNodeText('policy_queue_title', bi('Evidence Queue', '证据队列'));
+      setNodeText('policy_queue_copy', bi('Suggestions created from traffic and audit evidence.', '这里汇总来自流量与审计证据的建议。'));
+      setNodeText('policy_review_title', bi('Review Workflow', '审核工作流'));
+      setNodeText('policy_review_copy', bi('Edit the draft, then follow validation, test, and apply in order.', '先编辑草稿，再按校验、测试、应用的顺序执行。'));
       setNodeText('btn_login', bi('Sign In', '登录'));
       setNodeText('btn_login_token', bi('Legacy Token Login', '兼容 Token 登录'));
       setNodeText('login_token_summary', bi('Use legacy access token', '使用兼容访问令牌'));
@@ -1984,7 +2870,7 @@ const indexHTML = `<!doctype html>
       setPanelHead('panel_history', 'Approval History', 'Filter by status/window from the top toolbar.');
       setPanelHead('panel_operations', 'Operations', 'Runtime internals + channel gateway controls: proxy/reverse-proxy open/close, pricing, egress, symbol maps, process/reload, SSE analyzer.');
       setPanelHead('panel_cost', 'Cost Analytics', 'Aggregated cost view by repo and API key. Only traffic that actually traversed indie is counted here.');
-      setPanelHead('panel_policy', 'Policy Ops', 'Evidence-driven policy suggestions with validate, test, apply, dismiss, and rollback controls.');
+      setPanelHead('panel_policy', 'Policy Ops', 'Review evidence, edit draft, validate, test, then apply or dismiss.');
       setPanelHead('panel_upstream', 'Upstream Governance', 'Manage DB-backed api_key + model routing profiles.');
       setPanelHead('panel_access', 'Access Control', 'Manage console accounts, credentials, and ingress admission governance.');
       setPanelHead('panel_settings', 'Settings', 'Edit config, save to YAML, and apply hot-reloadable fields instantly.');
@@ -1993,8 +2879,6 @@ const indexHTML = `<!doctype html>
         'Egress Trust Store', 'Symbol Maps', 'Process & Reload', 'Cluster Support', 'Cluster Coordination', 'SSE Analyzer'
       ]);
       setSequentialText('#panel_cost .table-title', ['By API Key', 'By Repo', 'By Model']);
-      setSequentialText('#panel_policy .ops-card h3', ['Suggestions', 'Draft Editor']);
-      setSequentialText('#panel_policy .table-title', ['Config Versions', 'Policy Versions']);
       translateTableHeaders('#panel_traffic thead th');
       translateTableHeaders('#panel_cost thead th');
       translateTableHeaders('#panel_policy thead th');
@@ -2625,6 +3509,32 @@ const indexHTML = `<!doctype html>
         total_usd: Number(item && item.total_usd || 0),
         last_seen: String(item && item.last_seen || '')
       }];
+    }
+
+    function costSessionSlices(sessions) {
+      const source = Array.isArray(sessions) ? sessions : [];
+      const out = [];
+      source.forEach(function(item) {
+        if (!item || typeof item !== 'object') return;
+        const breakdown = Array.isArray(item.repo_breakdown) ? item.repo_breakdown.filter(Boolean) : [];
+        if (!breakdown.length) {
+          out.push(item);
+          return;
+        }
+        breakdown.forEach(function(repoItem) {
+          const slice = Object.assign({}, item);
+          slice.repo_path = String(repoItem && repoItem.repo_path || item.repo_path || '').trim();
+          slice.input_tokens = Number(repoItem && repoItem.input_tokens || 0);
+          slice.output_tokens = Number(repoItem && repoItem.output_tokens || 0);
+          slice.requests = Number(repoItem && repoItem.requests || 0);
+          slice.estimated_requests = Number(repoItem && repoItem.estimated_requests || 0);
+          slice.total_usd = Number(repoItem && repoItem.total_usd || 0);
+          slice.last_seen = String(repoItem && repoItem.last_seen || item.last_seen || '');
+          slice.node_breakdown = Array.isArray(repoItem && repoItem.node_breakdown) ? repoItem.node_breakdown.filter(Boolean) : [];
+          out.push(slice);
+        });
+      });
+      return out;
     }
 
     function summarizeNodeBreakdowns(item, limit) {
@@ -3526,92 +4436,39 @@ const indexHTML = `<!doctype html>
         : (viewer.force_password_change
           ? '<div class="access-banner">' + esc(bi('This account must change the bootstrap password before regular use.', '当前账号必须先修改初始密码后再正常使用。')) + '</div>'
           : '');
-      let html = '<div class="access-shell">';
-      html += '<section class="access-card"><h3>' + esc(bi('Session Identity', '会话身份')) + '</h3>' + banner;
-      if (state.accessError) {
-        html += '<div class="access-banner">' + esc(state.accessError) + '</div>';
-      }
-      html += '<div class="detail-grid">' +
-        accessDetail(bi('Username', '用户名'), viewer.username || '-') +
-        accessDetail(bi('Role', '角色'), viewer.role || '-') +
-        accessDetail(bi('Auth Mode', '认证模式'), authIsLegacyToken() ? bi('legacy token', '兼容 token') : bi('console session', '控制台会话')) +
-        accessDetail(bi('Credentials', '凭证数量'), String(credentials.length)) +
-      '</div>';
-      if (!authIsLegacyToken()) {
-        html += '<div class="access-form-grid">' +
-          accessField(bi('Current Password', '当前密码'), accessInput('access_current_password', '', bi('current password', '当前密码'), 'password')) +
-          accessField(bi('New Password', '新密码'), accessInput('access_new_password', '', bi('new password', '新密码'), 'password')) +
-        '</div>' +
-        '<div class="access-actions">' +
-          '<button class="save" data-access-action="change-password">' + esc(bi('Change Password', '修改密码')) + '</button>' +
-          '<button data-access-action="refresh">' + esc(bi('Refresh Access Data', '刷新访问数据')) + '</button>' +
-          '<button class="warn" data-access-action="logout">' + esc(bi('Sign Out', '退出登录')) + '</button>' +
-        '</div>';
-      } else {
-        html += '<div class="access-actions">' +
-          '<button data-access-action="refresh">' + esc(bi('Refresh Access Data', '刷新访问数据')) + '</button>' +
-          '<button class="warn" data-access-action="logout">' + esc(bi('Sign Out', '退出登录')) + '</button>' +
-        '</div>';
-      }
-      html += '</section>';
+      const sessionMode = authIsLegacyToken() ? bi('legacy token', '兼容 token') : bi('console session', '控制台会话');
+      const sessionCard = [
+        '<section class="access-card">',
+        '<div class="access-card-head"><h3>' + esc(bi('Session Identity', '会话身份')) + '</h3><span class="access-pill">' + esc(sessionMode) + '</span></div>',
+        banner,
+        state.accessError ? '<div class="access-banner">' + esc(state.accessError) + '</div>' : '',
+        '<div class="detail-grid">' +
+          accessDetail(bi('Username', '用户名'), viewer.username || '-') +
+          accessDetail(bi('Role', '角色'), viewer.role || '-') +
+          accessDetail(bi('Auth Mode', '认证模式'), sessionMode) +
+          accessDetail(bi('Credentials', '凭证数量'), String(credentials.length)) +
+        '</div>',
+        !authIsLegacyToken()
+          ? '<div class="access-form-grid">' +
+              accessField(bi('Current Password', '当前密码'), accessInput('access_current_password', '', bi('current password', '当前密码'), 'password')) +
+              accessField(bi('New Password', '新密码'), accessInput('access_new_password', '', bi('new password', '新密码'), 'password')) +
+            '</div>' +
+            '<div class="access-actions">' +
+              '<button class="save" data-access-action="change-password">' + esc(bi('Change Password', '修改密码')) + '</button>' +
+              '<button data-access-action="refresh">' + esc(bi('Refresh Access Data', '刷新访问数据')) + '</button>' +
+              '<button class="warn" data-access-action="logout">' + esc(bi('Sign Out', '退出登录')) + '</button>' +
+            '</div>'
+          : '<div class="access-actions">' +
+              '<button data-access-action="refresh">' + esc(bi('Refresh Access Data', '刷新访问数据')) + '</button>' +
+              '<button class="warn" data-access-action="logout">' + esc(bi('Sign Out', '退出登录')) + '</button>' +
+            '</div>',
+        '</section>'
+      ].join('');
 
-      if (authIsAdmin()) {
-        const govSource = String(state.accessGovernance && state.accessGovernance.source || '-');
-        const govVersion = String(state.accessGovernance && state.accessGovernance.version && state.accessGovernance.version.id || '-');
-        html += '<section class="access-card"><h3>' + esc(bi('Ingress Admission Governance', '入口准入治理')) + '</h3>' +
-          '<p class="access-note">' + esc(bi('Workstation defaults to observe unknown credentials. Shared gateway defaults to registered-only admission and reject unknown credentials.', '工作站默认观察未知凭证；共享网关默认只允许已登记凭证并拒绝未知凭证。')) + '</p>' +
-          '<div class="detail-grid">' +
-            accessDetail(bi('Source', '来源'), govSource) +
-            accessDetail(bi('Version', '版本'), govVersion) +
-            accessDetail(bi('Generated At', '生成时间'), String(state.accessGovernance && state.accessGovernance.generated_at || '-')) +
-          '</div>' +
-          '<div class="access-form-grid">' +
-            accessField(bi('Deployment Intent', '部署意图'), accessSelect('access_gov_deployment_intent', [{value: 'workstation', label: bi('workstation', '工作站')}, {value: 'shared_gateway', label: bi('shared_gateway', '共享网关')}], governance.deployment_intent || 'workstation')) +
-            accessField(bi('Admission Mode', '准入模式'), accessSelect('access_gov_admission_mode', [{value: 'allow_all', label: bi('allow_all', '允许全部')}, {value: 'registered_only', label: bi('registered_only', '仅已登记')}], governance.admission_mode || 'allow_all')) +
-            accessField(bi('Unknown Credential Policy', '未知凭证策略'), accessSelect('access_gov_unknown_policy', [{value: 'observe', label: bi('observe', '观察')}, {value: 'reject', label: bi('reject', '拒绝')}], governance.unknown_credential_policy || 'observe')) +
-          '</div>' +
-          '<div class="access-actions"><button class="save" data-access-action="save-governance">' + esc(bi('Save Governance', '保存治理策略')) + '</button></div>' +
-        '</section>';
-
-        html += '<section class="access-card"><h3>' + esc(bi('Console Users', '控制台用户')) + '</h3>' +
-          '<p class="access-note">' + esc(bi('Bootstrap admin/admin is only for empty-db bootstrap. New users are created with force-password-change enabled.', 'admin/admin 仅用于空库首启。新用户创建后默认强制改密。')) + '</p>' +
-          '<div class="access-form-grid">' +
-            accessField(bi('Username', '用户名'), accessInput('access_new_user_username', '', bi('new username', '新用户名'))) +
-            accessField(bi('Password', '密码'), accessInput('access_new_user_password', '', bi('temporary password', '临时密码'), 'password')) +
-            accessField(bi('Role', '角色'), accessSelect('access_new_user_role', [{value: 'admin', label: bi('admin', '管理员')}, {value: 'member', label: bi('member', '普通用户')}], 'member')) +
-          '</div>' +
-          '<div class="access-actions"><button class="save" data-access-action="create-user">' + esc(bi('Create User', '创建用户')) + '</button></div>';
-        if (users.length) {
-          html += '<div class="access-table-wrap"><table class="access-table"><thead><tr>' +
-            '<th>' + esc(bi('User', '用户')) + '</th>' +
-            '<th>' + esc(bi('Role', '角色')) + '</th>' +
-            '<th>' + esc(bi('Disabled', '禁用')) + '</th>' +
-            '<th>' + esc(bi('Password Reset', '重置密码')) + '</th>' +
-            '<th>' + esc(bi('Force Change', '强制改密')) + '</th>' +
-            '<th>' + esc(bi('Actions', '操作')) + '</th>' +
-            '</tr></thead><tbody>' + users.map(function(user) {
-              const id = String(user && user.id || '0');
-              return '<tr>' +
-                '<td><div>' + esc(String(user && user.username || '-')) + '</div><div class="access-note">' + esc(String(user && user.updated_at || '-')) + '</div></td>' +
-                '<td>' + accessSelect('access_user_role_' + id, [{value: 'admin', label: bi('admin', '管理员')}, {value: 'member', label: bi('member', '普通用户')}], String(user && user.role || 'member')) + '</td>' +
-                '<td><label class="access-field"><span>' + esc(bi('disabled', '禁用')) + '</span><input id="access_user_disabled_' + esc(id) + '" type="checkbox"' + ((user && user.disabled) ? ' checked' : '') + ' /></label></td>' +
-                '<td>' + accessInput('access_user_password_' + id, '', bi('new password', '新密码'), 'password') + '</td>' +
-                '<td><label class="access-field"><span>' + esc(bi('force change', '强制改密')) + '</span><input id="access_user_force_' + esc(id) + '" type="checkbox"' + ((user && user.force_password_change) ? ' checked' : '') + ' /></label></td>' +
-                '<td><div class="access-actions">' +
-                  '<button class="save" data-access-action="update-user" data-user-id="' + esc(id) + '">' + esc(bi('Save', '保存')) + '</button>' +
-                  '<button data-access-action="reset-user-password" data-user-id="' + esc(id) + '">' + esc(bi('Reset Password', '重置密码')) + '</button>' +
-                  '<button class="warn" data-access-action="delete-user" data-user-id="' + esc(id) + '">' + esc(bi('Delete', '删除')) + '</button>' +
-                '</div></td>' +
-              '</tr>';
-            }).join('') + '</tbody></table></div>';
-        } else {
-          html += '<div class="access-empty">' + esc(bi('No console users yet.', '还没有控制台用户。')) + '</div>';
-        }
-        html += '</section>';
-      }
-
-      html += '<section class="access-card"><h3>' + esc(bi('Credentials', '凭证')) + '</h3>' +
-        '<p class="access-note">' + esc(bi('Credentials are stored as hashes. To rotate a secret, create a new credential and delete the old one.', '凭证以哈希形式保存。若要轮换密钥，请新建一条凭证后再删除旧凭证。')) + '</p>' +
+      const credentialCardParts = [
+        '<section class="access-card">',
+        '<div class="access-card-head"><h3>' + esc(bi('Credentials', '凭证')) + '</h3><span class="access-count">' + esc(String(credentials.length)) + '</span></div>',
+        '<p class="access-note">' + esc(bi('Credentials are stored as hashes. To rotate a secret, create a new credential and delete the old one.', '凭证以哈希形式保存。若要轮换密钥，请新建一条凭证后再删除旧凭证。')) + '</p>',
         '<div class="access-form-grid">' +
           (authIsAdmin() ? accessField(bi('Owner', '归属用户'), accessUserOptions(viewer.id || '')) : '') +
           accessField(bi('Label', '标签'), accessInput('access_new_credential_label', '', bi('credential label', '凭证标签'))) +
@@ -3619,19 +4476,21 @@ const indexHTML = `<!doctype html>
           accessField(bi('Kind', '类型'), accessSelect('access_new_credential_kind', [{value: 'api_key', label: bi('api_key', 'API Key')}, {value: 'bearer_token', label: bi('bearer_token', 'Bearer Token')}, {value: 'session_token', label: bi('session_token', 'Session Token')}, {value: 'indie_token', label: bi('indie_token', 'Indie Token')}], 'api_key')) +
           accessField(bi('Provider', '提供方'), accessInput('access_new_credential_provider', '', bi('provider, e.g. openai / anthropic / custom', '提供方，例如 openai / anthropic / custom'))) +
           accessField(bi('Profile ID', 'Profile ID'), accessProfileInput('access_new_credential_profile', '')) +
-        '</div>' +
-        '<div class="access-actions"><button class="save" data-access-action="create-credential">' + esc(bi('Create Credential', '创建凭证')) + '</button></div>';
+        '</div>',
+        '<div class="access-actions"><button class="save" data-access-action="create-credential">' + esc(bi('Create Credential', '创建凭证')) + '</button></div>'
+      ];
       if (credentials.length) {
-        html += '<div class="access-table-wrap"><table class="access-table"><thead><tr>' +
-          '<th>' + esc(bi('Owner', '归属用户')) + '</th>' +
-          '<th>' + esc(bi('Label', '标签')) + '</th>' +
-          '<th>' + esc(bi('Kind', '类型')) + '</th>' +
-          '<th>' + esc(bi('Provider', '提供方')) + '</th>' +
-          '<th>' + esc(bi('Profile ID', 'Profile ID')) + '</th>' +
-          '<th>' + esc(bi('Preview', '预览')) + '</th>' +
-          '<th>' + esc(bi('Enabled', '启用')) + '</th>' +
-          '<th>' + esc(bi('Last Seen', '最后使用')) + '</th>' +
-          '<th>' + esc(bi('Actions', '操作')) + '</th>' +
+        credentialCardParts.push(
+          '<div class="access-table-wrap"><table class="access-table"><thead><tr>' +
+            '<th>' + esc(bi('Owner', '归属用户')) + '</th>' +
+            '<th>' + esc(bi('Label', '标签')) + '</th>' +
+            '<th>' + esc(bi('Kind', '类型')) + '</th>' +
+            '<th>' + esc(bi('Provider', '提供方')) + '</th>' +
+            '<th>' + esc(bi('Profile ID', 'Profile ID')) + '</th>' +
+            '<th>' + esc(bi('Preview', '预览')) + '</th>' +
+            '<th>' + esc(bi('Enabled', '启用')) + '</th>' +
+            '<th>' + esc(bi('Last Seen', '最后使用')) + '</th>' +
+            '<th>' + esc(bi('Actions', '操作')) + '</th>' +
           '</tr></thead><tbody>' + credentials.map(function(item) {
             const id = String(item && item.id || '0');
             const ownerID = String(item && item.owner_user_id || viewer.id || '');
@@ -3652,11 +4511,84 @@ const indexHTML = `<!doctype html>
                 '<button class="warn" data-access-action="delete-credential" data-credential-id="' + esc(id) + '">' + esc(bi('Delete', '删除')) + '</button>' +
               '</div></td>' +
             '</tr>';
-          }).join('') + '</tbody></table></div>';
+          }).join('') + '</tbody></table></div>'
+        );
       } else {
-        html += '<div class="access-empty">' + esc(bi('No credentials registered yet.', '还没有登记任何凭证。')) + '</div>';
+        credentialCardParts.push('<div class="access-empty">' + esc(bi('No credentials registered yet.', '还没有登记任何凭证。')) + '</div>');
       }
-      html += '</section></div>';
+      credentialCardParts.push('</section>');
+
+      const mainCards = [credentialCardParts.join('')];
+      const sideCards = [sessionCard];
+
+      if (authIsAdmin()) {
+        const govSource = String(state.accessGovernance && state.accessGovernance.source || '-');
+        const govVersion = String(state.accessGovernance && state.accessGovernance.version && state.accessGovernance.version.id || '-');
+        sideCards.push(
+          '<section class="access-card">' +
+            '<div class="access-card-head"><h3>' + esc(bi('Ingress Admission Governance', '入口准入治理')) + '</h3><span class="access-pill">' + esc(String(governance.admission_mode || 'allow_all')) + '</span></div>' +
+            '<p class="access-note">' + esc(bi('Workstation defaults to observe unknown credentials. Shared gateway defaults to registered-only admission and reject unknown credentials.', '工作站默认观察未知凭证；共享网关默认只允许已登记凭证并拒绝未知凭证。')) + '</p>' +
+            '<div class="detail-grid">' +
+              accessDetail(bi('Source', '来源'), govSource) +
+              accessDetail(bi('Version', '版本'), govVersion) +
+              accessDetail(bi('Generated At', '生成时间'), String(state.accessGovernance && state.accessGovernance.generated_at || '-')) +
+            '</div>' +
+            '<div class="access-form-grid">' +
+              accessField(bi('Deployment Intent', '部署意图'), accessSelect('access_gov_deployment_intent', [{value: 'workstation', label: bi('workstation', '工作站')}, {value: 'shared_gateway', label: bi('shared_gateway', '共享网关')}], governance.deployment_intent || 'workstation')) +
+              accessField(bi('Admission Mode', '准入模式'), accessSelect('access_gov_admission_mode', [{value: 'allow_all', label: bi('allow_all', '允许全部')}, {value: 'registered_only', label: bi('registered_only', '仅已登记')}], governance.admission_mode || 'allow_all')) +
+              accessField(bi('Unknown Credential Policy', '未知凭证策略'), accessSelect('access_gov_unknown_policy', [{value: 'observe', label: bi('observe', '观察')}, {value: 'reject', label: bi('reject', '拒绝')}], governance.unknown_credential_policy || 'observe')) +
+            '</div>' +
+            '<div class="access-actions"><button class="save" data-access-action="save-governance">' + esc(bi('Save Governance', '保存治理策略')) + '</button></div>' +
+          '</section>'
+        );
+
+        const userCardParts = [
+          '<section class="access-card">',
+          '<div class="access-card-head"><h3>' + esc(bi('Console Users', '控制台用户')) + '</h3><span class="access-count">' + esc(String(users.length)) + '</span></div>',
+          '<p class="access-note">' + esc(bi('Bootstrap admin/admin is only for empty-db bootstrap. New users are created with force-password-change enabled.', 'admin/admin 仅用于空库首启。新用户创建后默认强制改密。')) + '</p>',
+          '<div class="access-form-grid">' +
+            accessField(bi('Username', '用户名'), accessInput('access_new_user_username', '', bi('new username', '新用户名'))) +
+            accessField(bi('Password', '密码'), accessInput('access_new_user_password', '', bi('temporary password', '临时密码'), 'password')) +
+            accessField(bi('Role', '角色'), accessSelect('access_new_user_role', [{value: 'admin', label: bi('admin', '管理员')}, {value: 'member', label: bi('member', '普通用户')}], 'member')) +
+          '</div>',
+          '<div class="access-actions"><button class="save" data-access-action="create-user">' + esc(bi('Create User', '创建用户')) + '</button></div>'
+        ];
+        if (users.length) {
+          userCardParts.push(
+            '<div class="access-table-wrap"><table class="access-table"><thead><tr>' +
+              '<th>' + esc(bi('User', '用户')) + '</th>' +
+              '<th>' + esc(bi('Role', '角色')) + '</th>' +
+              '<th>' + esc(bi('Disabled', '禁用')) + '</th>' +
+              '<th>' + esc(bi('Password Reset', '重置密码')) + '</th>' +
+              '<th>' + esc(bi('Force Change', '强制改密')) + '</th>' +
+              '<th>' + esc(bi('Actions', '操作')) + '</th>' +
+            '</tr></thead><tbody>' + users.map(function(user) {
+              const id = String(user && user.id || '0');
+              return '<tr>' +
+                '<td><div>' + esc(String(user && user.username || '-')) + '</div><div class="access-note">' + esc(String(user && user.updated_at || '-')) + '</div></td>' +
+                '<td>' + accessSelect('access_user_role_' + id, [{value: 'admin', label: bi('admin', '管理员')}, {value: 'member', label: bi('member', '普通用户')}], String(user && user.role || 'member')) + '</td>' +
+                '<td><label class="access-field"><span>' + esc(bi('disabled', '禁用')) + '</span><input id="access_user_disabled_' + esc(id) + '" type="checkbox"' + ((user && user.disabled) ? ' checked' : '') + ' /></label></td>' +
+                '<td>' + accessInput('access_user_password_' + id, '', bi('new password', '新密码'), 'password') + '</td>' +
+                '<td><label class="access-field"><span>' + esc(bi('force change', '强制改密')) + '</span><input id="access_user_force_' + esc(id) + '" type="checkbox"' + ((user && user.force_password_change) ? ' checked' : '') + ' /></label></td>' +
+                '<td><div class="access-actions">' +
+                  '<button class="save" data-access-action="update-user" data-user-id="' + esc(id) + '">' + esc(bi('Save', '保存')) + '</button>' +
+                  '<button data-access-action="reset-user-password" data-user-id="' + esc(id) + '">' + esc(bi('Reset Password', '重置密码')) + '</button>' +
+                  '<button class="warn" data-access-action="delete-user" data-user-id="' + esc(id) + '">' + esc(bi('Delete', '删除')) + '</button>' +
+                '</div></td>' +
+              '</tr>';
+            }).join('') + '</tbody></table></div>'
+          );
+        } else {
+          userCardParts.push('<div class="access-empty">' + esc(bi('No console users yet.', '还没有控制台用户。')) + '</div>');
+        }
+        userCardParts.push('</section>');
+        mainCards.push(userCardParts.join(''));
+      }
+
+      let html = '<div class="access-shell">';
+      html += '<div class="access-main">' + mainCards.join('') + '</div>';
+      html += '<aside class="access-side">' + sideCards.join('') + '</aside>';
+      html += '</div>';
       root.innerHTML = html;
     }
 
@@ -4547,6 +5479,7 @@ const indexHTML = `<!doctype html>
     }
 
     function refreshCostFilterOptions(sessions) {
+      const slices = costSessionSlices(sessions);
       const update = function(id, label, values, selected) {
         const node = document.getElementById(id);
         if (!node) return;
@@ -4556,10 +5489,10 @@ const indexHTML = `<!doctype html>
         }).join('');
         node.value = known.includes(selected) ? selected : 'ALL';
       };
-      update('cost_deployment_mode', 'Deployment: ALL', uniqueTrafficValues((sessions || []).map(function(item) {
+      update('cost_deployment_mode', 'Deployment: ALL', uniqueTrafficValues((slices || []).map(function(item) {
         return {deployment_mode: auditDeploymentMode(item)};
       }), 'deployment_mode'), state.costDeploymentMode);
-      update('cost_ingress_mode', 'Ingress: ALL', uniqueTrafficValues((sessions || []).map(function(item) {
+      update('cost_ingress_mode', 'Ingress: ALL', uniqueTrafficValues((slices || []).map(function(item) {
         return {ingress_mode: String(item && item.ingress_mode || '').trim()};
       }), 'ingress_mode'), state.costIngressMode);
     }
@@ -4589,6 +5522,205 @@ const indexHTML = `<!doctype html>
       return '<span class="badge ' + cls + '">' + esc(bilingualLabel(raw || '-')) + '</span>';
     }
 
+    function policySuggestionApplied(item) {
+      return Number(item && item.applied_version_id || 0) > 0 || String(item && item.status || '').trim().toLowerCase() === 'applied';
+    }
+
+    function policySuggestionDismissed(item) {
+      return String(item && item.status || '').trim().toLowerCase() === 'dismissed';
+    }
+
+    function policyNextActionMeta(item) {
+      const applied = policySuggestionApplied(item);
+      const dismissed = policySuggestionDismissed(item);
+      if (dismissed) {
+        return {
+          action: '',
+          tone: 'deny',
+          shortLabel: bi('Closed', '已关闭'),
+          title: bi('Suggestion dismissed', '建议已忽略'),
+          copy: bi('This suggestion has been closed. Keep it as audit evidence or create a fresh suggestion from new traffic.', '这条建议已关闭。可保留为审计证据，或基于新流量再创建新建议。'),
+          note: String(item && item.dismissed_reason || '').trim()
+            ? bi('Dismiss reason: ', '忽略原因：') + String(item && item.dismissed_reason || '')
+            : bi('Dismissed suggestions remain visible for audit traceability.', '已忽略的建议仍会保留，方便审计追踪。')
+        };
+      }
+      if (applied) {
+        return {
+          action: '',
+          tone: 'allow',
+          shortLabel: bi('Applied', '已应用'),
+          title: bi('Suggestion applied', '建议已应用'),
+          copy: bi('The draft has already been promoted into the active policy set.', '该草稿已经提升为活动策略的一部分。'),
+          note: bi('Applied version: ', '已应用版本：') + '#' + String(Number(item && item.applied_version_id || 0))
+        };
+      }
+      if (!(item && item.validation_ok)) {
+        return {
+          action: 'validate',
+          tone: 'warn',
+          shortLabel: bi('Validate', '校验'),
+          buttonLabel: bi('1. Validate Draft', '1. 校验草稿'),
+          title: bi('Next: validate the draft', '下一步：校验草稿'),
+          copy: bi('Check YAML merge and policy validation first. Validation failures will show up in the report below.', '先检查 YAML 合并和策略校验。校验失败的细节会出现在下方报告中。'),
+          note: bi('Save the draft after edits. Saving clears old validation and test results.', '修改后先保存草稿。保存会清空旧的校验和测试结果。')
+        };
+      }
+      if (!(item && item.test_ok)) {
+        return {
+          action: 'test',
+          tone: 'warn',
+          shortLabel: bi('Run Tests', '运行测试'),
+          buttonLabel: bi('2. Run Tests', '2. 运行测试'),
+          title: bi('Next: run tests', '下一步：运行测试'),
+          copy: bi('Validation passed. Run tests against bundled scenarios before touching the active policy.', '校验已通过。请先跑内置测试场景，再去修改活动策略。'),
+          note: bi('If tests fail, adjust the draft YAML or insertion point, save again, then re-run validation.', '若测试失败，请调整 YAML 或插入位置，重新保存后再做校验。')
+        };
+      }
+      return {
+        action: 'apply',
+        tone: 'allow',
+        shortLabel: bi('Apply', '应用'),
+        buttonLabel: bi('3. Apply Policy', '3. 应用策略'),
+        title: bi('Next: apply the change', '下一步：应用变更'),
+        copy: bi('Validation and tests both passed. Applying now will create a new policy version and reload the runtime.', '校验和测试都已通过。现在应用会生成新的策略版本，并重载运行时。'),
+        note: bi('Use dismiss only if this suggestion should not be promoted at all.', '只有在这条建议不应被采纳时，才使用忽略。')
+      };
+    }
+
+    function policyWorkflowSteps(item) {
+      const applied = policySuggestionApplied(item);
+      const dismissed = policySuggestionDismissed(item);
+      const validationOK = !!(item && item.validation_ok);
+      const testOK = !!(item && item.test_ok);
+      const activeStep = dismissed || applied
+        ? 'done'
+        : (!validationOK ? 'validate' : (!testOK ? 'test' : 'apply'));
+      return [
+        {
+          index: 1,
+          title: bi('Review Evidence', '查看证据'),
+          copy: bi('Confirm why this suggestion exists by checking repo, request, decision, and reason.', '先看 repo、request、decision 和 reason，确认这条建议为什么出现。'),
+          state: 'done'
+        },
+        {
+          index: 2,
+          title: bi('Adjust Draft', '调整草稿'),
+          copy: bi('Edit summary, review note, insertion point, and draft YAML before checks begin.', '在校验开始前，先修改摘要、审核备注、插入位置和草稿 YAML。'),
+          state: 'done'
+        },
+        {
+          index: 3,
+          title: bi('Validate', '校验'),
+          copy: bi('Run validation to catch syntax, merge, or policy-structure issues.', '运行校验，检查语法、合并或策略结构问题。'),
+          state: validationOK || applied || dismissed ? 'done' : (activeStep === 'validate' ? 'current' : 'pending')
+        },
+        {
+          index: 4,
+          title: bi('Run Tests', '运行测试'),
+          copy: bi('Execute bundled policy tests after validation passes.', '校验通过后，再执行内置策略测试。'),
+          state: testOK || applied || dismissed ? 'done' : (activeStep === 'test' ? 'current' : 'pending')
+        },
+        {
+          index: 5,
+          title: bi('Apply or Dismiss', '应用或忽略'),
+          copy: dismissed
+            ? bi('This suggestion was dismissed and kept for audit traceability.', '这条建议已忽略，并保留用于审计追踪。')
+            : bi('Apply only after checks pass. If it is not worth keeping, dismiss it with a reason.', '只有检查通过后再应用；如果不值得保留，就填写原因后忽略。'),
+          state: applied || dismissed ? 'done' : (activeStep === 'apply' ? 'current' : 'pending')
+        }
+      ];
+    }
+
+    function renderPolicyWorkflowGuide(item) {
+      const steps = item ? policyWorkflowSteps(item) : [
+        {
+          index: 1,
+          title: bi('Pick a Suggestion', '选择一条建议'),
+          copy: bi('Choose a record from the left queue. Suggestions come from GUARD or RELAX actions in audits and traffic logs.', '先从左侧队列选择一条记录。建议来自审计或流量日志中的 GUARD / RELAX 操作。'),
+          state: 'current'
+        },
+        {
+          index: 2,
+          title: bi('Review Evidence', '查看证据'),
+          copy: bi('Read the repo, request, and reason so you know why the suggestion was created.', '阅读 repo、request 和 reason，明确建议的来源。'),
+          state: 'pending'
+        },
+        {
+          index: 3,
+          title: bi('Edit Draft', '编辑草稿'),
+          copy: bi('Adjust summary, note, insertion point, and YAML to match your intended policy change.', '调整摘要、备注、插入位置和 YAML，让它匹配你想要的策略变更。'),
+          state: 'pending'
+        },
+        {
+          index: 4,
+          title: bi('Validate and Test', '校验并测试'),
+          copy: bi('Run validation first, then tests. Fix the draft if either report shows problems.', '先跑校验，再跑测试；如果报告有问题，就继续修改草稿。'),
+          state: 'pending'
+        },
+        {
+          index: 5,
+          title: bi('Apply or Dismiss', '应用或忽略'),
+          copy: bi('Apply only when the reports are clean enough. Otherwise dismiss with a clear reason.', '只有在报告足够干净时才应用；否则填写明确原因后忽略。'),
+          state: 'pending'
+        }
+      ];
+      const next = policyNextActionMeta(item);
+      const workflowHTML = steps.map(function(step) {
+        return '<div class="policy-workflow-step ' + esc(step.state) + '">' +
+          '<span class="policy-workflow-index">' + esc(String(step.index)) + '</span>' +
+          '<div class="policy-workflow-body">' +
+            '<div class="policy-workflow-title">' + esc(step.title) + '</div>' +
+            '<div class="policy-workflow-copy">' + esc(step.copy) + '</div>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+      if (!item) {
+        return '<div class="policy-guide-grid">' +
+          '<section class="policy-guide-card">' +
+            '<div class="policy-editor-title"><div class="title">' + esc(bi('How to use Policy Ops', '如何使用策略运维')) + '</div><div class="policy-editor-copy">' + esc(bi('This area is for reviewing evidence-driven suggestions before they touch the active policy.', '这里用于审核基于证据生成的策略建议，只有通过审核后才会影响活动策略。')) + '</div></div>' +
+            '<div class="policy-workflow-list">' + workflowHTML + '</div>' +
+          '</section>' +
+          '<section class="policy-next-card">' +
+            '<div class="policy-next-kicker">' + esc(bi('Start Here', '从这里开始')) + '</div>' +
+            '<div class="policy-next-title">' + esc(bi('Select a suggestion from the left queue', '先从左侧队列选择一条建议')) + '</div>' +
+            '<div class="policy-next-copy">' + esc(bi('Suggestions are created from GUARD or RELAX actions in Audit Timeline and Traffic Logs. Once selected, the dashboard will tell you the next recommended step.', '建议来自 Audit Timeline 和 Traffic Logs 里的 GUARD / RELAX 操作。选中后，控制台会直接告诉你下一步该做什么。')) + '</div>' +
+            '<div class="policy-action-note">' + esc(bi('No active suggestion is selected right now.', '当前还没有选中任何建议。')) + '</div>' +
+          '</section>' +
+        '</div>';
+      }
+      const primaryAction = next.action
+        ? '<button class="btn-primary ' + esc(next.tone || '') + '" data-policy-action="' + esc(next.action) + '">' + esc(next.buttonLabel || next.title || '-') + '</button>'
+        : '';
+      const dismissDisabled = (policySuggestionApplied(item) || policySuggestionDismissed(item)) ? ' disabled' : '';
+      return '<div class="policy-guide-grid">' +
+        '<section class="policy-guide-card">' +
+          '<div class="policy-editor-title"><div class="title">' + esc(bi('Review Flow', '审核流程')) + '</div><div class="policy-editor-copy">' + esc(bi('Follow the steps in order. The highlighted step is the one that should happen next.', '按照顺序执行。高亮步骤就是当前最推荐的下一步。')) + '</div></div>' +
+          '<div class="policy-workflow-list">' + workflowHTML + '</div>' +
+        '</section>' +
+        '<section class="policy-next-card">' +
+          '<div class="policy-next-kicker">' + esc(bi('Recommended Next Action', '推荐下一步')) + '</div>' +
+          '<div class="policy-next-title">' + esc(next.title || '-') + '</div>' +
+          '<div class="policy-next-copy">' + esc(next.copy || '-') + '</div>' +
+          '<div class="policy-badge-row">' +
+            policyStatusBadge(item.status) +
+            policyKindBadge(item.kind) +
+            ((item && item.validation_ok) ? '<span class="badge allow">' + esc(bi('validated', '已校验')) + '</span>' : '<span class="badge approve">' + esc(bi('validation pending', '待校验')) + '</span>') +
+            ((item && item.test_ok) ? '<span class="badge allow">' + esc(bi('tested', '已测试')) + '</span>' : '<span class="badge approve">' + esc(bi('tests pending', '待测试')) + '</span>') +
+          '</div>' +
+          '<div class="policy-action-stack">' +
+            '<div class="action-row">' +
+              '<button class="btn-small" data-policy-action="save">' + esc(bi('Save Draft', '保存草稿')) + '</button>' +
+              primaryAction +
+              '<button class="btn-small deny" data-policy-action="dismiss"' + dismissDisabled + '>' + esc(bi('Dismiss', '忽略')) + '</button>' +
+            '</div>' +
+            '<div class="policy-action-note">' + esc(next.note || '') + '</div>' +
+            '<div class="policy-field"><label for="policy_dismiss_reason">' + esc(bi('Dismiss Reason', '忽略原因')) + '</label><input id="policy_dismiss_reason" class="policy-input" value="' + esc(String(item && item.dismissed_reason || '')) + '" placeholder="' + esc(bi('required for dismiss', '忽略时必填')) + '" /></div>' +
+          '</div>' +
+        '</section>' +
+      '</div>';
+    }
+
     function ensureSelectedPolicySuggestion() {
       const items = Array.isArray(state.policySuggestions) ? state.policySuggestions : [];
       if (!items.length) {
@@ -4608,23 +5740,210 @@ const indexHTML = `<!doctype html>
       return ensureSelectedPolicySuggestion();
     }
 
+    function policyVersionTabs() {
+      return [
+        {
+          id: 'config',
+          title: bi('Config Versions', '配置版本'),
+          hint: bi('Runtime settings saves, patches, and rollbacks', '运行时设置保存、补丁与回滚'),
+          bodyTitle: bi('Runtime Config History', '运行时配置历史'),
+          bodyCopy: bi('Track config saves and inspect which fields changed, applied live, or still require restart.', '跟踪配置保存记录，并查看哪些字段已热应用、哪些字段仍需重启。'),
+          rows: Array.isArray(state.configVersions) ? state.configVersions : [],
+          emptyLabel: 'config'
+        },
+        {
+          id: 'policy',
+          title: bi('Policy Versions', '策略版本'),
+          hint: bi('Evidence-driven rule updates and rollbacks', '基于证据的规则更新与回滚'),
+          bodyTitle: bi('Policy Rule History', '策略规则历史'),
+          bodyCopy: bi('Review applied policy edits, the affected fields, and whether any change requires restart.', '查看已应用的策略编辑、受影响字段，以及是否存在需要重启的变更。'),
+          rows: Array.isArray(state.policyVersions) ? state.policyVersions : [],
+          emptyLabel: 'policy'
+        }
+      ];
+    }
+
+    function normalizePolicyVersionTab(tabID, tabs) {
+      const list = Array.isArray(tabs) ? tabs : [];
+      const target = String(tabID || '').trim();
+      if (target && list.some(function(tab) { return tab.id === target; })) return target;
+      return list.length ? String(list[0].id || 'config') : 'config';
+    }
+
+    function applyPolicyVersionTabSelection(root) {
+      const host = root || document.getElementById('policy_versions_workspace');
+      if (!host) return;
+      const activeID = String(state.policyVersionTab || '');
+      host.querySelectorAll('[data-version-tab]').forEach(function(node) {
+        const isActive = String(node.getAttribute('data-version-tab') || '') === activeID;
+        node.classList.toggle('active', isActive);
+        node.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+      host.querySelectorAll('[data-version-pane]').forEach(function(node) {
+        const isActive = String(node.getAttribute('data-version-pane') || '') === activeID;
+        node.classList.toggle('active', isActive);
+      });
+    }
+
+    function bindPolicyVersionTabs(root) {
+      const host = root || document.getElementById('policy_versions_workspace');
+      if (!host) return;
+      host.querySelectorAll('[data-version-tab]').forEach(function(node) {
+        node.onclick = function() {
+          state.policyVersionTab = String(node.getAttribute('data-version-tab') || '');
+          applyPolicyVersionTabSelection(host);
+        };
+      });
+    }
+
+    function policyVersionStats(rows) {
+      const items = Array.isArray(rows) ? rows : [];
+      const sourceSet = new Set();
+      const changedSet = new Set();
+      let restartCount = 0;
+      let latestTime = 0;
+      let latestLabel = '-';
+      items.forEach(function(item) {
+        const source = String(item && item.source || '').trim();
+        if (source) sourceSet.add(source);
+        (Array.isArray(item && item.changed_fields) ? item.changed_fields : []).forEach(function(field) {
+          const key = String(field || '').trim();
+          if (key) changedSet.add(key);
+        });
+        if (Array.isArray(item && item.restart_fields) && item.restart_fields.length) {
+          restartCount += 1;
+        }
+        const createdAt = String(item && item.created_at || '');
+        const ts = createdAt ? new Date(createdAt).getTime() : 0;
+        if (Number.isFinite(ts) && ts > latestTime) {
+          latestTime = ts;
+          latestLabel = fmtTime(createdAt);
+        }
+      });
+      return {
+        count: items.length,
+        sourceCount: sourceSet.size,
+        changedFieldCount: changedSet.size,
+        restartCount: restartCount,
+        latestLabel: latestLabel
+      };
+    }
+
+    function versionMetric(label, value) {
+      return '<div class="version-metric"><div class="k">' + esc(label) + '</div><div class="v">' + esc(String(value == null || value === '' ? '-' : value)) + '</div></div>';
+    }
+
+    function versionFieldLine(label, items, badgeClass) {
+      const list = Array.isArray(items) ? items.filter(Boolean) : [];
+      const safeLabel = esc(label);
+      if (!list.length) {
+        return '<div class="version-field-line"><span class="badge ' + esc(badgeClass || '') + '">' + safeLabel + ' 0</span><div class="list">-</div></div>';
+      }
+      return '<div class="version-field-line"><span class="badge ' + esc(badgeClass || '') + '">' + safeLabel + ' ' + esc(String(list.length)) + '</span><div class="list" title="' + esc(joinList(list, 24)) + '">' + esc(joinList(list, 6)) + '</div></div>';
+    }
+
+    function renderPolicyVersionWorkspace() {
+      const root = document.getElementById('policy_versions_workspace');
+      if (!root) return;
+      const tabs = policyVersionTabs();
+      state.policyVersionTab = normalizePolicyVersionTab(state.policyVersionTab, tabs);
+      const totalRows = tabs.reduce(function(sum, tab) { return sum + tab.rows.length; }, 0);
+      const totalRestart = tabs.reduce(function(sum, tab) {
+        return sum + policyVersionStats(tab.rows).restartCount;
+      }, 0);
+      const allRows = tabs.reduce(function(out, tab) {
+        return out.concat(tab.rows);
+      }, []);
+      const latestOverall = policyVersionStats(allRows).latestLabel;
+      const parts = [];
+      parts.push('<div class="version-workspace">');
+      parts.push('<div class="version-overview">' +
+        versionMetric(bi('Total Versions', '总版本数'), String(totalRows)) +
+        versionMetric(bi('Config Versions', '配置版本'), String((Array.isArray(state.configVersions) ? state.configVersions : []).length)) +
+        versionMetric(bi('Policy Versions', '策略版本'), String((Array.isArray(state.policyVersions) ? state.policyVersions : []).length)) +
+        versionMetric(bi('Restart Gates', '需重启版本'), String(totalRestart)) +
+        versionMetric(bi('Latest Activity', '最近活动'), latestOverall) +
+      '</div>');
+      parts.push('<div class="version-tabbar" role="tablist" aria-label="' + esc(bi('Version sections', '版本分区')) + '">');
+      tabs.forEach(function(tab) {
+        parts.push(
+          '<button class="version-tab" type="button" data-version-tab="' + esc(tab.id) + '" role="tab">' +
+            '<div class="version-tab-head"><span>' + esc(tab.title) + '</span><span class="access-count">' + esc(String(tab.rows.length)) + '</span></div>' +
+            '<div class="version-tab-copy">' + esc(tab.hint) + '</div>' +
+          '</button>'
+        );
+      });
+      parts.push('</div>');
+      tabs.forEach(function(tab) {
+        const stats = policyVersionStats(tab.rows);
+        parts.push('<section class="version-pane" data-version-pane="' + esc(tab.id) + '">');
+        parts.push('<div class="version-overview">' +
+          versionMetric(bi('Versions', '版本数'), String(stats.count)) +
+          versionMetric(bi('Sources', '来源数'), String(stats.sourceCount)) +
+          versionMetric(bi('Changed Fields', '变更字段'), String(stats.changedFieldCount)) +
+          versionMetric(bi('Restart Gates', '需重启版本'), String(stats.restartCount)) +
+          versionMetric(bi('Latest', '最近版本'), stats.latestLabel) +
+        '</div>');
+        parts.push(
+          '<section class="version-card">' +
+            '<div class="version-card-head">' +
+              '<div class="version-card-title">' +
+                '<div class="title">' + esc(tab.bodyTitle) + '</div>' +
+                '<div class="version-card-copy">' + esc(tab.bodyCopy) + '</div>' +
+              '</div>' +
+              '<span class="access-count">' + esc(String(tab.rows.length)) + '</span>' +
+            '</div>' +
+            '<div class="table-wrap">' +
+              '<table class="version-table">' +
+                '<thead><tr>' +
+                  '<th>' + esc(bi('Created', '创建时间')) + '</th>' +
+                  '<th>' + esc(bi('Source', '来源')) + '</th>' +
+                  '<th>' + esc(bi('Summary', '摘要')) + '</th>' +
+                  '<th>' + esc(bi('Field Delta', '字段变化')) + '</th>' +
+                  '<th>' + esc(bi('Action', '操作')) + '</th>' +
+                '</tr></thead>' +
+                '<tbody id="' + esc(tab.id) + '_versions_tbody"></tbody>' +
+              '</table>' +
+            '</div>' +
+          '</section>'
+        );
+        parts.push('</section>');
+      });
+      parts.push('</div>');
+      root.innerHTML = parts.join('');
+      tabs.forEach(function(tab) {
+        renderVersionRows(tab.id + '_versions_tbody', tab.rows, tab.emptyLabel);
+      });
+      bindPolicyVersionTabs(root);
+      applyPolicyVersionTabSelection(root);
+    }
+
     function renderVersionRows(targetID, items, emptyLabel) {
       const tbody = document.getElementById(targetID);
       if (!tbody) return;
       const rows = Array.isArray(items) ? items : [];
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="7" style="color:#607186;">' + esc(bi('No ' + String(emptyLabel) + ' versions yet.', '暂无' + String(bilingualLabel(emptyLabel)).split(' / ').pop() + '版本记录。')) + '</td></tr>';
+        const scopeLabel = String(emptyLabel || '') === 'config'
+          ? bi('config', '配置')
+          : (String(emptyLabel || '') === 'policy' ? bi('policy', '策略') : String(emptyLabel || 'version'));
+        tbody.innerHTML = '<tr><td colspan="5" style="color:#607186;">' + esc(bi('No ' + String(scopeLabel) + ' versions yet.', '暂无' + String(scopeLabel) + '版本记录。')) + '</td></tr>';
         return;
       }
       tbody.innerHTML = rows.map(function(item) {
+        const versionID = String(Number(item && item.id || 0));
+        const summary = String(item && item.summary || '-');
+        const source = String(item && item.source || '-');
+        const path = String(item && (item.display_path || item.path) || item && item.scope || '-');
         return '<tr>' +
-          '<td>' + esc(fmtTime(item.created_at)) + '</td>' +
-          '<td>' + esc(item.source || '-') + '</td>' +
-          '<td><span title="' + esc(item.summary || '') + '">' + esc(shortPreview(item.summary || '-')) + '</span></td>' +
-          '<td><span title="' + esc(joinList(item.changed_fields, 8)) + '">' + esc(joinList(item.changed_fields, 3)) + '</span></td>' +
-          '<td><span title="' + esc(joinList(item.applied_fields, 8)) + '">' + esc(joinList(item.applied_fields, 3)) + '</span></td>' +
-          '<td><span title="' + esc(joinList(item.restart_fields, 8)) + '">' + esc(joinList(item.restart_fields, 3)) + '</span></td>' +
-          '<td><button class="btn-small warn" data-config-rollback="' + esc(String(Number(item.id || 0))) + '">ROLLBACK</button></td>' +
+          '<td><div class="version-primary">' + esc(fmtTime(item.created_at)) + '</div><div class="version-secondary">#' + esc(versionID) + '</div></td>' +
+          '<td><span class="badge hot">' + esc(source) + '</span><div class="version-secondary">' + esc(path) + '</div></td>' +
+          '<td><div class="version-primary"><span title="' + esc(summary) + '">' + esc(shortPreview(summary)) + '</span></div><div class="version-secondary">' + esc(String(item && item.scope || '-')) + '</div></td>' +
+          '<td><div class="version-fields">' +
+            versionFieldLine(bi('Changed', '已变更'), item && item.changed_fields, 'hot') +
+            versionFieldLine(bi('Applied', '已应用'), item && item.applied_fields, 'allow') +
+            versionFieldLine(bi('Restart', '需重启'), item && item.restart_fields, 'restart') +
+          '</div></td>' +
+          '<td class="version-action-cell"><button class="btn-small warn" data-config-rollback="' + esc(versionID) + '">' + esc(bi('ROLLBACK', '回滚')) + '</button></td>' +
           '</tr>';
       }).join('');
     }
@@ -4633,7 +5952,19 @@ const indexHTML = `<!doctype html>
       const items = Array.isArray(state.policySuggestions) ? state.policySuggestions : [];
       const summary = document.getElementById('policy_summary');
       if (summary) {
-        summary.innerHTML = esc(bilingualLabel('matched')) + '=' + esc(String(items.length)) + ' ' + esc(bilingualLabel('Suggestions')) + ', ' + esc(bilingualLabel('Config Versions')) + '=' + esc(String((state.configVersions || []).length)) + ', ' + esc(bilingualLabel('Policy Versions')) + '=' + esc(String((state.policyVersions || []).length));
+        const queueCount = items.filter(function(item) {
+          return !policySuggestionApplied(item) && !policySuggestionDismissed(item);
+        }).length;
+        const readyToTest = items.filter(function(item) {
+          return !!(item && item.validation_ok) && !(item && item.test_ok) && !policySuggestionApplied(item) && !policySuggestionDismissed(item);
+        }).length;
+        const readyToApply = items.filter(function(item) {
+          return !!(item && item.validation_ok) && !!(item && item.test_ok) && !policySuggestionApplied(item) && !policySuggestionDismissed(item);
+        }).length;
+        summary.innerHTML =
+          '<span class="badge approve">' + esc(bi('Queue', '待处理')) + ' ' + esc(String(queueCount)) + '</span> ' +
+          '<span class="badge hot">' + esc(bi('Ready to Test', '待测试')) + ' ' + esc(String(readyToTest)) + '</span> ' +
+          '<span class="badge allow">' + esc(bi('Ready to Apply', '可应用')) + ' ' + esc(String(readyToApply)) + '</span>';
       }
       const statusSel = document.getElementById('policy_status');
       if (statusSel) statusSel.value = String(state.policySuggestionStatus || 'ALL');
@@ -4647,11 +5978,23 @@ const indexHTML = `<!doctype html>
             const id = Number(item && item.id || 0);
             const active = id === Number(state.selectedPolicySuggestionID || 0) ? ' active' : '';
             const repo = auditRepo(item) || '-';
+            const next = policyNextActionMeta(item);
             return '<div class="policy-item' + active + '" data-policy-select="' + esc(String(id)) + '">' +
+              '<div class="policy-item-top">' +
+                '<span class="policy-queue-next">' + esc(bi('Next', '下一步')) + ': ' + esc(next.shortLabel || '-') + '</span>' +
+                '<span class="policy-item-time">' + esc(fmtTime(item.updated_at || item.created_at)) + '</span>' +
+              '</div>' +
               '<div class="title">' + esc(item.title || ('Suggestion #' + String(id))) + '</div>' +
-              '<div class="meta">' + policyStatusBadge(item.status) + policyKindBadge(item.kind) + '<span>' + esc(fmtTime(item.updated_at || item.created_at)) + '</span></div>' +
               '<div class="summary">' + esc(item.summary || shortReason(item.reason || '-')) + '</div>' +
-              '<div class="meta"><span>' + esc(String(item.channel || '-')) + '</span><span>' + esc(String(item.tool_name || '-')) + '</span><span>' + esc(repo) + '</span></div>' +
+              '<div class="policy-item-foot">' +
+                '<div class="policy-item-pills">' +
+                  policyStatusBadge(item.status) +
+                  policyKindBadge(item.kind) +
+                  '<span class="policy-item-pill">' + esc(String(item.channel || '-')) + '</span>' +
+                  '<span class="policy-item-pill">' + esc(String(item.tool_name || '-')) + '</span>' +
+                '</div>' +
+                '<span class="policy-item-pill">' + esc(repo) + '</span>' +
+              '</div>' +
             '</div>';
           }).join('');
         }
@@ -4661,44 +6004,65 @@ const indexHTML = `<!doctype html>
       const editor = document.getElementById('policy_editor');
       if (editor) {
         if (!item) {
-          editor.innerHTML = '<div class="policy-empty">' + esc(bilingualLabel('Select a suggestion to edit and validate it.')) + '</div>';
+          editor.innerHTML = renderPolicyWorkflowGuide(null);
         } else {
+          const repo = auditRepo(item) || '-';
+          const title = String(item.title || ('Suggestion #' + String(Number(item.id || 0))));
+          const summaryText = String(item.summary || shortReason(item.reason || '-'));
           editor.innerHTML =
-            '<div class="policy-summary-row">' +
-              policyStatusBadge(item.status) +
-              policyKindBadge(item.kind) +
-              (item.validation_ok ? '<span class="badge allow">' + esc(bilingualLabel('validate ok')) + '</span>' : '<span class="badge approve">' + esc(bilingualLabel('validate pending')) + '</span>') +
-              (item.test_ok ? '<span class="badge allow">' + esc(bilingualLabel('tests ok')) + '</span>' : '<span class="badge approve">' + esc(bilingualLabel('tests pending')) + '</span>') +
-              (Number(item.applied_version_id || 0) > 0 ? '<span class="badge hot">version ' + esc(String(Number(item.applied_version_id || 0))) + '</span>' : '') +
-            '</div>' +
-            '<div class="policy-meta-grid">' +
-              '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Evidence')) + '</div><div class="v">' + esc(String(item.evidence_type || '-') + ' / ' + String(item.evidence_ref || '-')) + '</div></div>' +
-              '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Request')) + '</div><div class="v">' + esc(String(item.request_id || '-')) + '</div></div>' +
-              '<div class="policy-kv"><div class="k">Channel</div><div class="v">' + esc(String(item.channel || '-')) + '</div></div>' +
-              '<div class="policy-kv"><div class="k">Tool</div><div class="v">' + esc(String(item.tool_name || '-')) + '</div></div>' +
-              '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Repo')) + '</div><div class="v">' + esc(auditRepo(item) || '-') + '</div></div>' +
-              '<div class="policy-kv"><div class="k">Reason</div><div class="v">' + esc(String(item.reason || '-')) + '</div></div>' +
-            '</div>' +
-            '<div class="policy-field"><label for="policy_title">' + esc(bilingualLabel('Title')) + '</label><input id="policy_title" class="policy-input" value="' + esc(String(item.title || '')) + '" /></div>' +
-            '<div class="policy-field"><label for="policy_summary_text">' + esc(bilingualLabel('Summary')) + '</label><textarea id="policy_summary_text" class="policy-textarea">' + esc(String(item.summary || '')) + '</textarea></div>' +
-            '<div class="policy-field"><label for="policy_insert_before">' + esc(bilingualLabel('Insert Before Rule')) + '</label><input id="policy_insert_before" class="policy-input" value="' + esc(String(item.insert_before_rule_id || '')) + '" placeholder="SEC-004" /></div>' +
-            '<div class="policy-field"><label for="policy_review_note">' + esc(bilingualLabel('Review Note')) + '</label><textarea id="policy_review_note" class="policy-textarea">' + esc(String(item.review_note || '')) + '</textarea></div>' +
-            '<div class="policy-field"><label for="policy_dismiss_reason">' + esc(bilingualLabel('Dismiss Reason')) + '</label><input id="policy_dismiss_reason" class="policy-input" value="' + esc(String(item.dismissed_reason || '')) + '" placeholder="' + esc(bilingualLabel('required for dismiss')) + '" /></div>' +
-            '<div class="policy-field"><label for="policy_draft_rule">' + esc(bilingualLabel('Draft Rule YAML')) + '</label><textarea id="policy_draft_rule" class="policy-textarea code">' + esc(String(item.draft_rule_yaml || '')) + '</textarea></div>' +
-            '<div class="action-row">' +
-              '<button class="btn-small" data-policy-action="save">' + esc(bilingualLabel('SAVE')) + '</button>' +
-              '<button class="btn-small warn" data-policy-action="validate">' + esc(bilingualLabel('VALIDATE')) + '</button>' +
-              '<button class="btn-small warn" data-policy-action="test">' + esc(bilingualLabel('RUN TESTS')) + '</button>' +
-              '<button class="btn-small allow" data-policy-action="apply">' + esc(bilingualLabel('APPLY')) + '</button>' +
-              '<button class="btn-small deny" data-policy-action="dismiss">' + esc(bilingualLabel('DISMISS')) + '</button>' +
-            '</div>' +
-            '<div class="policy-field"><label>' + esc(bilingualLabel('Validation Report')) + '</label><div class="policy-report">' + esc(bilingualLabel(String(item.validation_report || 'No validation report yet.'))) + '</div></div>' +
-            '<div class="policy-field"><label>' + esc(bilingualLabel('Test Report')) + '</label><div class="policy-report">' + esc(bilingualLabel(String(item.test_report || 'No test report yet.'))) + '</div></div>';
+            renderPolicyWorkflowGuide(item) +
+            '<div class="policy-editor-shell">' +
+              '<div class="policy-editor-main">' +
+                '<section class="policy-editor-card">' +
+                  '<div class="policy-editor-head">' +
+                    '<div class="policy-editor-title">' +
+                      '<div class="title">' + esc(title) + '</div>' +
+                      '<div class="policy-editor-copy">' + esc(bi('First clarify what this rule should do in plain language. The YAML draft should match that intent.', '先用自然语言说明这条规则应该做什么，再确保 YAML 草稿与该意图一致。')) + '</div>' +
+                    '</div>' +
+                    '<span class="badge hot">' + esc(repo) + '</span>' +
+                  '</div>' +
+                  '<div class="policy-field"><label for="policy_title">' + esc(bilingualLabel('Title')) + '</label><input id="policy_title" class="policy-input" value="' + esc(String(item.title || '')) + '" /></div>' +
+                  '<div class="policy-field"><label for="policy_summary_text">' + esc(bilingualLabel('Summary')) + '</label><textarea id="policy_summary_text" class="policy-textarea">' + esc(String(item.summary || '')) + '</textarea></div>' +
+                  '<div class="policy-field"><label for="policy_review_note">' + esc(bilingualLabel('Review Note')) + '</label><textarea id="policy_review_note" class="policy-textarea">' + esc(String(item.review_note || '')) + '</textarea></div>' +
+                '</section>' +
+                '<section class="policy-editor-card soft">' +
+                  '<div class="policy-editor-title">' +
+                    '<div class="title">' + esc(bilingualLabel('Draft Rule Workspace')) + '</div>' +
+                    '<div class="policy-editor-copy">' + esc(bi('Edit the YAML directly and keep placement hints close to the rule body.', '直接编辑 YAML，并将插入位置提示与规则正文放在一起。')) + '</div>' +
+                  '</div>' +
+                  '<div class="policy-field"><label for="policy_insert_before">' + esc(bilingualLabel('Insert Before Rule')) + '</label><input id="policy_insert_before" class="policy-input" value="' + esc(String(item.insert_before_rule_id || '')) + '" placeholder="SEC-004" /></div>' +
+                  '<div class="policy-field"><label for="policy_draft_rule">' + esc(bilingualLabel('Draft Rule YAML')) + '</label><textarea id="policy_draft_rule" class="policy-textarea code">' + esc(String(item.draft_rule_yaml || '')) + '</textarea></div>' +
+                '</section>' +
+              '</div>' +
+              '<aside class="policy-editor-side">' +
+                '<section class="policy-editor-card">' +
+                  '<div class="policy-editor-title">' +
+                    '<div class="title">' + esc(bilingualLabel('Evidence Context')) + '</div>' +
+                    '<div class="policy-editor-copy">' + esc(summaryText) + '</div>' +
+                  '</div>' +
+                  '<div class="policy-meta-grid">' +
+                    '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Evidence')) + '</div><div class="v">' + esc(String(item.evidence_type || '-') + ' / ' + String(item.evidence_ref || '-')) + '</div></div>' +
+                    '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Request')) + '</div><div class="v">' + esc(String(item.request_id || '-')) + '</div></div>' +
+                    '<div class="policy-kv"><div class="k">Channel</div><div class="v">' + esc(String(item.channel || '-')) + '</div></div>' +
+                    '<div class="policy-kv"><div class="k">Tool</div><div class="v">' + esc(String(item.tool_name || '-')) + '</div></div>' +
+                    '<div class="policy-kv"><div class="k">' + esc(bilingualLabel('Repo')) + '</div><div class="v">' + esc(repo) + '</div></div>' +
+                    '<div class="policy-kv"><div class="k">Reason</div><div class="v">' + esc(String(item.reason || '-')) + '</div></div>' +
+                  '</div>' +
+                '</section>' +
+                '<section class="policy-editor-card">' +
+                  '<div class="policy-editor-title"><div class="title">' + esc(bilingualLabel('Validation Report')) + '</div><div class="policy-editor-copy">' + esc(bi('Use this report to fix syntax, merge position, or required metadata problems.', '用这份报告修正语法、插入位置或必填元数据问题。')) + '</div></div>' +
+                  '<div class="policy-report">' + esc(bilingualLabel(String(item.validation_report || 'No validation report yet.'))) + '</div>' +
+                '</section>' +
+                '<section class="policy-editor-card">' +
+                  '<div class="policy-editor-title"><div class="title">' + esc(bilingualLabel('Test Report')) + '</div><div class="policy-editor-copy">' + esc(bi('Only apply after this report is clean enough for the target workflow.', '只有当这份报告对目标流程足够干净时，才继续应用。')) + '</div></div>' +
+                  '<div class="policy-report">' + esc(bilingualLabel(String(item.test_report || 'No test report yet.'))) + '</div>' +
+                '</section>' +
+              '</aside>' +
+            '</div>';
         }
       }
 
-      renderVersionRows('config_versions_tbody', state.configVersions, 'config');
-      renderVersionRows('policy_versions_tbody', state.policyVersions, 'policy');
+      renderPolicyVersionWorkspace();
     }
 
     function collectPolicySuggestionEdits() {
@@ -4794,6 +6158,7 @@ const indexHTML = `<!doctype html>
       const sessions = Array.isArray(cost.sessions) ? cost.sessions.slice() : [];
       refreshCostFilterOptions(sessions);
       syncCostStateFromControls();
+      const slices = costSessionSlices(sessions);
       const now = Date.now();
       const windowMS = costWindowMillis(state.costWindow);
       const apiKeyNeedle = String(state.costAPIKey || '').trim().toLowerCase();
@@ -4824,7 +6189,7 @@ const indexHTML = `<!doctype html>
         });
       };
 
-      const filteredSessions = sessions.filter(function(item) {
+      const filteredSessions = slices.filter(function(item) {
         if (!inWindow(item && item.last_seen)) return false;
         const repo = String(item && item.repo_path || '').toLowerCase();
         const apiKey = apiKeyLabel(item && item.api_key).toLowerCase();
@@ -4876,7 +6241,7 @@ const indexHTML = `<!doctype html>
             total_usd: 0,
             blocked: false,
             last_seen: lastSeen,
-            session_count: 0,
+            sessions: new Set(),
             repos: new Set(),
             models: new Map(),
             ingress_modes: new Map(),
@@ -4889,7 +6254,7 @@ const indexHTML = `<!doctype html>
         keyItem.requests += requests;
         keyItem.total_usd += totalUSD;
         keyItem.blocked = keyItem.blocked || blocked;
-        keyItem.session_count += 1;
+        keyItem.sessions.add(String(item && item.session_id || '-'));
         keyItem.repos.add(repoPath);
         bumpCountMap(keyItem.models, model, requests);
         bumpCountMap(keyItem.ingress_modes, ingress || '-', requests || 1);
@@ -4903,8 +6268,8 @@ const indexHTML = `<!doctype html>
           repoItem = {
             repo_path: repoPath,
             api_keys: new Set(),
-            sessions: 0,
-            blocked_sessions: 0,
+            sessions: new Set(),
+            blocked_sessions: new Set(),
             input_tokens: 0,
             output_tokens: 0,
             requests: 0,
@@ -4917,8 +6282,8 @@ const indexHTML = `<!doctype html>
           repoBuckets.set(repoPath, repoItem);
         }
         repoItem.api_keys.add(provider + '\n' + apiKeyText);
-        repoItem.sessions += 1;
-        if (blocked) repoItem.blocked_sessions += 1;
+        repoItem.sessions.add(String(item && item.session_id || '-'));
+        if (blocked) repoItem.blocked_sessions.add(String(item && item.session_id || '-'));
         repoItem.input_tokens += input;
         repoItem.output_tokens += output;
         repoItem.requests += requests;
@@ -4938,7 +6303,7 @@ const indexHTML = `<!doctype html>
               provider: provider,
               protocol: protocol,
               model: model,
-              sessions: 0,
+              sessions: new Set(),
               repos: new Set(),
               api_keys: new Set(),
               input_tokens: 0,
@@ -4951,7 +6316,7 @@ const indexHTML = `<!doctype html>
             };
             modelBuckets.set(modelID, modelItem);
           }
-          modelItem.sessions += 1;
+          modelItem.sessions.add(String(item && item.session_id || '-'));
           modelItem.repos.add(repoPath);
           modelItem.api_keys.add(provider + '\n' + apiKeyText);
           modelItem.input_tokens += input;
@@ -4971,7 +6336,7 @@ const indexHTML = `<!doctype html>
           provider: item.provider,
           api_key: item.api_key,
           repo_count: item.repos.size,
-          sessions: item.session_count,
+          sessions: item.sessions.size,
           models: summarizeCountMap(item.models, 3),
           ingress_modes: summarizeCountMap(item.ingress_modes, 3),
           nodes: summarizeCountMap(item.nodes, 3),
@@ -4992,8 +6357,8 @@ const indexHTML = `<!doctype html>
         return {
           repo_path: item.repo_path,
           api_key_count: item.api_keys.size,
-          sessions: item.sessions,
-          blocked_sessions: item.blocked_sessions,
+          sessions: item.sessions.size,
+          blocked_sessions: item.blocked_sessions.size,
           models: summarizeCountMap(item.models, 4),
           ingress_modes: summarizeCountMap(item.ingress_modes, 3),
           nodes: summarizeCountMap(item.nodes, 3),
@@ -5014,7 +6379,7 @@ const indexHTML = `<!doctype html>
           provider: item.provider,
           protocol: item.protocol,
           model: item.model,
-          sessions: item.sessions,
+          sessions: item.sessions.size,
           repo_count: item.repos.size,
           api_key_count: item.api_keys.size,
           ingress_modes: summarizeCountMap(item.ingress_modes, 3),
@@ -5033,11 +6398,14 @@ const indexHTML = `<!doctype html>
 
       const summary = document.getElementById('cost_summary');
       if (summary) {
+        const sourceSessions = new Set(filteredSessions.map(function(item) {
+          return String(item && item.session_id || '-');
+        })).size;
         summary.innerHTML =
           '<span>' + esc(bilingualLabel('api_keys')) + '=' + esc(String(filteredKeys.length)) + '</span>' +
           '<span>' + esc(bilingualLabel('repos')) + '=' + esc(String(filteredRepos.length)) + '</span>' +
           '<span>' + esc(bilingualLabel('models')) + '=' + esc(String(filteredModels.length)) + '</span>' +
-          '<span>' + esc(bilingualLabel('source_sessions')) + '=' + esc(String(filteredSessions.length)) + '</span>' +
+          '<span>' + esc(bilingualLabel('source_sessions')) + '=' + esc(String(sourceSessions)) + '</span>' +
           '<span>' + esc(bilingualLabel('window')) + '=' + esc(String(state.costWindow || '24h')) + '</span>' +
           '<span>' + esc(bilingualLabel('Ingress')) + '=' + esc(String(state.costIngressMode || 'ALL')) + '</span>' +
           '<span>' + esc(bilingualLabel('budget_usd')) + '=' + esc(formatValue(cost.budget_usd || 0, 'number:4')) + '</span>' +
@@ -5145,6 +6513,16 @@ const indexHTML = `<!doctype html>
       return Object.prototype.hasOwnProperty.call(values || {}, field.key) ? values[field.key] : '';
     }
 
+    function localizedSettingText(field, key) {
+      const item = field || {};
+      const base = String(item[key] == null ? '' : item[key]).trim();
+      const zhKey = key + '_zh';
+      const zh = String(item[zhKey] == null ? '' : item[zhKey]).trim();
+      if (currentLanguage() === 'zh' && zh) return zh;
+      if (base) return base;
+      return bilingualLabel(zh);
+    }
+
     function inputHTMLForField(field, value) {
       const id = inputIDForKey(field.key);
       const type = String(field.type || 'string');
@@ -5171,11 +6549,104 @@ const indexHTML = `<!doctype html>
         const lines = Object.keys(normalizedMap).map(function(key) {
           return key + '=' + String(normalizedMap[key] || '');
         });
-        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(field.placeholder || 'alias=provider') + '">' + esc(lines.join('\n')) + '</textarea>';
+        return '<textarea class="settings-textarea" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" placeholder="' + esc(localizedSettingText(field, 'placeholder') || 'alias=provider') + '">' + esc(lines.join('\n')) + '</textarea>';
       }
       const inputType = (type === 'password') ? 'password' : ((type === 'int' || type === 'int64' || type === 'float') ? 'number' : 'text');
       const step = type === 'float' ? 'any' : '1';
-      return '<input class="settings-input" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" type="' + esc(inputType) + '" step="' + esc(step) + '" placeholder="' + esc(field.placeholder || '') + '" value="' + esc(value) + '" />';
+      return '<input class="settings-input" data-setting-key="' + esc(field.key) + '" id="' + esc(id) + '" type="' + esc(inputType) + '" step="' + esc(step) + '" placeholder="' + esc(localizedSettingText(field, 'placeholder')) + '" value="' + esc(value) + '" />';
+    }
+
+    function settingsTabDefinitions(fields) {
+      const catalog = [
+        {
+          id: 'core',
+          title: bi('Core Runtime', '核心运行时'),
+          hint: bi('Mode, approvals, deployment', '模式、审批、部署'),
+          groups: ['Runtime Guard', 'Deployment']
+        },
+        {
+          id: 'analysis',
+          title: bi('Analysis & Cost', '分析与成本'),
+          hint: bi('Cost guard, semantic, streaming', '成本、语义、流式分析'),
+          groups: ['Cost Guard', 'Semantic Engine', 'Streaming Analyzer']
+        },
+        {
+          id: 'gateway',
+          title: bi('Ingress & Gateway', '入口与网关'),
+          hint: bi('Protocols, L-HTTP, MITM, host guard', '协议、L-HTTP、MITM、主机防护'),
+          groups: ['Protocol & Gateway']
+        },
+        {
+          id: 'storage',
+          title: bi('Storage & Console', '存储与控制台'),
+          hint: bi('Audit, SQLite/Postgres shared state, Redis coordination, dashboard', '审计、SQLite/Postgres 共享状态、Redis 协调、控制台'),
+          groups: ['Storage & Console']
+        },
+        {
+          id: 'pricing',
+          title: bi('Pricing Feed', '定价源'),
+          hint: bi('Remote pricing refresh + signatures', '远程定价刷新与签名校验'),
+          groups: ['Pricing Feed']
+        }
+      ];
+      const present = new Set((fields || []).map(function(field) {
+        return String(field && field.group || 'General');
+      }));
+      const seen = new Set();
+      const tabs = catalog.map(function(tab) {
+        const groups = tab.groups.filter(function(group) {
+          return present.has(group);
+        });
+        groups.forEach(function(group) { seen.add(group); });
+        return Object.assign({}, tab, {groups: groups});
+      }).filter(function(tab) {
+        return tab.groups.length > 0;
+      });
+      const extraGroups = Array.from(present.values()).filter(function(group) {
+        return !seen.has(group);
+      }).sort();
+      if (extraGroups.length) {
+        tabs.push({
+          id: 'other',
+          title: bi('Other', '其他'),
+          hint: bi('Additional settings groups', '其余设置分组'),
+          groups: extraGroups
+        });
+      }
+      return tabs;
+    }
+
+    function normalizeSettingsTab(tabID, tabs) {
+      const list = Array.isArray(tabs) ? tabs : [];
+      const target = String(tabID || '').trim();
+      if (target && list.some(function(tab) { return tab.id === target; })) return target;
+      return list.length ? String(list[0].id || 'core') : 'core';
+    }
+
+    function applySettingsTabSelection(root) {
+      const host = root || document.getElementById('settings_form');
+      if (!host) return;
+      const activeID = String(state.settingsTab || '');
+      host.querySelectorAll('[data-settings-tab]').forEach(function(node) {
+        const isActive = String(node.getAttribute('data-settings-tab') || '') === activeID;
+        node.classList.toggle('active', isActive);
+        node.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+      host.querySelectorAll('[data-settings-pane]').forEach(function(node) {
+        const isActive = String(node.getAttribute('data-settings-pane') || '') === activeID;
+        node.classList.toggle('active', isActive);
+      });
+    }
+
+    function bindSettingsTabButtons(root) {
+      const host = root || document.getElementById('settings_form');
+      if (!host) return;
+      host.querySelectorAll('[data-settings-tab]').forEach(function(node) {
+        node.onclick = function() {
+          state.settingsTab = String(node.getAttribute('data-settings-tab') || '');
+          applySettingsTabSelection(host);
+        };
+      });
     }
 
     function renderSettingsForm() {
@@ -5195,28 +6666,49 @@ const indexHTML = `<!doctype html>
         groups[group].push(field);
       }
 
+      const tabs = settingsTabDefinitions(fields);
+      state.settingsTab = normalizeSettingsTab(state.settingsTab, tabs);
       const parts = [];
-      for (const group of Object.keys(groups)) {
-        parts.push('<section class="settings-group"><h3>' + esc(bilingualLabel(group)) + '</h3>');
-        for (const field of groups[group]) {
-          const reloadBadge = String(field.reload || '').toLowerCase() === 'hot'
-            ? '<span class="badge hot">' + esc(bilingualLabel('live')) + '</span>'
-            : '<span class="badge restart">' + esc(bilingualLabel('restart')) + '</span>';
-          const val = valueForField(field, values);
-          parts.push(
-            '<div class="settings-field">' +
-              '<div class="settings-meta">' +
-                '<div class="settings-label">' + esc(bilingualLabel(field.label || field.key)) + '</div>' +
-                reloadBadge +
-              '</div>' +
-              '<p class="settings-help">' + esc(field.help || '') + '</p>' +
-              inputHTMLForField(field, val) +
-            '</div>'
-          );
-        }
-        parts.push('</section>');
-      }
+      parts.push('<div class="settings-tabbar" role="tablist" aria-label="' + esc(bi('Settings sections', '设置分区')) + '">');
+      tabs.forEach(function(tab) {
+        const count = tab.groups.reduce(function(sum, group) {
+          return sum + ((groups[group] || []).length);
+        }, 0);
+        parts.push(
+          '<button class="settings-tab" type="button" data-settings-tab="' + esc(tab.id) + '" role="tab">' +
+            '<div class="settings-tab-title"><span>' + esc(tab.title) + '</span><span class="settings-tab-count">' + esc(String(count)) + '</span></div>' +
+            '<div class="settings-tab-copy">' + esc(tab.hint) + '</div>' +
+          '</button>'
+        );
+      });
+      parts.push('</div>');
+      tabs.forEach(function(tab) {
+        parts.push('<section class="settings-tab-pane" data-settings-pane="' + esc(tab.id) + '"><div class="settings-tab-groups">');
+        tab.groups.forEach(function(group) {
+          parts.push('<section class="settings-group"><h3>' + esc(bilingualLabel(group)) + '</h3>');
+          (groups[group] || []).forEach(function(field) {
+            const reloadBadge = String(field.reload || '').toLowerCase() === 'hot'
+              ? '<span class="badge hot">' + esc(bilingualLabel('live')) + '</span>'
+              : '<span class="badge restart">' + esc(bilingualLabel('restart')) + '</span>';
+            const val = valueForField(field, values);
+            parts.push(
+              '<div class="settings-field">' +
+                '<div class="settings-meta">' +
+                  '<div class="settings-label">' + esc(localizedSettingText(field, 'label') || field.key) + '</div>' +
+                  reloadBadge +
+                '</div>' +
+                '<p class="settings-help">' + esc(localizedSettingText(field, 'help')) + '</p>' +
+                inputHTMLForField(field, val) +
+              '</div>'
+            );
+          });
+          parts.push('</section>');
+        });
+        parts.push('</div></section>');
+      });
       root.innerHTML = parts.join('');
+      bindSettingsTabButtons(root);
+      applySettingsTabSelection(root);
       bindSettingsInputs();
       updateSettingsDirtyUI();
     }
@@ -6526,69 +8018,50 @@ const indexHTML = `<!doctype html>
       <section id="panel_policy" class="panel">
         <div class="panel-head">
           <h2>Policy Ops</h2>
-          <p class="hint">Evidence-driven policy suggestions with validate, test, apply, dismiss, and rollback controls.</p>
+          <p class="hint">Review evidence, edit draft, validate, test, then apply or dismiss.</p>
         </div>
-        <div class="settings-toolbar">
-          <select id="policy_status" class="policy-select">
-            <option value="ALL" selected>Status: ALL</option>
-            <option value="pending_review">Status: pending_review</option>
-            <option value="validated">Status: validated</option>
-            <option value="tested">Status: tested</option>
-            <option value="applied">Status: applied</option>
-            <option value="dismissed">Status: dismissed</option>
-          </select>
-          <button id="btn_policy_refresh">Refresh</button>
-          <div id="policy_summary" class="status"></div>
+        <div class="policy-toolbar">
+          <div class="policy-toolbar-copy">
+            <div id="policy_toolbar_title" class="title">Operator Queue</div>
+            <div id="policy_toolbar_copy" class="hint">Pick one suggestion and follow the recommended next step.</div>
+          </div>
+          <div class="policy-toolbar-controls">
+            <select id="policy_status" class="policy-select">
+              <option value="ALL" selected>Status: ALL</option>
+              <option value="pending_review">Status: pending_review</option>
+              <option value="validated">Status: validated</option>
+              <option value="tested">Status: tested</option>
+              <option value="applied">Status: applied</option>
+              <option value="dismissed">Status: dismissed</option>
+            </select>
+            <button id="btn_policy_refresh">Refresh</button>
+            <div id="policy_summary" class="status"></div>
+          </div>
         </div>
         <div class="policy-shell">
-          <section class="ops-card">
-            <h3>Suggestions</h3>
-            <div id="policy_suggestion_list" class="policy-list"></div>
-          </section>
-          <section class="ops-card">
-            <h3>Draft Editor</h3>
-            <div id="policy_editor" class="policy-editor"></div>
-          </section>
-        </div>
-        <div class="policy-version-grid">
-          <section class="table-section">
-            <h3 class="table-title">Config Versions</h3>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Created</th>
-                    <th>Source</th>
-                    <th>Summary</th>
-                    <th>Changed</th>
-                    <th>Applied</th>
-                    <th>Restart</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody id="config_versions_tbody"></tbody>
-              </table>
-            </div>
-          </section>
-          <section class="table-section">
-            <h3 class="table-title">Policy Versions</h3>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Created</th>
-                    <th>Source</th>
-                    <th>Summary</th>
-                    <th>Changed</th>
-                    <th>Applied</th>
-                    <th>Restart</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody id="policy_versions_tbody"></tbody>
-              </table>
-            </div>
-          </section>
+          <aside class="policy-queue-column">
+            <section class="policy-surface">
+              <div class="policy-surface-head">
+                <div>
+                  <div id="policy_queue_title" class="policy-surface-title">Evidence Queue</div>
+                  <div id="policy_queue_copy" class="policy-surface-copy">Suggestions created from traffic and audit evidence.</div>
+                </div>
+              </div>
+              <div id="policy_suggestion_list" class="policy-list"></div>
+            </section>
+          </aside>
+          <div class="policy-main-column">
+            <section class="policy-surface">
+              <div class="policy-surface-head">
+                <div>
+                  <div id="policy_review_title" class="policy-surface-title">Review Workflow</div>
+                  <div id="policy_review_copy" class="policy-surface-copy">Edit the draft, then follow validation, test, and apply in order.</div>
+                </div>
+              </div>
+              <div id="policy_editor" class="policy-editor"></div>
+            </section>
+            <section id="policy_versions_workspace"></section>
+          </div>
         </div>
       </section>
 

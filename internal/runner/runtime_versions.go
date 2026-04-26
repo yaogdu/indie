@@ -3,7 +3,6 @@ package runner
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -30,21 +29,10 @@ func writeTextAtomic(path string, raw []byte) error {
 }
 
 func normalizeVersionPath(path string) (string, error) {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return "", fmt.Errorf("path is empty")
-	}
-	if runtimeDocumentKeyForVersionPath(trimmed) != "" {
-		return trimmed, nil
-	}
-	absPath, err := filepath.Abs(trimmed)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Clean(absPath), nil
+	return runtimeconfig.ResolveVersionPath(path, "")
 }
 
-func versionSnapshot(store *runtimeconfig.Store, path string) (string, error) {
+func versionSnapshot(store *runtimeconfig.Store, path string, configPath string) (string, error) {
 	if key := runtimeDocumentKeyForVersionPath(path); key != "" {
 		doc, ok, err := store.GetDocument(key)
 		if err != nil {
@@ -55,40 +43,52 @@ func versionSnapshot(store *runtimeconfig.Store, path string) (string, error) {
 		}
 		return doc.Payload, nil
 	}
-	raw, err := os.ReadFile(path)
+	resolvedPath, err := runtimeconfig.ResolveVersionPath(path, configPath)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(resolvedPath)
 	if err != nil {
 		return "", err
 	}
 	return string(raw), nil
 }
 
-func restoreVersionSnapshot(store *runtimeconfig.Store, path string, snapshot string) error {
+func restoreVersionSnapshot(store *runtimeconfig.Store, path string, configPath string, snapshot string) error {
 	if key := runtimeDocumentKeyForVersionPath(path); key != "" {
 		_, err := store.PutDocument(key, snapshot)
 		return err
 	}
-	return writeTextAtomic(path, []byte(snapshot))
+	resolvedPath, err := runtimeconfig.ResolveVersionPath(path, configPath)
+	if err != nil {
+		return err
+	}
+	return writeTextAtomic(resolvedPath, []byte(snapshot))
 }
 
 func recordRuntimeVersion(store *runtimeconfig.Store, scope, path, source, summary string, changed, applied, restart []string, rollbackOfID int64) (runtimeconfig.Version, error) {
+	return recordRuntimeVersionWithConfigPath(store, scope, path, "", source, summary, changed, applied, restart, rollbackOfID)
+}
+
+func recordRuntimeVersionWithConfigPath(store *runtimeconfig.Store, scope, path, configPath, source, summary string, changed, applied, restart []string, rollbackOfID int64) (runtimeconfig.Version, error) {
 	if store == nil {
 		return runtimeconfig.Version{}, nil
 	}
-	normalizedPath, err := normalizeVersionPath(path)
+	storedPath, err := runtimeconfig.NormalizeVersionStoragePath(path, configPath)
 	if err != nil {
 		return runtimeconfig.Version{}, err
 	}
-	snapshot, err := versionSnapshot(store, normalizedPath)
+	snapshot, err := versionSnapshot(store, storedPath, configPath)
 	if err != nil {
 		return runtimeconfig.Version{}, err
 	}
 	parentID := int64(0)
-	if latest, err := store.ListVersions(runtimeconfig.VersionFilter{Scope: scope, Path: normalizedPath, Limit: 1}); err == nil && len(latest) > 0 {
-		parentID = latest[0].ID
+	if latest, err := store.LatestVersionByPaths(scope, runtimeconfig.VersionPathCandidates(path, configPath)...); err == nil && latest.ID > 0 {
+		parentID = latest.ID
 	}
-	return store.RecordVersion(runtimeconfig.Version{
+	recorded, err := store.RecordVersion(runtimeconfig.Version{
 		Scope:               strings.TrimSpace(scope),
-		Path:                normalizedPath,
+		Path:                storedPath,
 		Source:              strings.TrimSpace(source),
 		Summary:             strings.TrimSpace(summary),
 		ChangedFields:       append([]string(nil), changed...),
@@ -98,6 +98,10 @@ func recordRuntimeVersion(store *runtimeconfig.Store, scope, path, source, summa
 		ParentVersionID:     parentID,
 		RollbackOfVersionID: rollbackOfID,
 	})
+	if err != nil {
+		return runtimeconfig.Version{}, err
+	}
+	return runtimeconfig.VersionWithDisplayPath(recorded, configPath), nil
 }
 
 func rollbackRuntimeVersion(
@@ -119,7 +123,7 @@ func rollbackRuntimeVersion(
 	if err != nil {
 		return nil, err
 	}
-	if err := restoreVersionSnapshot(store, version.Path, version.Snapshot); err != nil {
+	if err := restoreVersionSnapshot(store, version.Path, configPath, version.Snapshot); err != nil {
 		return nil, err
 	}
 	result := map[string]any{
@@ -127,13 +131,14 @@ func rollbackRuntimeVersion(
 		"restored_version_id": version.ID,
 		"scope":               version.Scope,
 		"path":                version.Path,
+		"display_path":        runtimeconfig.DisplayVersionPath(version.Path, configPath),
 	}
 	if strings.TrimSpace(version.Scope) == runtimeconfig.ScopeConfig || strings.TrimSpace(version.Scope) == runtimeconfig.ScopePolicy {
 		outcome, reloadErr := reloadRuntimeConfigFromPath("dashboard_rollback", configPath, store, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
 		if reloadErr != nil {
 			return nil, reloadErr
 		}
-		restored, err := recordRuntimeVersion(store, version.Scope, version.Path, "dashboard_rollback", fmt.Sprintf("rollback to version %d", version.ID), version.ChangedFields, nil, nil, version.ID)
+		restored, err := recordRuntimeVersionWithConfigPath(store, version.Scope, version.Path, configPath, "dashboard_rollback", fmt.Sprintf("rollback to version %d", version.ID), version.ChangedFields, nil, nil, version.ID)
 		if err != nil {
 			return nil, err
 		}

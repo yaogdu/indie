@@ -215,6 +215,9 @@ func TestControlPlaneSettingsAPIAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record startup config version: %v", err)
 	}
+	if startup.Path != "indie.yaml" {
+		t.Fatalf("expected relative control-plane config version path, got %#v", startup)
+	}
 	server := NewServer(Options{
 		AccessToken:           cfg.ControlPlane.AccessToken,
 		ClusterID:             cfg.Deployment.ClusterID,
@@ -280,6 +283,9 @@ func TestControlPlaneSettingsAPIAndRollback(t *testing.T) {
 	getJSONWithToken(t, mux, "/api/v1/config/versions", cfg.ControlPlane.AccessToken, &versionsResp)
 	if len(versionsResp.Items) < 2 {
 		t.Fatalf("expected startup + update versions, got %#v", versionsResp)
+	}
+	if versionsResp.Items[0].DisplayPath == "" {
+		t.Fatalf("expected display path on config versions response, got %#v", versionsResp.Items[0])
 	}
 
 	rollbackBody, err := json.Marshal(controlPlaneRollbackRequest{VersionID: startup.ID})

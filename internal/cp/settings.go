@@ -383,7 +383,11 @@ func recordControlPlaneConfigVersion(store *runtimeconfig.Store, configPath, sou
 	if store == nil {
 		return runtimeconfig.Version{}, fmt.Errorf("runtime config store is not enabled")
 	}
-	absPath, err := filepath.Abs(strings.TrimSpace(configPath))
+	storedPath, err := runtimeconfig.NormalizeVersionStoragePath(configPath, configPath)
+	if err != nil {
+		return runtimeconfig.Version{}, err
+	}
+	absPath, err := runtimeconfig.ResolveVersionPath(storedPath, configPath)
 	if err != nil {
 		return runtimeconfig.Version{}, err
 	}
@@ -392,12 +396,12 @@ func recordControlPlaneConfigVersion(store *runtimeconfig.Store, configPath, sou
 		return runtimeconfig.Version{}, err
 	}
 	parentID := int64(0)
-	if latest, err := store.ListVersions(runtimeconfig.VersionFilter{Scope: runtimeconfig.ScopeConfig, Path: absPath, Limit: 1}); err == nil && len(latest) > 0 {
-		parentID = latest[0].ID
+	if latest, err := store.LatestVersionByPaths(runtimeconfig.ScopeConfig, runtimeconfig.VersionPathCandidates(configPath, configPath)...); err == nil && latest.ID > 0 {
+		parentID = latest.ID
 	}
-	return store.RecordVersion(runtimeconfig.Version{
+	recorded, err := store.RecordVersion(runtimeconfig.Version{
 		Scope:               runtimeconfig.ScopeConfig,
-		Path:                absPath,
+		Path:                storedPath,
 		Source:              strings.TrimSpace(source),
 		Summary:             strings.TrimSpace(summary),
 		ChangedFields:       append([]string(nil), changed...),
@@ -407,6 +411,10 @@ func recordControlPlaneConfigVersion(store *runtimeconfig.Store, configPath, sou
 		ParentVersionID:     parentID,
 		RollbackOfVersionID: rollbackOfID,
 	})
+	if err != nil {
+		return runtimeconfig.Version{}, err
+	}
+	return runtimeconfig.VersionWithDisplayPath(recorded, configPath), nil
 }
 
 func rollbackControlPlaneConfigVersion(store *runtimeconfig.Store, versionID int64, configPath string, server *Server) (map[string]any, error) {
@@ -417,15 +425,19 @@ func rollbackControlPlaneConfigVersion(store *runtimeconfig.Store, versionID int
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(version.Path, []byte(version.Snapshot), 0o600); err != nil {
+	resolvedPath, err := runtimeconfig.ResolveVersionPath(version.Path, configPath)
+	if err != nil {
 		return nil, err
 	}
-	newCfg, err := config.Load(version.Path)
+	if err := os.WriteFile(resolvedPath, []byte(version.Snapshot), 0o600); err != nil {
+		return nil, err
+	}
+	newCfg, err := config.Load(resolvedPath)
 	if err != nil {
 		return nil, err
 	}
 	outcome := server.applyConfig(newCfg)
-	restored, err := recordControlPlaneConfigVersion(store, version.Path, "control_plane_settings_rollback", fmt.Sprintf("rollback to version %d", version.ID), version.ChangedFields, nil, nil, version.ID)
+	restored, err := recordControlPlaneConfigVersion(store, configPath, "control_plane_settings_rollback", fmt.Sprintf("rollback to version %d", version.ID), version.ChangedFields, nil, nil, version.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -441,6 +453,7 @@ func rollbackControlPlaneConfigVersion(store *runtimeconfig.Store, versionID int
 		"active_version_id":       restored.ID,
 		"scope":                   version.Scope,
 		"path":                    version.Path,
+		"display_path":            runtimeconfig.DisplayVersionPath(version.Path, configPath),
 		"applied_runtime_fields":  applied,
 		"restart_required_fields": restart,
 		"unchanged_fields":        unchanged,

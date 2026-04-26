@@ -41,6 +41,7 @@ type Version struct {
 	CreatedAt           time.Time `json:"created_at"`
 	Scope               string    `json:"scope"`
 	Path                string    `json:"path"`
+	DisplayPath         string    `json:"display_path,omitempty"`
 	Source              string    `json:"source"`
 	Summary             string    `json:"summary,omitempty"`
 	ChangedFields       []string  `json:"changed_fields,omitempty"`

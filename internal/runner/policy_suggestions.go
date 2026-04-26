@@ -42,7 +42,7 @@ func bindPolicySuggestionDashboard(
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"items": items}, nil
+		return map[string]any{"items": runtimeconfig.VersionsWithDisplayPath(items, configPath)}, nil
 	})
 	dash.SetConfigRollbackHook(func(versionID int64) (map[string]any, error) {
 		result, err := rollbackRuntimeVersion(store, versionID, configPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus)
@@ -81,7 +81,7 @@ func bindPolicySuggestionDashboard(
 		if err != nil {
 			return nil, err
 		}
-		policyPath, err := currentPolicyVersionPath(state.Config(), store)
+		policyPath, err := currentPolicyVersionPath(state.Config(), store, configPath)
 		if err != nil {
 			return nil, err
 		}
@@ -132,9 +132,9 @@ func bindPolicySuggestionDashboard(
 			}
 			return map[string]any{"ok": true, "item": updated}, nil
 		case "validate":
-			return validateOrTestSuggestion(store, item, false)
+			return validateOrTestSuggestion(store, item, configPath, false)
 		case "test":
-			return validateOrTestSuggestion(store, item, true)
+			return validateOrTestSuggestion(store, item, configPath, true)
 		case "apply":
 			return applyPolicySuggestion(ctx, store, item, configPath, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus, sharedStores, coordination)
 		case "dismiss":
@@ -190,8 +190,8 @@ func mergeSuggestionEdits(item *runtimeconfig.Suggestion, req dashboard.PolicySu
 	}
 }
 
-func validateOrTestSuggestion(store *runtimeconfig.Store, item runtimeconfig.Suggestion, runTests bool) (map[string]any, error) {
-	baseSnapshot, err := versionSnapshot(store, item.BasePolicyPath)
+func validateOrTestSuggestion(store *runtimeconfig.Store, item runtimeconfig.Suggestion, configPath string, runTests bool) (map[string]any, error) {
+	baseSnapshot, err := versionSnapshot(store, item.BasePolicyPath, configPath)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +240,7 @@ func applyPolicySuggestion(
 	sharedStores *clusterstate.Stores,
 	coordination clusterstate.Coordinator,
 ) (map[string]any, error) {
-	baseSnapshot, err := versionSnapshot(store, item.BasePolicyPath)
+	baseSnapshot, err := versionSnapshot(store, item.BasePolicyPath, configPath)
 	if err != nil {
 		return nil, err
 	}
@@ -262,13 +262,13 @@ func applyPolicySuggestion(
 		_, _ = store.UpdateSuggestion(item)
 		return nil, fmt.Errorf("policy tests failed")
 	}
-	if err := restoreVersionSnapshot(store, item.BasePolicyPath, string(eval.MergedYAML)); err != nil {
+	if err := restoreVersionSnapshot(store, item.BasePolicyPath, configPath, string(eval.MergedYAML)); err != nil {
 		return nil, err
 	}
 	if _, err := reloadRuntimeConfigFromPath("policy_suggestion_apply", configPath, store, state, dash, costEngine, semanticEngine, sseEngine, hostStatus, channelStatus); err != nil {
 		return nil, err
 	}
-	version, err := recordRuntimeVersion(store, runtimeconfig.ScopePolicy, item.BasePolicyPath, "policy_suggestion_apply", item.Title, []string{fmt.Sprintf("suggestion:%d", item.ID)}, policyVersionChangedFields(item.BasePolicyPath), nil, 0)
+	version, err := recordRuntimeVersionWithConfigPath(store, runtimeconfig.ScopePolicy, item.BasePolicyPath, configPath, "policy_suggestion_apply", item.Title, []string{fmt.Sprintf("suggestion:%d", item.ID)}, policyVersionChangedFields(item.BasePolicyPath), nil, 0)
 	if err != nil {
 		return nil, err
 	}

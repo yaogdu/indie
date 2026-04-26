@@ -182,7 +182,7 @@ export HTTPS_PROXY=http://127.0.0.1:17781
 不适合这些场景：
 
 - 只有一个真实上游
-- 只是想把 Codex 转发到 `cc.aihezu.dev/openai`
+- 只是想把 Codex 转发到单个 OpenAI-compatible 上游
 - 还没有明确的多上游治理规则
 
 一个常见误区是：
@@ -340,15 +340,6 @@ make seed-dashboard-data
 
 - 关闭 `upstream_governance`
 - 只保留 `single_entry.protocol_routes.openai_compatible`
-
-### 热点卡片里出现旧的 `transparent_interception`
-
-那是历史数据，不代表当前仍在使用透明拦截。
-
-当前公开稳定路径仍然是：
-
-- `base_url`
-- `explicit_proxy`
 
 ## 12. 文档继续阅读
 

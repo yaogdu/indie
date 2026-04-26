@@ -31,7 +31,7 @@ func TestValidateSuggestionDoesNotAutoApplyPolicy(t *testing.T) {
 	if err := os.WriteFile(policyPath, policyRaw, 0o600); err != nil {
 		t.Fatalf("write policy file: %v", err)
 	}
-	_, _, _ = writeTestRuntimeConfig(t, tmp, policyPath)
+	configPath, _, _ := writeTestRuntimeConfig(t, tmp, policyPath)
 
 	store, err := runtimeconfig.NewStore(filepath.Join(tmp, "runtime.db"))
 	if err != nil {
@@ -54,7 +54,7 @@ func TestValidateSuggestionDoesNotAutoApplyPolicy(t *testing.T) {
 		t.Fatalf("create suggestion: %v", err)
 	}
 
-	if _, err := validateOrTestSuggestion(store, item, true); err != nil {
+	if _, err := validateOrTestSuggestion(store, item, configPath, true); err != nil {
 		t.Fatalf("validate/test suggestion: %v", err)
 	}
 
@@ -184,9 +184,12 @@ func TestConfigVersionMetadataTracksHotAndRestartFields(t *testing.T) {
 	}
 	defer store.Close()
 
-	initialConfig, err := recordRuntimeVersion(store, runtimeconfig.ScopeConfig, configPath, "startup", "initial config snapshot", nil, nil, nil, 0)
+	initialConfig, err := recordRuntimeVersionWithConfigPath(store, runtimeconfig.ScopeConfig, configPath, configPath, "startup", "initial config snapshot", nil, nil, nil, 0)
 	if err != nil {
 		t.Fatalf("record initial config version: %v", err)
+	}
+	if initialConfig.Path != "indie.yaml" {
+		t.Fatalf("expected relative config version path, got %#v", initialConfig)
 	}
 	if err := saveRuntimeSettingsSnapshot(store, runtimeSettingsSnapshotFromConfig(cfg)); err != nil {
 		t.Fatalf("save initial runtime settings snapshot: %v", err)
@@ -209,9 +212,12 @@ func TestConfigVersionMetadataTracksHotAndRestartFields(t *testing.T) {
 	}
 	applied, restart, _ := classifyDashboardSettingsChanges(result.ChangedFields, outcome)
 
-	fileVersion, err := recordRuntimeVersion(store, runtimeconfig.ScopeConfig, configPath, "dashboard_settings_api", "mixed config file update", result.FileChangedFields, nil, nil, 0)
+	fileVersion, err := recordRuntimeVersionWithConfigPath(store, runtimeconfig.ScopeConfig, configPath, configPath, "dashboard_settings_api", "mixed config file update", result.FileChangedFields, nil, nil, 0)
 	if err != nil {
 		t.Fatalf("record updated config version: %v", err)
+	}
+	if fileVersion.Path != "indie.yaml" {
+		t.Fatalf("expected relative updated config version path, got %#v", fileVersion)
 	}
 	fileVersion, err = store.UpdateVersionMetadata(fileVersion.ID, fileVersionChangedFields(applied), fileVersionChangedFields(restart))
 	if err != nil {

@@ -18,6 +18,55 @@ resolve_path() {
   printf '%s' "${base}/${value#./}"
 }
 
+detect_effective_workspace_dir() {
+  local idx=1
+  local arg=""
+  local next=""
+  while [[ $idx -lt ${#CMD[@]} ]]; do
+    arg="${CMD[$idx]}"
+    case "$arg" in
+      -C|--cd)
+        if (( idx + 1 < ${#CMD[@]} )); then
+          next="${CMD[$((idx + 1))]}"
+          resolve_path "$next" "$CALLER_DIR"
+          return 0
+        fi
+        ;;
+      --cd=*)
+        resolve_path "${arg#--cd=}" "$CALLER_DIR"
+        return 0
+        ;;
+    esac
+    ((idx++))
+  done
+  printf '%s' "$CALLER_DIR"
+}
+
+encode_repo_path_segment() {
+  local repo_path="$1"
+  if [[ -z "$repo_path" ]]; then
+    printf '%s' ""
+    return 0
+  fi
+  printf '%s' "$repo_path" | base64 | tr -d '\n=' | tr '/+' '_-'
+}
+
+build_lhttp_base_url() {
+  local listen_url="$1"
+  local repo_path="$2"
+  local encoded=""
+  if [[ -z "$repo_path" ]]; then
+    printf '%s' "${listen_url%/}"
+    return 0
+  fi
+  encoded="$(encode_repo_path_segment "$repo_path")"
+  if [[ -z "$encoded" ]]; then
+    printf '%s' "${listen_url%/}"
+    return 0
+  fi
+  printf '%s/__indie/repo/%s' "${listen_url%/}" "$encoded"
+}
+
 parse_console_listen() {
   local cfg="$1"
   [[ -f "$cfg" ]] || return 0
@@ -364,6 +413,21 @@ build_codex_launch_cmd() {
     -c "model_providers.${PROVIDER_ID}.requires_openai_auth=false"
     -c 'preferred_auth_method="apikey"'
   )
+  local has_cd_override=0
+  local arg=""
+  if [[ ${#CMD[@]} -gt 1 ]]; then
+    for arg in "${CMD[@]:1}"; do
+      case "$arg" in
+        -C|--cd|--cd=*)
+          has_cd_override=1
+          break
+          ;;
+      esac
+    done
+  fi
+  if [[ "$has_cd_override" -eq 0 ]]; then
+    LAUNCH_CMD+=(-C "$CALLER_DIR")
+  fi
   if [[ -n "$base_override" ]]; then
     LAUNCH_CMD+=(-c "model_providers.${PROVIDER_ID}.base_url=\"${base_override}\"")
   fi
@@ -403,6 +467,7 @@ CMD=()
 LAUNCH_CMD=()
 DASHBOARD_TOKEN=""
 PROVIDER_ID=""
+WORKSPACE_DIR=""
 
 usage() {
   cat <<'USAGE'
@@ -607,6 +672,8 @@ if [[ "$BOOTSTRAP" -eq 1 ]]; then
   bootstrap_indie
 fi
 
+WORKSPACE_DIR="$(detect_effective_workspace_dir)"
+
 PROVIDER_ID="$(detect_codex_provider "$CODEX_CONFIG" || true)"
 if [[ -z "$PROVIDER_ID" ]]; then
   echo "ERR: unable to detect codex model_provider from ${CODEX_CONFIG}" >&2
@@ -657,7 +724,8 @@ if [[ "$CONNECT_MODE" == "lhttp" ]]; then
   fi
   echo "Launch mode: L-HTTP base_url override"
   echo "Provider: ${PROVIDER_ID}"
-  echo "Local base_url override: ${lhttp_url}"
+  echo "Workspace dir: ${WORKSPACE_DIR}"
+  echo "Local base_url override: $(build_lhttp_base_url "$lhttp_url" "$WORKSPACE_DIR")"
   echo "Upstream base_url: ${UPSTREAM_BASE_URL}"
   if [[ -n "$detected_base_url" ]]; then
     echo "Detected codex base_url: ${detected_base_url}"
@@ -719,7 +787,7 @@ fi
 
 launch_base_override=""
 if [[ "$CONNECT_MODE" == "lhttp" ]]; then
-  launch_base_override="$lhttp_url"
+  launch_base_override="$(build_lhttp_base_url "$lhttp_url" "$WORKSPACE_DIR")"
 fi
 build_codex_launch_cmd "$launch_base_override"
 echo "Command: ${LAUNCH_CMD[*]}"

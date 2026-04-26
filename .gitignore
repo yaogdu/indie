@@ -1,5 +1,5 @@
 .cluster/
-.indie_dashboard_token
+.indie*
 audit.db
 audit.db-shm
 audit.db-wal
@@ -7,4 +7,5 @@ audit.db.bak.*
 bin/
 certs/*.crt
 certs/*.key
+.tmp/
 .DS_Store

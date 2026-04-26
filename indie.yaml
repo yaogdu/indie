@@ -39,7 +39,6 @@ channels:
         mitm_enabled: true
         upstream_insecure_skip_verify: false
         allowlist:
-            - cc.aihezu.dev
             - api.openai.com
             - auth.openai.com
             - api.anthropic.com

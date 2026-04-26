@@ -35,8 +35,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			if absPath, err := filepath.Abs(s.configPath); err == nil {
 				response["config_path"] = absPath
 			}
-			if versions, err := s.configStore.ListVersions(runtimeconfig.VersionFilter{Scope: runtimeconfig.ScopeConfig, Path: response["config_path"].(string), Limit: 1}); err == nil && len(versions) > 0 {
-				response["latest_version"] = versions[0]
+			candidates := runtimeconfig.VersionPathCandidates(response["config_path"].(string), s.configPath)
+			if versions, err := s.configStore.ListVersionsByPaths(runtimeconfig.ScopeConfig, 1, candidates...); err == nil && len(versions) > 0 {
+				response["latest_version"] = runtimeconfig.VersionWithDisplayPath(versions[0], s.configPath)
 			}
 		}
 		writeJSON(w, http.StatusOK, response)
@@ -119,11 +120,14 @@ func (s *Server) handleConfigVersions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	items, err := s.configStore.ListVersions(runtimeconfig.VersionFilter{Scope: runtimeconfig.ScopeConfig, Path: absPath, Limit: parseLimit(r.URL.Query().Get("limit"), 20)})
+	limit := parseLimit(r.URL.Query().Get("limit"), 20)
+	candidates := runtimeconfig.VersionPathCandidates(absPath, s.configPath)
+	items, err := s.configStore.ListVersionsByPaths(runtimeconfig.ScopeConfig, limit, candidates...)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	items = runtimeconfig.VersionsWithDisplayPath(items, s.configPath)
 	writeJSON(w, http.StatusOK, controlPlaneConfigVersionsResponse{GeneratedAt: s.now(), ConfigPath: absPath, Items: items})
 }
 
